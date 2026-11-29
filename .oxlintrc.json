@@ -1,0 +1,87 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import", "vitest"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error",
+    "perf": "warn"
+  },
+  "options": {
+    "denyWarnings": true
+  },
+  "rules": {
+    "no-console": "error",
+    "eqeqeq": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/consistent-type-imports": "error",
+    "import/no-cycle": "error",
+    "no-await-in-loop": "off"
+  },
+  "ignorePatterns": ["docs/**", ".github/**", "**/worker-configuration.d.ts", "**/drizzle/**"],
+  "overrides": [
+    {
+      "files": ["packages/schema/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["node:*"],
+                "message": "The schema package runs in Workers: WebCrypto and web APIs only."
+              }
+            ]
+          }
+        ],
+        "no-restricted-globals": ["error", "Buffer", "process"]
+      }
+    },
+    {
+      "files": ["workers/core/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["drizzle-orm", "drizzle-orm/*", "drizzle-kit", "drizzle-kit/*"],
+                "message": "Store access only inside workers/core/src/store/."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["workers/core/src/store/**"],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": ["packages/cli/src/**", "scripts/**"],
+      "rules": {
+        "no-console": "off"
+      }
+    },
+    {
+      "files": ["**/test/**", "**/*.test.ts"],
+      "rules": {
+        "unicorn/consistent-function-scoping": "off",
+        "vitest/no-conditional-expect": "off",
+        "vitest/valid-expect": [
+          "error",
+          {
+            "maxArgs": 2
+          }
+        ],
+        "vitest/expect-expect": [
+          "error",
+          {
+            "assertFunctionNames": ["expect", "rejects"]
+          }
+        ]
+      }
+    }
+  ]
+}

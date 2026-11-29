@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Generic configuration. Deployment values come from CONSENTEDGE_* build variables.
+  "name": "consentedge-core",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    // Consent tooling must not collect IP addresses by accident.
+    "logs": { "enabled": true, "invocation_logs": false },
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "consentedge",
+      // Placeholder for local development and tests. A deployment sets its own ID, because a
+      // database created automatically has no jurisdiction.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "drizzle",
+    },
+  ],
+}
