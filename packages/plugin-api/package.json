@@ -16,7 +16,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@consentedge/schema": "workspace:*"
+    "@consentedge/schema": "workspace:*",
+    "@valibot/to-json-schema": "catalog:",
+    "valibot": "catalog:"
   },
   "devDependencies": {
     "@typescript/native-preview": "catalog:",
