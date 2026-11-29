@@ -1,5 +1,5 @@
 /**
- * Spike S2, "ceremony": counts the lines of each plain function and of the processor that
+ * Flow prototype, "ceremony": counts the lines of each plain function and of the processor that
  * replaces it, from the `// ceremony:<kind>:<name>:start|end` markers in the example Worker.
  *
  * Run with `pnpm --filter @consentedge/flow measure:ceremony`.

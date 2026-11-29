@@ -87,6 +87,24 @@ async function enable(purpose: string): Promise<void> {
   expect(status).toBe(200);
 }
 
+/**
+ * Waits until the shop knows that the deployment has switched purposes on. Core pokes the shop
+ * when a switch changes, and the shop's scheduled sync brings it as well; an isolate that read
+ * the earlier state a moment ago may keep it for its cache time (30 seconds).
+ */
+async function switchedOn(purposes: readonly string[]): Promise<void> {
+  await env.settle();
+  await until(
+    async () => {
+      const { token } = await signIn("alice");
+      const data = await myData(token);
+      return purposes.every((purpose) => decision(data, purpose)?.reason !== "purpose_disabled");
+    },
+    "the shop to learn which purposes are switched on",
+    45_000,
+  );
+}
+
 /** The privacy contact approves everything that is pending. */
 async function approvePending(): Promise<VersionRow[]> {
   const pending = await versions("pending");
@@ -256,9 +274,9 @@ describe("v1", () => {
       "shop/team-notes": false,
       "shop/usage-stats": false,
     });
-    for (const purpose of ["shop/newsletter", "shop/usage-stats", "shop/team-notes"]) {
-      await enable(purpose);
-    }
+    const optional = ["shop/newsletter", "shop/usage-stats", "shop/team-notes"];
+    for (const purpose of optional) await enable(purpose);
+    await switchedOn(optional);
 
     // The shop learns of the publication by webhook or at its next sync, whichever comes first.
     await env.settle();
@@ -421,9 +439,29 @@ describe("v1", () => {
     env.project.edit("privacy/consentedge.yaml", "tier: editorial", "tier: additive");
     expect((await env.project.cli(["check"], { job: pullRequestJob() })).code).toBe(0);
     await release("3333333");
+
+    // A new optional purpose starts switched off, in core and in the shop alike: nothing is
+    // announced, and the shop refuses a consent to it.
+    const early = await signIn("alice");
+    expect(early.prompts.filter((prompt) => prompt.kind === "announcement")).toEqual([]);
+    expect(
+      (
+        await shop("/prompts/consent", {
+          token: early.token,
+          body: { purpose: "shop/recommendations", granted: true },
+        })
+      ).body,
+    ).toMatchObject({ status: 409, code: "purpose_disabled" });
+
+    // The deployer switches it on in the admin dashboard; the shop learns of it from core.
     await enable("shop/recommendations");
+    await switchedOn(["shop/recommendations"]);
 
     const alice = await signIn("alice");
+    const notice = (await versions("published")).findLast(
+      (row) => row.version.document === "privacy_notice",
+    );
+    expect(notice).toMatchObject({ tier: "additive" });
     expect(alice.prompts).toEqual([
       {
         kind: "announcement",
@@ -436,6 +474,15 @@ describe("v1", () => {
           text: "## Recommendations\n\nIf you agree, we suggest products based on what you ordered before.",
         },
       },
+      // The privacy notice changed by more than its wording: it is shown again, not accepted.
+      {
+        kind: "notice",
+        cause: "changed",
+        for: ALICE,
+        document: "privacy_notice",
+        policy: notice?.id,
+        tier: "additive",
+      },
     ]);
     // Told, not opted in.
     expect(decision(await myData(alice.token), "shop/recommendations")).toMatchObject({
@@ -444,7 +491,7 @@ describe("v1", () => {
     });
     await shop("/prompts/seen", {
       token: alice.token,
-      body: { purposes: ["shop/recommendations"] },
+      body: { purposes: ["shop/recommendations"], documents: ["privacy_notice"] },
     });
     expect((await signIn("alice")).prompts).toEqual([]);
   });
@@ -503,7 +550,15 @@ describe("v1", () => {
       purpose: "shop/newsletter",
       reason: "consent_outdated",
     });
-    expect(alice.prompts).toHaveLength(1);
+    // Asked again for the consent, and shown the notice that changed with it.
+    expect(alice.prompts).toHaveLength(2);
+    expect(alice.prompts[1]).toMatchObject({
+      kind: "notice",
+      cause: "changed",
+      document: "privacy_notice",
+      policy: latest("privacy_notice")?.id,
+      tier: "breaking",
+    });
     expect(alice.prompts[0]).toMatchObject({
       kind: "consent",
       cause: "revised",
@@ -518,6 +573,7 @@ describe("v1", () => {
       body: { purpose: "shop/newsletter", granted: true },
     });
     expect((await shop("/newsletter", { token: alice.token })).status).toBe(200);
+    await shop("/prompts/seen", { token: alice.token, body: { documents: ["privacy_notice"] } });
     expect((await signIn("alice")).prompts).toEqual([]);
     await env.settle();
     expect(
@@ -657,7 +713,7 @@ describe("v1", () => {
     const after = await shop<{ consentedge: { outbox: { pending: number; rejected: number } } }>(
       "/",
     );
-    expect(after.body.consentedge.outbox).toEqual({ pending: 0, rejected: 0 });
+    expect(after.body.consentedge.outbox).toEqual({ pending: 0, retrying: 0, rejected: 0 });
   });
 
   test("a withdrawal in the privacy centre switches the feature off and deletes its data", async () => {

@@ -1,6 +1,6 @@
 /**
  * The record of processing activities, generated from the declarations (legal rule R2: GDPR
- * Art. 30; scope, principle 1: "Declarations are the source").
+ * Art. 30). The declarations are the source.
  */
 import type { Hash, Manifest, Timestamp } from "@consentedge/schema";
 

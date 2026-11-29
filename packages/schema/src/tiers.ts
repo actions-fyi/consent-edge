@@ -7,7 +7,7 @@ import type { PurposeId } from "./identifiers.ts";
 import type { Manifest, Purpose } from "./manifest.ts";
 
 /** Why a change has the tier it has. One code per row entry of the table in protocol §4, plus the
- * changes the table does not list (see the README). */
+ * changes that table lists as editorial or under "Details". */
 export type TierReasonCode =
   // editorial
   | "section_text_changed"

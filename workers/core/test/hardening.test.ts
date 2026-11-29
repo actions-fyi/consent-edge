@@ -8,6 +8,7 @@ import type { EntitlementsResponse, EventResult, Hash, Problem } from "@consente
 import { env, exports } from "cloudflare:workers";
 import { beforeEach, expect, test } from "vitest";
 import { USER_WRITES_PER_HOUR } from "../src/routes/user.ts";
+import { CHECKPOINT_KEY } from "../src/log/checkpoint.ts";
 import { granted } from "./support/fixtures.ts";
 import {
   adminToken,
@@ -19,12 +20,14 @@ import {
   controlApp,
   identityToken,
   ORIGIN,
+  OTHER_ADMIN,
   PRIVACY_CONTACT,
+  registerApp,
   testStore,
   userSession,
   waitForReceived,
 } from "./support/harness.ts";
-import { registerFullApp, release, setUp, submission, submit } from "./support/policy.ts";
+import { registerFullApp, release, schedule, setUp, submission, submit } from "./support/policy.ts";
 
 const APP = "app-requests";
 const NEWSLETTER = { name: "newsletter", instrument: "consent", text: "We send news." } as const;
@@ -68,7 +71,10 @@ test("the admin API refuses state-changing requests that another site made the b
   const { body } = await submit(APP, await submission(APP, [NEWSLETTER], "additive"));
   const id = body.policyVersions[0]?.id as Hash;
   const approve = `/policy-versions/${encodeURIComponent(id)}/approve`;
-  const send = async (path: string, init: { method: string; headers: Record<string, string>; body?: string }) => {
+  const send = async (
+    path: string,
+    init: { method: string; headers: Record<string, string>; body?: string },
+  ) => {
     const response = await call(`/admin/api${path}`, {
       method: init.method,
       protocol: null,
@@ -105,7 +111,10 @@ test("the admin API refuses state-changing requests that another site made the b
     headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
   });
   expect(own.status).toBe(200);
-  const read = await send("/session", { method: "GET", headers: { origin: "https://evil.example" } });
+  const read = await send("/session", {
+    method: "GET",
+    headers: { origin: "https://evil.example" },
+  });
   expect(read.status).toBe(200);
 
   // The protocol's approval endpoint is guarded the same way.
@@ -131,7 +140,9 @@ test("nobody becomes the privacy contact by a subject or an unverified email tha
   const unverified = await adminToken(PRIVACY_CONTACT, { email_verified: false, sub: "attacker" });
   const refused = await callAdmin<Refusal>(approve, { method: "POST", token: unverified });
   expect([refused.status, refused.body["code"]]).toEqual([403, "not_privacy_contact"]);
-  expect((await callAdmin("/session", { token: unverified })).body).toEqual({ identity: "attacker" });
+  expect((await callAdmin("/session", { token: unverified })).body).toEqual({
+    identity: "attacker",
+  });
 
   // A contact named by subject is matched by subject, exactly.
   await callAdmin("/setup", { method: "PUT", body: { privacyContact: "sub:idp|4711" } });
@@ -338,7 +349,9 @@ test("one signed-in user cannot fill the log", async () => {
 
   // Seeing or accepting the same version again adds no record.
   const notice = version(released, "privacy_notice");
-  const first = await callUser<{ event: string }>("/notices", session, { body: { policy: notice } });
+  const first = await callUser<{ event: string }>("/notices", session, {
+    body: { policy: notice },
+  });
   expect(first.status).toBe(201);
   for (let i = 0; i < 5; i++) {
     const again = await callUser<{ event: string }>("/notices", session, {
@@ -404,4 +417,179 @@ test("verification notices an indexed column that no longer says what the event 
   // The withdrawal is made to look like something the grant does not depend on.
   await env.DB.prepare("UPDATE events SET type = 'notice_shown' WHERE type = 'withdrawn'").run();
   expect(await store.verifyLog()).toMatchObject({ ok: false, fault: "column_mismatch" });
+});
+
+test("a log cut back or written anew no longer matches the signed checkpoint", async () => {
+  await published();
+  const status = async () =>
+    (
+      await callAdmin<{
+        verification: { ok: boolean };
+        checkpoint: { status: string; ok: boolean; checkpoint?: { seq: number } };
+      }>("/log/verify")
+    ).body;
+  await env.ARCHIVE.delete(CHECKPOINT_KEY);
+  expect((await status()).checkpoint).toEqual({ status: "none", ok: true });
+
+  await intake([granted(APP, "u1"), granted(APP, "u2"), granted(APP, "u3")]);
+  await schedule();
+  const head = (await (await testStore()).logHead()).seq;
+  expect((await status()).checkpoint).toMatchObject({
+    status: "ok",
+    ok: true,
+    checkpoint: { seq: head },
+  });
+
+  // Whoever can write the table removes the last entries: the chain that is left is intact.
+  await env.DB.prepare("DELETE FROM events WHERE seq > ?")
+    .bind(head - 2)
+    .run();
+  const cut = await status();
+  expect(cut.verification.ok).toBe(true);
+  expect(cut.checkpoint).toMatchObject({ status: "truncated", ok: false });
+  // The scheduled run does not sign the shortened log over the evidence.
+  await schedule();
+  expect((await status()).checkpoint).toMatchObject({
+    status: "truncated",
+    checkpoint: { seq: head },
+  });
+
+  // New entries at the old positions are another log.
+  await intake([granted(APP, "u4"), granted(APP, "u5")]);
+  expect((await status()).checkpoint).toMatchObject({ status: "rewritten", ok: false });
+
+  // A checkpoint somebody put there without core's key is not believed.
+  await env.ARCHIVE.put(CHECKPOINT_KEY, "eyJhbGciOiJub25lIn0.eyJzZXEiOjB9.");
+  expect((await status()).checkpoint).toEqual({ status: "invalid", ok: false });
+  await env.ARCHIVE.delete(CHECKPOINT_KEY);
+});
+
+// --- Who decides on policy versions ------------------------------------------------------------
+
+test("only the privacy contact supersedes pending versions or changes what they will say", async () => {
+  await published();
+  const changed = await submit(
+    APP,
+    await submission(
+      APP,
+      [{ ...NEWSLETTER, text: "We send news, weekly." }, ANALYTICS, ACCOUNT],
+      "editorial",
+    ),
+  );
+  expect(changed.status).toBe(201);
+  const pending = changed.body.policyVersions.map((record) => record.id);
+
+  // Another administrator cannot replace what awaits the privacy contact's decision ...
+  const assembled = await callAdmin<Refusal>(`/apps/${APP}/policy-versions`, {
+    method: "POST",
+    body: { tier: "editorial" },
+    email: OTHER_ADMIN,
+  });
+  expect([assembled.status, assembled.body["code"]]).toEqual([403, "not_privacy_contact"]);
+  const store = await testStore();
+  for (const id of pending) {
+    expect(await store.getPolicyVersion(id as Hash)).toMatchObject({ state: "pending" });
+  }
+  // ... nor change the values the next versions are rendered with.
+  const settings = await callAdmin<Refusal>("/setup", {
+    method: "PUT",
+    body: { privacyContact: PRIVACY_CONTACT, variables: { "controller.name": "Somebody Else" } },
+    email: OTHER_ADMIN,
+  });
+  expect([settings.status, settings.body["code"]]).toEqual([403, "not_privacy_contact"]);
+  // Saving the settings unchanged is not a change.
+  const unchanged = await callAdmin("/setup", {
+    method: "PUT",
+    body: { privacyContact: PRIVACY_CONTACT, variables: { "controller.name": "Example GmbH" } },
+    email: OTHER_ADMIN,
+  });
+  expect(unchanged.status).toBe(200);
+
+  const byContact = await callAdmin(`/apps/${APP}/policy-versions`, {
+    method: "POST",
+    body: { tier: "editorial" },
+  });
+  expect(byContact.status).toBe(201);
+});
+
+// --- The base of a change -----------------------------------------------------------------------
+
+test("a check is given the manifest core will compare the next submission with", async () => {
+  const path = buildPath(ROUTES.manifestBase, { app: APP });
+  const base = async () =>
+    (
+      await callJson<{ hash: string | null; inForce: boolean; revisions: Record<string, number> }>(
+        path,
+        { as: APP },
+      )
+    ).body;
+  expect(await base()).toEqual({ manifest: null, hash: null, inForce: true, revisions: {} });
+
+  const first = await published();
+  expect(await base()).toMatchObject({
+    hash: first.manifest,
+    inForce: true,
+    revisions: { [`${APP}/newsletter`]: 1 },
+  });
+
+  // A change that is approved for next week: the published manifest is still the first one,
+  // but core compares the next submission with the approved one.
+  const next = await submission(
+    APP,
+    [{ ...NEWSLETTER, text: "We send news, weekly." }, ANALYTICS, ACCOUNT],
+    "editorial",
+  );
+  const submitted = await submit(APP, {
+    ...next,
+    effectiveAt: new Date(Date.now() + 7 * 24 * 3_600_000).toISOString(),
+  });
+  expect(submitted.status).toBe(201);
+  for (const record of submitted.body.policyVersions) {
+    expect(
+      (await callAdmin(`/policy-versions/${record.id}/approve`, { method: "POST" })).status,
+    ).toBe(200);
+  }
+  expect(await base()).toMatchObject({ hash: submitted.body.manifest, inForce: false });
+  expect(
+    (await callJson<{ hash: string }>(buildPath(ROUTES.manifestCurrent, { app: APP }), { as: APP }))
+      .body.hash,
+  ).toBe(first.manifest);
+  // Another app does not get it.
+  await registerApp("app-b");
+  expect((await call(path, { as: "app-b" })).status).toBe(403);
+  expect((await call(path)).status).toBe(401);
+});
+
+// --- What the app and core must agree on ---------------------------------------------------------
+
+test("the app is told what the deployment has enabled, its skew window, and when a switch changes", async () => {
+  await published();
+  const current = async () =>
+    (
+      await callJson<{ deployment: { enabledPurposes: string[]; skewWindowSeconds: number } }>(
+        buildPath(ROUTES.manifestCurrent, { app: APP }),
+        { as: APP },
+      )
+    ).body.deployment;
+  expect(await current()).toEqual({
+    // Required purposes are on; the optional newsletter was switched on by `published()`.
+    enabledPurposes: [`${APP}/newsletter`, `${APP}/analytics`, `${APP}/account`],
+    skewWindowSeconds: 300,
+  });
+
+  await controlApp(APP, { reset: true });
+  await callAdmin("/purposes", {
+    method: "PUT",
+    body: { purpose: `${APP}/newsletter`, enabled: false },
+  });
+  expect((await current()).enabledPurposes).not.toContain(`${APP}/newsletter`);
+  // The app is poked, so that it reads the switches again without waiting for its next sync.
+  const poke = await waitForReceived(
+    APP,
+    (request) =>
+      request.path === "/webhooks" &&
+      request.body?.["type"] === "sync.poke" &&
+      (request.body["subjects"] as unknown[]).length === 0,
+  );
+  expect(poke.body).toMatchObject({ type: "sync.poke", subjects: [] });
 });

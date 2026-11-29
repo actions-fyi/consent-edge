@@ -11,6 +11,10 @@ data-subject requests; webhook delivery through the queue; a verified copy of ol
 R2; plugin registration; the deploy step; the two dashboards. Not built: the gate, detection,
 rate limits. See "Limits" at the end.
 
+How core fits into the system is in [ARCHITECTURE.md](../../ARCHITECTURE.md); what it speaks is in
+[PROTOCOL.md](../../PROTOCOL.md). Labels such as "legal rule C9" are explained in ARCHITECTURE.md,
+"Rule labels in comments".
+
 ## Commands
 
 ```sh
@@ -68,25 +72,27 @@ All errors are `application/problem+json` (RFC 9457) built with `problem()`. Eve
 carries `Consentedge-Protocol: 0`. Requests under `/v1/` must carry the header; elsewhere it may
 be absent (browsers), but a value other than `0` is refused with `unsupported_protocol_version`.
 
-| Endpoint                               | Auth                        | Answers                                                                                           |
-| -------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------- |
-| `GET /`                                | none                        | `{ name, protocol }`. Does not touch the database                                                 |
-| `GET /.well-known/jwks.json`           | none                        | Core's public keys. Does not touch the database                                                   |
-| `POST /v1/events`                      | app token                   | `EventsBatchResponse`: `stored`, `duplicate` or `rejected` with a reason, per event               |
-| `GET /v1/sync/root`                    | app token                   | `SyncRootResponse` for the calling app                                                            |
-| `GET /v1/sync/buckets/:n`              | app token                   | `SyncBucketResponse` for the calling app                                                          |
-| `GET /v1/subjects/:subject/events`     | app token                   | `SubjectEventsResponse`. Empty for a subject without events; 403 for another app's subject        |
-| `GET /v1/entitlements?subject=&org=`   | app token                   | `EntitlementsResponse`                                                                            |
-| `GET /v1/entitlements/token?…`         | app token                   | `EntitlementTokenResponse`: the entitled purposes as a JWT signed by core                         |
-| `POST /v1/apps/:app/manifests`         | CI token                    | `ManifestSubmitResponse`; 201 when versions were created, 200 for a repeat. See "Policy versions" |
-| `GET /v1/apps/:app/manifests/current`  | CI token or the app's token | `ManifestCurrentResponse`; 404 while nothing is published                                         |
-| `GET /v1/apps/:app/policy-versions`    | CI token or the app's token | `PublishedPolicyVersionsResponse`: the version in force per document, locale and region           |
-| `POST /v1/policy-versions/:id/approve` | admin                       | `PolicyVersionApproveResponse`. Only the privacy contact                                          |
-| `POST /v1/requests/:id/status`         | app token                   | The app reports the status of a request. See "Data-subject requests"                              |
-| `/admin/api/*`                         | admin                       | The admin API. See below                                                                          |
-| `/user/api/*`                          | session                     | The user API. See below                                                                           |
-| `GET /admin/*`                         | none (Access in front)      | The admin dashboard: static files. 404 on other hostnames when `ADMIN_HOSTNAME` is set            |
-| `GET /user/*`                          | none                        | The user dashboard: static files. It opens its session with `#token=<identity token>`             |
+| Endpoint                               | Auth                        | Answers                                                                                                 |
+| -------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `GET /`                                | none                        | `{ name, protocol }`. Does not touch the database                                                       |
+| `GET /.well-known/jwks.json`           | none                        | Core's public keys. Does not touch the database                                                         |
+| `POST /v1/events`                      | app token                   | `EventsBatchResponse`: `stored`, `duplicate` or `rejected` with a reason, per event                     |
+| `GET /v1/sync/root`                    | app token                   | `SyncRootResponse` for the calling app                                                                  |
+| `GET /v1/sync/buckets/:n`              | app token                   | `SyncBucketResponse` for the calling app                                                                |
+| `GET /v1/subjects/:subject/events`     | app token                   | `SubjectEventsResponse`. Empty for a subject without events; 403 for another app's subject              |
+| `GET /v1/entitlements?subject=&org=`   | app token                   | `EntitlementsResponse`                                                                                  |
+| `GET /v1/entitlements/token?…`         | app token                   | `EntitlementTokenResponse`: the entitled purposes as a JWT signed by core                               |
+| `POST /v1/apps/:app/manifests`         | CI token                    | `ManifestSubmitResponse`; 201 when versions were created, 200 for a repeat. See "Policy versions"       |
+| `GET /v1/apps/:app/manifests/current`  | CI token or the app's token | `ManifestCurrentResponse`; 404 while nothing is published                                               |
+| `GET /v1/apps/:app/manifests/base`     | CI token or the app's token | `ManifestBaseResponse`: what the next submission is compared with, and every purpose's highest revision |
+| `GET /v1/apps/:app/policy-versions`    | CI token or the app's token | `PublishedPolicyVersionsResponse`: the version in force per document, locale and region                 |
+| `GET /notice/:app`                     | none                        | The published privacy notice of an app, for people who are not users. See "Public notice"               |
+| `POST /v1/policy-versions/:id/approve` | admin                       | `PolicyVersionApproveResponse`. Only the privacy contact                                                |
+| `POST /v1/requests/:id/status`         | app token                   | The app reports the status of a request. See "Data-subject requests"                                    |
+| `/admin/api/*`                         | admin                       | The admin API. See below                                                                                |
+| `/user/api/*`                          | session                     | The user API. See below                                                                                 |
+| `GET /admin/*`                         | none (Access in front)      | The admin dashboard: static files. 404 on other hostnames when `ADMIN_HOSTNAME` is set                  |
+| `GET /user/*`                          | none                        | The user dashboard: static files. It opens its session with `#token=<identity token>`                   |
 
 Problem documents for a refused token carry `code`: `missing_token`, `unknown_app`, or the
 `AuthError` code from the schema package (`expired`, `lifetime_too_long`, `wrong_audience`,
@@ -110,11 +116,18 @@ otherwise its RFC 7638 thumbprint. To rotate, set a new secret and put the old p
 ### Event intake
 
 A malformed event refuses the whole batch (`invalid_event`, 422). Well-formed events are checked
-one by one, in this order: `foreign_app` (subject, actor or purpose of another app),
-`origin_not_allowed` (an app server records origin `app` only), `missing_authority`,
-`in_the_future` (`occurredAt` ahead of now by more than the skew window), `unknown_purpose` (no
-manifest of the app ever declared the purpose; or the app has no policy version of the document).
-A rejected event is not stored, so the app must not count it in its own digests.
+one by one, in this order (`screen` in `src/events/intake.ts`): `foreign_app` (subject, actor or
+purpose of another app), `origin_not_allowed` (an app server records origin `app` only),
+`missing_authority`, `not_the_data_subject` (`granted` for a person by anybody else; legal rule
+C9), `not_acceptable` (`accepted` for the privacy notice; N2), `in_the_future` (`occurredAt`
+ahead of now by more than the skew window), `unknown_purpose` (no manifest of the app ever
+declared the purpose; or the app has no policy version of the document), `deadline_too_late` (a
+request event whose deadline is more than 31 days after it; R1), and `wrong_instrument`
+(`granted` or `withdrawn` for a purpose that does not run on consent in the published manifest,
+`objected` for one that cannot be objected to). The three rules about who may record what are
+`recordRefusal` in the schema package, which the SDK and the user API apply as well. `in_the_future` and `unknown_purpose` may pass, and the SDK offers such an event again;
+the others are final. A rejected event is not stored, so the app must not count it in its own
+digests.
 
 Device subjects have no app in their ID. Core keeps them per calling app: the same device ID, even
 the same event, may be stored by two apps, and neither sees the other's.
@@ -124,8 +137,11 @@ the same event, may be stored by two apps, and neither sees the other's.
 **CI** (`POST /v1/apps/:app/manifests`) sends a GitHub Actions OIDC token as a bearer token:
 RS256, verified against the issuer's key set (cached like an app's), `iss` the configured issuer,
 `aud` core's origin (or `CI_OIDC_AUDIENCE`). Its `repository` (compared without case), `ref` and,
-if the rule names one, `environment` must match one of the app's trust rules. The two read-only
-routes (`manifests/current`, `policy-versions`) ask less: a token from the repository of one of
+if the rule names one, `environment` must match one of the app's trust rules. A rule can also pin
+GitHub's `repositoryId` and `ownerId` (the token's `repository_id` and `repository_owner_id`):
+a repository name can be registered again by somebody else after a rename or deletion, the IDs
+cannot. The read-only
+routes (`manifests/current`, `manifests/base`, `policy-versions`) ask less: a token from the repository of one of
 the app's rules is enough, on any ref, because a pull request's check runs on `refs/pull/…` and
 has to compare its change with what is published (`verifyCi` in `src/auth/ci.ts`). Refusals: 401 with
 `code` (`missing_token`, `wrong_issuer`, `wrong_audience`, `expired`, `bad_signature`,
@@ -136,13 +152,23 @@ has to compare its change with what is published (`verifyCi` in `src/auth/ci.ts`
 as a bearer token. Issuer, audience and key set URL are the variables `ADMIN_JWT_ISSUER`,
 `ADMIN_JWT_AUDIENCE` and `ADMIN_JWKS_URL`. Unless all three are set, every admin request is
 refused with 403 `admin_not_configured`. With `ADMIN_HOSTNAME` set, the admin API answers 404 on
-any other hostname. The administrator's identity is the token's `email` in lower case, or its
-`sub` if it has no email. Core keeps no list of administrators: who gets a token is decided by
-Access or the identity provider. One identity is special, the privacy contact (see "Setup").
+any other hostname. The administrator's identity is the token's `email` in lower case, unless
+the token says `email_verified: false`, or else its `sub`; the kind is kept with it. Core keeps
+no list of administrators: who gets a token is decided by Access or the identity provider. One
+identity is special, the privacy contact (see "Setup").
+
+With Access the browser authenticates by a cookie, so every request to the admin API that
+changes something must show that the dashboard sent it: `Sec-Fetch-Site`, if present, must be
+`same-origin`; `Origin`, if present, must be core's own; and a body must be
+`application/json`, which a cross-site form cannot send (403 `cross_site_request`). Clients
+that are not browsers send neither header and are not affected. Set the Access cookie to
+`SameSite=Strict` as well.
 
 **Users** arrive with the identity token their app minted (`signIdentityToken`): `iss` the app,
 `sub` the acting person, `sbj` the subject, `auth` the authority scopes, optional `org`, `exp` at
-most 5 minutes ahead, `jti`. An identity token is accepted once: its `jti` is kept in the table
+most 5 minutes ahead, `jti`, and `aud`, which must be this core's origin (401 `wrong_audience`
+otherwise: a token minted for another deployment that knows the same app opens no session
+here). An identity token is accepted once: its `jti` is kept in the table
 `seen_tokens` until it has expired, and a second use is refused with 401 `replayed`. Because a
 dashboard makes many requests, `POST /user/api/session` exchanges the identity token for a session
 token that core signs itself (type `consentedge-session+jwt`, same claims, lifetime
@@ -176,8 +202,7 @@ manifest's versions. Refusals of kind `invalid_manifest` carry a `code`: `invali
 
 ### Assembly
 
-A version is assembled when it is created, never at request time (scope, principle 2; decision
-B9). `src/policy/documents.ts` decides which sections make up which document:
+A version is assembled when it is created, never at request time. `src/policy/documents.ts` decides which sections make up which document:
 
 - A purpose's section goes into the document its instrument is about: `contract` into `terms`,
   `processor_agreement` into `processing_agreement`, `confidentiality_terms` into `data_use`.
@@ -201,14 +226,18 @@ as they are now.
 
 ### Tier and revision of a version
 
-- A version's **tier** is the declared tier if its document changed (its list of section texts
-  differs from the published version for the same locale and region, or the declaration of one
-  of its purposes changed), otherwise `editorial`. The first version of a document is at least
-  `additive`.
-- A document's **revision** starts at 1 and is raised by one when a version of tier `breaking`
-  is published. Versions of one submission share the revision even when they are published at
-  different times. The revision is final at publication; before that the stored value is a
-  forecast. (The schema package leaves this rule to core.)
+- A version's **tier** is the declared tier if its document changed in any locale or region (a
+  list of section texts differs from the published version for the same locale and region, or
+  the declaration of a purpose that belongs to the document changed, whether or not that purpose
+  has a section there), otherwise `editorial`. All versions of one document in a submission get
+  the same tier. The first version of a document is at least `additive`.
+- A document's **revision** starts at 1 and is raised by one when a submission with a version
+  of tier `breaking` for that document is published. Versions of one submission share the
+  revision. The revision is final at publication; before that the stored value is a forecast.
+  (The schema package leaves this rule to core.)
+- **Removed purposes.** Core remembers the highest revision every purpose ever had in a
+  published manifest and passes it to `computeMinimumTier` as `history`: a purpose that was
+  removed and is declared again is a breaking change and must start above it.
 - Effects (protocol §4): `editorial` versions cause no prompt. `additive` and `breaking` ones
   cause a notice prompt until the subject has seen the version. A `breaking` change of a purpose
   raises the purpose's revision in the manifest, so grants for the old revision read `outdated`
@@ -221,17 +250,27 @@ as they are now.
 contact's alone, are compare-and-set in the store, and answer `invalid_transition` (409) for any
 other move. Every version needs approval, editorial ones too.
 
-A scheduled run (every five minutes; `POST /admin/api/publish` does the same on request)
-publishes approved versions whose `effectiveAt` has come, oldest first, behind the `PublishLock`
-Durable Object, which runs one publication at a time. For each version:
+The versions one submission creates (every document, locale and region of one manifest at one
+effective date) are a **batch**, and a batch comes into force as a whole or not at all: the
+manifest declares what the texts describe. Rejecting one version rejects the versions that await
+a decision with it; a version of a batch with a rejected or superseded member can no longer be
+approved (`batch_rejected`), and an approved one of such a batch is never published.
 
-1. It becomes `published` with its document revision.
-2. If it belongs to another manifest than the app's published one, that manifest comes into
-   force, and with it the purpose revisions it declares. A manifest is in force from the
-   publication of the first of its versions.
+A scheduled run (every five minutes; `POST /admin/api/publish` does the same on request)
+publishes the batches whose versions are all approved and whose `effectiveAt` has come, oldest
+first, behind the `PublishLock` Durable Object, which runs one publication at a time. For each
+batch, in one database transaction:
+
+1. Its versions become `published` with their document revision.
+2. If the batch belongs to another manifest than the app's published one, that manifest comes
+   into force, and with it the purpose revisions it declares.
 3. Purposes the deployment has no setting for get one: required purposes are enabled, optional
    ones start switched off. Existing settings are never changed.
-4. A `policy.published` webhook is enqueued.
+
+Then a `policy.published` webhook (with the version's tier and the document's `noticeFrom`) is
+enqueued for every published version that has not been announced, including those of an earlier
+run that failed before it got there: the announcement is a column of the version, not a step
+that can be skipped.
 
 ## Admin API
 
@@ -245,14 +284,14 @@ The protocol header is not required. Validation errors are 400 `invalid_request`
 | `PUT /setup`                                                        | `{ privacyContact (required), locales?, regions?, variables? }`. Members left out keep their value. Answers the new status                                                                                                                                                 |
 | `GET /apps`                                                         | `{ apps }`                                                                                                                                                                                                                                                                 |
 | `GET /apps/:app`                                                    | `{ app, manifest: { hash, publishedAt } \| null }`                                                                                                                                                                                                                         |
-| `PUT /apps/:app`                                                    | Creates (201) or replaces (200): `{ jwksUrl, baseUrl?, ciTrust?: [{ repository, ref, environment? }] }`. URLs must be `https:`                                                                                                                                             |
-| `DELETE /apps/:app`                                                 | Removes the registration (204). The app's records stay                                                                                                                                                                                                                     |
+| `PUT /apps/:app`                                                    | Creates (201) or replaces (200): `{ jwksUrl, baseUrl?, ciTrust?: [{ repository, ref, environment?, repositoryId?, ownerId? }] }`. URLs must be `https:`                                                                                                                    |
+| `DELETE /apps/:app`                                                 | Removes the registration (204) of an app without records. An app with events, requests or manifests keeps its registration (409 `app_has_records`): whoever registered the slug again would read the earlier app's records                                                 |
 | `GET /purposes?app=`                                                | `{ purposes: [{ app, purpose, instrument, class, owner, optional, revision, enabled, updatedAt }] }` from the published manifests                                                                                                                                          |
-| `PUT /purposes`                                                     | `{ purpose, enabled }`                                                                                                                                                                                                                                                     |
+| `PUT /purposes`                                                     | `{ purpose, enabled }`. The app is poked (`sync.poke` without subjects), so that it reads the switches again                                                                                                                                                               |
 | `GET /sections`                                                     | Deployer and catalogue sections: `{ sections: [{ id, owner, app, document, locale, regions, position, sort, hash, text, variables }] }`                                                                                                                                    |
 | `POST /sections`, `PUT /sections/:id`                               | `{ document, text, owner?, app?, locale?, regions?, position?, sort? }`. Defaults: `deployer`, every app, every locale and region, `after`, 0                                                                                                                              |
 | `DELETE /sections/:id`                                              | Removes the placement (204). Published versions keep their text                                                                                                                                                                                                            |
-| `POST /apps/:app/policy-versions`                                   | `{ tier, effectiveAt? }`: assembles pending versions from the base manifest and the current sections (201)                                                                                                                                                                 |
+| `POST /apps/:app/policy-versions`                                   | `{ tier, effectiveAt? }`: assembles pending versions from the base manifest and the current sections (201). Privacy contact only: it supersedes what is pending and chooses the tier                                                                                       |
 | `GET /policy-versions?app=&state=&document=`                        | `{ policyVersions }`: rows with `id`, `app`, `version`, `state`, `tier`, `revision`, `createdAt`, `approvedAt`, `approvedBy`, `publishedAt`, `rejectedAt`, `rejectedBy`                                                                                                    |
 | `GET /policy-versions/:id`                                          | `{ policyVersion }`: the row plus `sections: [{ hash, text, owner, source }]` in document order and `manifestInfo: { commit, tier, minimumTier }`                                                                                                                          |
 | `POST /policy-versions/:id/approve`, `…/reject`                     | Privacy contact only (403 `not_privacy_contact`, `privacy_contact_missing`); 409 `invalid_transition`                                                                                                                                                                      |
@@ -263,7 +302,7 @@ The protocol header is not required. Validation errors are 400 `invalid_request`
 | `GET /requests/:id`                                                 | `{ request }`                                                                                                                                                                                                                                                              |
 | `POST /requests/:id/retry`                                          | Hands a pending or failed request to the app again (202)                                                                                                                                                                                                                   |
 | `POST /requests/:id/complete`                                       | Marks a request fulfilled by hand and records `request_completed`                                                                                                                                                                                                          |
-| `GET /log/verify?after=&limit=&archive=deep`                        | `{ verification, head, archive }`: a stretch of the hash chain verified, the log's head, and the archive checked against the log                                                                                                                                           |
+| `GET /log/verify?after=&limit=&archive=deep`                        | `{ verification, head, archive, checkpoint }`: a stretch of the hash chain verified, the log's head, the archive checked against the log, and the log compared with the last signed checkpoint                                                                             |
 | `GET /ropa?app=`                                                    | The record of processing activities (legal rule R2): `{ generatedAt, controller, privacyContact, manifests, activities: [{ app, purpose, instrument, class, owner, optional, revision, enabled, data: [{ item, operations }], recipients, retention, stores, section }] }` |
 | `GET /plugins`                                                      | `{ plugins: [{ id, kind, title, apiVersion, config, configSchema }] }`; `configSchema` is JSON Schema for the settings form                                                                                                                                                |
 | `PUT /plugins/:id/config`                                           | Validates the body with the plugin's schema and stores it                                                                                                                                                                                                                  |
@@ -271,9 +310,13 @@ The protocol header is not required. Validation errors are 400 `invalid_request`
 
 ### Setup
 
-The privacy contact is the identity (email, or `sub`) of the person who approves policy versions.
-Any administrator can name the first one. After that only the privacy contact can name another:
-otherwise approval would be worth no more than admin access. If the privacy contact loses access,
+The privacy contact is the identity of the person who approves policy versions: an email
+address, which matches a verified `email` claim without regard to case, or `sub:<subject>`,
+which matches the `sub` claim exactly. Like is compared with like, so nobody becomes the privacy
+contact by a subject that reads like the contact's address.
+Any administrator can name the first one. After that only the privacy contact can name another,
+change the locales, regions and template variables, or assemble policy versions in the
+dashboard: otherwise approval would be worth no more than admin access. If the privacy contact loses access,
 change the row `privacy_contact` in the table `settings` by hand. `variables` holds the values of
 template variables (`controller.name`, `controller.address`, …); names starting with
 `controller.` also appear in the record of processing activities.
@@ -338,10 +381,30 @@ Rules:
 - **Version shown.** Per document the newest published version of the variant that fits best:
   the requested locale and region; the requested locale in the deployment's first region, then
   in any; the deployment's first locale likewise.
+- **Reading follows writing.** `GET /requests` and `GET /requests/:id` (which passes on the
+  download link of an export) need the authority `data.request`, and for a person subject the
+  session's actor must be that person, as for filing. `GET /records` needs the actor to be the
+  subject or to act for the session's organisation.
+- **Requests.** An erasure for one purpose names a purpose of the app's published manifest (404
+  otherwise). A new request is refused while one of the same kind is open for the subject (409).
+  A download link from the app is passed on only if it is an `https:` URL (`http:` on the local
+  machine).
+- **Write budget.** A session's subject may record 60 events per hour through the user API
+  (`USER_WRITES_PER_HOUR` in `src/routes/user.ts`, a constant, not a variable; 429 afterwards), and a notice that was recorded for a policy version is not
+  recorded again: no signed-in user can fill the log.
 - **What core records** carries `origin: "core"`, the session's actor and authority, and for
-  grants the purpose's revision and the section hash from the manifest. After storing it core
+  grants the purpose's revision, the section hash from the manifest and the policy version: the
+  one the client names, or the privacy notice in force for the user's locale and region. After storing it core
   enqueues `sync.poke` for the subject.
 - Sessions for device subjects can read but record nothing: a device has no actor.
+
+## Public notice
+
+`GET /notice/:app?locale=&region=` serves the published privacy notice of an app as a plain HTML
+page: no sign-in, no script, nothing recorded (legal rules N1, N5). It is for people whose data
+is processed and who are not users. They have no subject ID, so their objection cannot be an
+event; the page names where to send it, from the deployment variable `privacy.contact` or
+`controller.email`. Handling such an objection is the deployer's.
 
 ## Dashboards
 
@@ -412,8 +475,22 @@ skipped. The setup status shows this as the check `core_origin`.
 ## Scheduled jobs
 
 `runScheduled` (`src/scheduled.ts`), every five minutes, each job on its own: publish due policy
-versions; poll the apps about requests in progress (50 per run); archive; forget expired token
-IDs.
+versions; poll the apps about requests in progress (50 per run) and hand over again the
+requests that never reached their app; archive; sign a checkpoint of the log head; forget
+expired token IDs and write budgets.
+
+## Log checkpoints
+
+The hash chain shows a changed entry, but not entries missing at the end, and whoever can write
+the table can compute a new chain. The scheduled run therefore signs the head of the log
+(`{ seq, hash, at }`, with core's key, `typ: ce-log-checkpoint+jwt`) and keeps it in the archive
+bucket as `log/checkpoint.jwt`, outside the database. `GET /admin/api/log/verify` answers
+`checkpoint`: `ok`, `none`, `truncated` (the log ends before the checkpoint), `rewritten` (the
+entry at that position has another hash) or `invalid` (not signed by this deployment). A log
+that no longer matches gets no new checkpoint. Verification also compares the columns the store
+indexes events by (`subject`, `type`, `purpose`, `occurred_at`) with the stored event
+(`column_mismatch`). Entries removed after the last checkpoint cannot be seen, and somebody who
+holds both the database and the bucket and the signing key can forge all of it.
 
 ## Archive
 
@@ -487,6 +564,7 @@ seeds and reads through it.
 | `requests`           | Data-subject requests with deadline, status, the app's ID and the two event IDs                                  |
 | `settings`           | Deployment settings as key and JSON value: `privacy_contact`, `locales`, `regions`, `variables`, `plugin_config` |
 | `seen_tokens`        | IDs of identity tokens already used, until they expire                                                           |
+| `write_budgets`      | Events recorded per subject and hour through the user API                                                        |
 | `archive_segments`   | Stretches of the log written to R2, with their anchor hashes                                                     |
 | `purpose_settings`   | Which purposes the deployment enabled. No row means not enabled                                                  |
 
@@ -563,7 +641,8 @@ release.
 | `MIGRATION_LOCK`, `PUBLISH_LOCK`                           | Durable Objects | Serialise schema migration and the publication of policy versions                                                                                                                                  |
 | `CACHE`                                                    | KV              | Caches only (key sets, plugin caches)                                                                                                                                                              |
 | `WEBHOOK_QUEUE`, `WEBHOOK_DLQ`                             | Queues          | Webhook delivery and request hand-over, and the dead-letter queue                                                                                                                                  |
-| `ARCHIVE`                                                  | R2              | Log segments                                                                                                                                                                                       |
+| `ARCHIVE`                                                  | R2              | Log segments and the signed log checkpoint                                                                                                                                                         |
+| `ASSETS`                                                   | Static assets   | The two dashboards, built into `dist/client`                                                                                                                                                       |
 
 The cron trigger `*/5 * * * *` runs the scheduled jobs.
 
@@ -636,13 +715,22 @@ main view. Chromium must be installed for the Playwright version in the catalog.
 
 ## Limits
 
+The limits of the whole system are collected in [ARCHITECTURE.md](../../ARCHITECTURE.md#known-limitations).
+These are core's.
+
 - **Archived rows stay in D1** (see "Archive").
 - **One purpose, one section.** A locale needs its own purposes' sections in that locale; the
   manifest cannot hold two language variants of one purpose's text.
 - **A locale or region that is dropped keeps its last published version** as "in force".
 - **Approved versions cannot be withdrawn.** A wrong approval is corrected by a new submission.
-- **A manifest is in force from its first published version**, also while versions of the same
-  submission for other locales still wait for approval.
+- **`effectiveAt` can lie before the approval.** A submission without `effectiveAt` takes the
+  moment of submission, and the version is published when it is approved later. The effective
+  date is part of the version's hashed content, so it then predates the publication.
+- **Grants are stored as computed.** After `SKEW_WINDOW_SECONDS` is changed, grants computed
+  before keep the old window until the subject's next event. The SDK computes its grants again
+  when it learns of a new window; core does not.
+- **Request events an app submits are not tracked as requests.** They are stored (with a
+  deadline of at most a month), but only requests filed in the user API get a row core follows.
 - **Enqueueing is not transactional with the database write.** If the queue refuses a message
   after the write, a webhook is missing; apps find the change at their next scheduled sync. A
   hand-over that was not enqueued leaves the request `pending`, visible in the admin API.

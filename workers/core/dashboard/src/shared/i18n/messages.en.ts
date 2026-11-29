@@ -183,7 +183,7 @@ export const en = {
   "policy.created": "Created",
   "policy.publish_due": "Publish what is due",
   "policy.published_count":
-    "Published now: {count}. Approved versions whose effective date has not come stay approved.",
+    "Published now: {count}. Approved versions stay approved until their effective date has come and every version of the same submission is approved.",
   "policy.detail_title": "{document} of {app}",
   "policy.back": "All policy versions",
   "policy.facts": "About this version",
@@ -422,7 +422,14 @@ export const en = {
   "log.head_hash": "Hash of the last entry",
   "log.verified_at": "Verified",
   "log.head_note":
-    "Entries cut off the end cannot be seen from inside. Note the hash of the last entry somewhere outside this system from time to time and compare.",
+    "The scheduled run signs the length and last hash of the log and keeps them in the archive bucket, outside the database. Entries cut off after the last such checkpoint cannot be seen.",
+  "log.checkpoint_none": "No checkpoint of the log was signed yet. The scheduled run writes one.",
+  "log.checkpoint_ok":
+    "The log still holds entry {seq} as it was signed at the last checkpoint ({at}).",
+  "log.checkpoint_fault": "The log does not match the checkpoint at entry {seq}: {fault}.",
+  "log.checkpoint.fault.truncated": "entries were removed from the end of the log",
+  "log.checkpoint.fault.rewritten": "the log was written anew",
+  "log.checkpoint.fault.invalid": "the stored checkpoint is not signed by this deployment",
   "log.fault.gap": "an entry is missing",
   "log.fault.broken_link": "the entry does not follow the one before it",
   "log.fault.event_id_mismatch": "the stored record was changed",

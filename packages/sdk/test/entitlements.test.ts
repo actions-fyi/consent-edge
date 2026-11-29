@@ -33,6 +33,8 @@ async function publishDocument(h: Harness, document: string, revision: number): 
     revision,
     manifest: h.core.published?.hash ?? POLICY,
     effectiveAt: toTimestamp(h.clock.now() + revision),
+    tier: "breaking",
+    noticeFrom: toTimestamp(h.clock.now() + revision),
   };
   const request = await h.core.signedRequest("POST", `${APP_BASE}/webhooks`, webhook);
   expect((await h.ce.handler({ basePath: "/consentedge" })(request)).status).toBe(204);

@@ -109,7 +109,7 @@ export async function verifyCoreRequest(ctx: Context, request: Request): Promise
     throw new RequestRejectedError("unauthorized", { cause });
   }
 
-  // Replay protection: a signature ID is accepted once (schema README, choice 36).
+  // Replay protection: a signature ID is accepted once (protocol §9).
   const inserted = await ctx.db
     .prepare(`INSERT OR IGNORE INTO ${ctx.t.seen} (kind, id, expires_at) VALUES ('jti', ?, ?)`)
     .bind(claims.jti, new Date((claims.exp + 60) * 1000).toISOString())

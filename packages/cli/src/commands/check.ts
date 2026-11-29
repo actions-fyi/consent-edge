@@ -88,6 +88,7 @@ export async function check(io: CliIo, options: CheckOptions): Promise<CheckRepo
     manifestHash: compiled.hash,
     base: base.manifest,
     baseInfo: base.info,
+    history: base.history,
     declared: flagTier ?? compiled.config.tier,
     warnings: compiled.warnings,
   });

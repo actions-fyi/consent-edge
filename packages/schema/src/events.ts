@@ -209,7 +209,7 @@ export async function verifyEventId(event: StoredEvent): Promise<boolean> {
 
 /**
  * The authority scope an actor needs to record each event type; `null` where none is needed.
- * The protocol names the scopes (glossary: Authority) but not this mapping; see the README.
+ * The scopes are in the glossary (Authority); this mapping is in protocol §6.
  */
 export const REQUIRED_AUTHORITY: Readonly<Record<EventType, AuthorityScope | null>> = {
   notice_shown: null,

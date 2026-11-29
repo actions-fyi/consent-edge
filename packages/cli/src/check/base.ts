@@ -8,7 +8,7 @@ import { compileDeclarations } from "../compile/compile.ts";
 import { FILES } from "../compile/load.ts";
 import { formatDiagnostic } from "../diagnostics.ts";
 import { UnavailableError, UsageError } from "../errors.ts";
-import { fetchCurrentManifest, type CoreClientOptions } from "../remote/core.ts";
+import { fetchBaseManifest, type CoreClientOptions } from "../remote/core.ts";
 import { gitRefSource } from "../source/git.ts";
 import type { BaseInfo } from "./evaluate.ts";
 
@@ -16,6 +16,11 @@ import type { BaseInfo } from "./evaluate.ts";
 export interface Base {
   manifest: Manifest | null;
   info: BaseInfo;
+  /**
+   * The highest revision each purpose of the app ever had, when the source knows (core does): a
+   * purpose that was removed and is declared again must start above it.
+   */
+  history?: Readonly<Record<string, number>> | undefined;
 }
 
 /** The base when nothing was published before. */
@@ -30,9 +35,19 @@ function valid(input: unknown, origin: string): Manifest {
   );
 }
 
+function revisionsOf(json: unknown): Record<string, number> | undefined {
+  const revisions = (json as { revisions?: unknown }).revisions;
+  if (typeof revisions !== "object" || revisions === null) return undefined;
+  const entries = Object.entries(revisions).filter((entry): entry is [string, number] =>
+    Number.isSafeInteger(entry[1]),
+  );
+  return Object.fromEntries(entries);
+}
+
 /**
  * Reads the base from a JSON file: a manifest, or the answer of
- * `GET /v1/apps/{app}/manifests/current` (an object with `manifest`).
+ * `GET /v1/apps/{app}/manifests/base` or `…/manifests/current` (an object with `manifest`, and
+ * `revisions` for the history of removed purposes).
  */
 export async function baseFromFile(cwd: string, file: string): Promise<Base> {
   let json: unknown;
@@ -45,7 +60,11 @@ export async function baseFromFile(cwd: string, file: string): Promise<Base> {
   const wrapped =
     typeof json === "object" && json !== null && "manifest" in json && !("purposes" in json);
   const manifest = valid(wrapped ? (json as { manifest: unknown }).manifest : json, file);
-  return { manifest, info: { source: "file", from: file, hash: await hashManifest(manifest) } };
+  return {
+    manifest,
+    info: { source: "file", from: file, hash: await hashManifest(manifest) },
+    history: wrapped ? revisionsOf(json) : undefined,
+  };
 }
 
 /**
@@ -68,17 +87,33 @@ export async function baseFromGitRef(root: string, ref: string): Promise<Base> {
   };
 }
 
-/** Fetches the base from core. A 404 means nothing is published yet. */
+/**
+ * Fetches the base from core: the manifest core will compare the submission with. That is the
+ * published manifest, unless a change is approved and waits for its effective date; then it is
+ * that change, so that the check and core agree. Nothing published or approved (or an app core
+ * does not know) means every purpose is new.
+ */
 export async function baseFromCore(options: CoreClientOptions): Promise<Base> {
-  const current = await fetchCurrentManifest(options);
-  if (current === null)
-    return { manifest: null, info: { source: "none", from: options.core, hash: null } };
+  const current = await fetchBaseManifest(options);
+  if (current === null || current.manifest === null) {
+    return {
+      manifest: null,
+      info: { source: "none", from: options.core, hash: null },
+      history: current?.revisions,
+    };
+  }
   const manifest = valid(current.manifest, options.core);
   if (manifest.app !== options.app) {
     throw new UnavailableError(`Core answered with the manifest of app ${manifest.app}`);
   }
   return {
     manifest,
-    info: { source: "core", from: options.core, hash: await hashManifest(manifest) },
+    info: {
+      source: "core",
+      from: options.core,
+      hash: await hashManifest(manifest),
+      ...(current.inForce ? {} : { approved: true }),
+    },
+    history: current.revisions,
   };
 }

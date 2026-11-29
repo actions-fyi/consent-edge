@@ -226,3 +226,6 @@ export async function harness(
     another: (more = {}) => createConsentedge({ ...options, ...more }),
   };
 }
+
+/** An `erase` callback for a store the test is not about, so that every declared store has one. */
+export const ERASES_NOTHING = { erase: (): Promise<void> => Promise.resolve() };

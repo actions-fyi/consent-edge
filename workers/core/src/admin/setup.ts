@@ -80,13 +80,15 @@ export async function setupStatus(
   };
 }
 
+function same(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 /** `GET` and `PUT /setup`: the setup status and the deployment settings. */
 export function setupRoutes(): Hono<CoreEnv> {
   const routes = new Hono<CoreEnv>();
 
-  routes.get("/setup", async (c) =>
-    c.json(await setupStatus(c.var.store, c.env, c.var.admin)),
-  );
+  routes.get("/setup", async (c) => c.json(await setupStatus(c.var.store, c.env, c.var.admin)));
 
   routes.put("/setup", async (c) => {
     const input = parseInput(SetupSchema, await jsonBody(c), "settings");
@@ -103,6 +105,18 @@ export function setupRoutes(): Hono<CoreEnv> {
       throw forbidden(
         "not_privacy_contact",
         "Only the current privacy contact can name another one.",
+      );
+    }
+    // Locales, regions and template variables decide what the next policy versions say and
+    // which exist. Once there is a privacy contact, changing them is theirs as well.
+    const changesText =
+      (input.locales !== undefined && !same(input.locales, current.locales)) ||
+      (input.regions !== undefined && !same(input.regions, current.regions)) ||
+      (input.variables !== undefined && !same(input.variables, current.variables));
+    if (current.privacyContact !== null && changesText && !isPrivacyContact(current, admin)) {
+      throw forbidden(
+        "not_privacy_contact",
+        "Only the privacy contact changes locales, regions and template variables.",
       );
     }
     const now = new Date(c.var.deps.now()).toISOString();

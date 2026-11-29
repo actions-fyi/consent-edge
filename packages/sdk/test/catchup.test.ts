@@ -8,6 +8,7 @@ import {
   ACCOUNT,
   ALICE,
   APP_BASE,
+  ERASES_NOTHING,
   generate,
   harness,
   POLICY,
@@ -29,6 +30,8 @@ async function inForce(h: Harness, revision: number, policy = POLICY) {
     revision,
     manifest: await hashManifest(h.generated.manifest),
     effectiveAt: toTimestamp(h.clock.now() - 1000 + revision),
+    tier: "breaking" as const,
+    noticeFrom: toTimestamp(h.clock.now() - 1000 + revision),
   };
 }
 
@@ -78,7 +81,11 @@ test("the compiled manifest is recognised whatever commit core's copy is stamped
 
 test("a finished request is reported to core, and again later if core was unreachable", async () => {
   const h = await harness({
-    stores: { "d1:newsletter": { erase: () => Promise.resolve() } },
+    stores: {
+      "d1:newsletter": ERASES_NOTHING,
+      "d1:profile": ERASES_NOTHING,
+      "d1:summaries": ERASES_NOTHING,
+    },
   });
   await h.ce.sync();
   const handle = h.ce.handler(BASE);

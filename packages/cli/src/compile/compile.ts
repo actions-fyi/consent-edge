@@ -303,7 +303,16 @@ export async function compileDeclarations(options: CompileOptions): Promise<Comp
     ...located(validation.warnings),
     ...unusedSections(declarations, assembly.input),
   ]);
-  if (!validation.ok) errors.push(...located(validation.errors));
+  if (!validation.ok) {
+    // A section that could not be compiled was reported where it is named; that the purpose
+    // then has no section is the same problem, not a second one.
+    const sectionsBroken = errors.length > 0;
+    errors.push(
+      ...located(validation.errors).filter(
+        (error) => error.code !== "consent_without_section" || !sectionsBroken,
+      ),
+    );
+  }
   if (!validation.ok || errors.length > 0) {
     return { ok: false, errors: sortDiagnostics(errors), warnings };
   }

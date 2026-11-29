@@ -9,6 +9,7 @@
 import type { Hash, PurposeId, SubjectId } from "@consentedge/schema";
 import type { Context } from "./context.ts";
 import { purposeStoreItems } from "./declared.ts";
+import { MissingCallbackError } from "./errors.ts";
 import { loadSnapshot } from "./state/snapshot.ts";
 
 /** What one run of {@link processDeletions} did. */
@@ -17,8 +18,16 @@ export interface DeletionRun {
   done: number;
   /** Orders dropped because the subject granted the purpose again in the meantime. */
   superseded: number;
-  /** Orders for purposes without a registered callback. Closed; nothing was deleted. */
+  /**
+   * Orders for purposes without a registered callback that keep nothing for themselves alone.
+   * Closed; there was nothing to delete.
+   */
   withoutCallback: number;
+  /**
+   * Orders for purposes that keep data for themselves alone and have no registered callback.
+   * They stay pending and are reported through `onError` until a callback is registered.
+   */
+  unhandled?: number;
   /** Orders whose callback threw. They stay pending and are tried again. */
   failed: number;
 }
@@ -27,7 +36,7 @@ interface Order {
   subject: SubjectId;
   purpose: PurposeId;
   event: Hash;
-  reason: "withdrawn" | "objected";
+  reason: "withdrawn" | "objected" | "rejected";
 }
 
 /**
@@ -64,6 +73,7 @@ export async function processDeletions(
       .bind(status, new Date(ctx.now()).toISOString(), order.subject, order.purpose, order.event)
       .run();
 
+  const missing = new Set<PurposeId>();
   for (const order of orders) {
     const grant = await db
       .prepare(`SELECT state FROM ${t.grants} WHERE subject = ? AND purpose = ?`)
@@ -75,13 +85,28 @@ export async function processDeletions(
       continue;
     }
     const callback = ctx.options.deletion?.[order.purpose];
+    const items = purposeStoreItems(manifest, order.purpose);
     if (!callback) {
-      await finish(order, "no_callback");
-      run.withoutCallback++;
+      if (items.exclusive.length === 0) {
+        await finish(order, "no_callback");
+        run.withoutCallback++;
+        continue;
+      }
+      // Data is kept only for the purpose that ended and nothing can delete it: the order
+      // stays owed (C6) and the app is told, at every run, until it registers a callback.
+      await db
+        .prepare(
+          `UPDATE ${t.deletions} SET attempts = attempts + 1
+           WHERE subject = ? AND purpose = ? AND event = ?`,
+        )
+        .bind(order.subject, order.purpose, order.event)
+        .run();
+      missing.add(order.purpose);
+      run.unhandled = (run.unhandled ?? 0) + 1;
       continue;
     }
     try {
-      await callback({ ...order, ...purposeStoreItems(manifest, order.purpose) });
+      await callback({ ...order, ...items });
       await finish(order, "done");
       run.done++;
     } catch (error) {
@@ -96,5 +121,6 @@ export async function processDeletions(
       run.failed++;
     }
   }
+  if (missing.size > 0) ctx.report("deletion", new MissingCallbackError("deletion", [...missing]));
   return run;
 }

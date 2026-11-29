@@ -74,6 +74,14 @@ export class CoreDouble {
   readonly calls: string[] = [];
   /** Purposes for which submitted events are refused with `unknown_purpose`. */
   readonly refusedPurposes = new Set<string>();
+  /** Purposes for which submitted events are refused for good, with `wrong_instrument`. */
+  readonly forbiddenPurposes = new Set<string>();
+  /** Published purposes the deployment has not enabled. */
+  readonly disabledPurposes = new Set<string>();
+  /** The deployment's skew window, in seconds. */
+  skewWindowSeconds = 300;
+  /** When `true`, responses lack the protocol header. */
+  omitProtocolHeader = false;
   /** The events core holds, by ID. */
   readonly events = new Map<string, StoredEvent>();
   /** The policy versions in force, as `GET …/policy-versions` lists them. */
@@ -184,6 +192,14 @@ export class CoreDouble {
 
   /** The `fetch` to hand to the SDK. */
   readonly fetch = async (input: string, init: RequestInit = {}): Promise<Response> => {
+    const response = await this.answer(input, init);
+    if (!this.omitProtocolHeader) return response;
+    const headers = new Headers(response.headers);
+    headers.delete(PROTOCOL_HEADER);
+    return new Response(response.body, { status: response.status, headers });
+  };
+
+  private async answer(input: string, init: RequestInit): Promise<Response> {
     if (!this.reachable) throw new TypeError("Network connection lost");
     const url = new URL(input);
     const method = init.method ?? "GET";
@@ -233,7 +249,19 @@ export class CoreDouble {
       });
     }
     if (method === "GET" && path === buildPath(ROUTES.manifestCurrent, { app: this.options.app })) {
-      return this.published ? json(this.published) : fail("not_found");
+      if (!this.published) return fail("not_found");
+      return json({
+        ...this.published,
+        deployment: {
+          enabledPurposes: this.published.manifest.purposes
+            .map((purpose) => purpose.id)
+            .filter((id) => !this.disabledPurposes.has(id)),
+          skewWindowSeconds: this.skewWindowSeconds,
+        },
+        revisions: Object.fromEntries(
+          this.published.manifest.purposes.map((purpose) => [purpose.id, purpose.revision]),
+        ),
+      });
     }
     if (method === "GET" && path === buildPath(ROUTES.policyVersions, { app: this.options.app })) {
       return json({ policyVersions: this.policyVersions });
@@ -253,7 +281,7 @@ export class CoreDouble {
       });
     }
     return fail("not_found");
-  };
+  }
 
   private async submit(body: unknown): Promise<Response> {
     const parsed = v.safeParse(EventsBatchRequestSchema, body);
@@ -264,6 +292,8 @@ export class CoreDouble {
       const purpose = (event as { purpose?: string }).purpose;
       if (purpose !== undefined && this.refusedPurposes.has(purpose)) {
         results.push({ id: stored.id, status: "rejected", reason: "unknown_purpose" });
+      } else if (purpose !== undefined && this.forbiddenPurposes.has(purpose)) {
+        results.push({ id: stored.id, status: "rejected", reason: "wrong_instrument" });
       } else if (this.events.has(stored.id)) {
         results.push({ id: stored.id, status: "duplicate" });
       } else {

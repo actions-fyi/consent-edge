@@ -25,15 +25,18 @@ export interface SubjectDigestRow {
 
 /**
  * The event IDs of a subject that the app shares with core: all it holds, except events core
- * refused for good. Those can never be on both sides, so a digest that covered them would differ
- * from core's for ever.
+ * refused, for good or until a later attempt. Those are not on both sides, so a digest that
+ * covered them would differ from core's at every run, and enough such subjects would keep the
+ * others from being compared at all. A refused event that is offered again goes through the
+ * outbox; once core has stored it, it is part of the digest again.
  */
 export async function subjectEventIds(ctx: Context, subject: SubjectId): Promise<Hash[]> {
   const { results } = await ctx.db
     .prepare(
       `SELECT e.id AS id FROM ${ctx.t.events} e
        WHERE e.subject = ? AND NOT EXISTS (
-         SELECT 1 FROM ${ctx.t.outbox} o WHERE o.id = e.id AND o.status = 'rejected'
+         SELECT 1 FROM ${ctx.t.outbox} o
+         WHERE o.id = e.id AND (o.status = 'rejected' OR o.reason IS NOT NULL)
        )`,
     )
     .bind(subject)

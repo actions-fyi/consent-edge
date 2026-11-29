@@ -190,7 +190,7 @@ export const de: Catalogue = {
   "policy.created": "Erstellt",
   "policy.publish_due": "Fälliges veröffentlichen",
   "policy.published_count":
-    "Jetzt veröffentlicht: {count}. Freigegebene Fassungen, deren Tag noch nicht gekommen ist, bleiben freigegeben.",
+    "Jetzt veröffentlicht: {count}. Freigegebene Fassungen bleiben freigegeben, bis ihr Tag gekommen ist und alle Fassungen derselben Einreichung freigegeben sind.",
   "policy.detail_title": "{document} von {app}",
   "policy.back": "Alle Fassungen",
   "policy.facts": "Zu dieser Fassung",
@@ -433,7 +433,16 @@ export const de: Catalogue = {
   "log.head_hash": "Hash des letzten Eintrags",
   "log.verified_at": "Geprüft",
   "log.head_note":
-    "Am Ende abgeschnittene Einträge sind von innen nicht zu erkennen. Bitte den Hash des letzten Eintrags gelegentlich außerhalb dieses Systems notieren und vergleichen.",
+    "Der geplante Lauf signiert Länge und letzten Hash des Protokolls und legt sie im Archiv-Bucket ab, außerhalb der Datenbank. Einträge, die nach dem letzten solchen Prüfpunkt abgeschnitten werden, sind nicht zu erkennen.",
+  "log.checkpoint_none":
+    "Es wurde noch kein Prüfpunkt des Protokolls signiert. Der geplante Lauf schreibt einen.",
+  "log.checkpoint_ok":
+    "Das Protokoll enthält Eintrag {seq} noch so, wie er beim letzten Prüfpunkt signiert wurde ({at}).",
+  "log.checkpoint_fault": "Das Protokoll passt bei Eintrag {seq} nicht zum Prüfpunkt: {fault}.",
+  "log.checkpoint.fault.truncated": "am Ende des Protokolls wurden Einträge entfernt",
+  "log.checkpoint.fault.rewritten": "das Protokoll wurde neu geschrieben",
+  "log.checkpoint.fault.invalid":
+    "der gespeicherte Prüfpunkt ist nicht von dieser Installation signiert",
   "log.fault.gap": "ein Eintrag fehlt",
   "log.fault.broken_link": "der Eintrag schließt nicht an den vorherigen an",
   "log.fault.event_id_mismatch": "der gespeicherte Nachweis wurde verändert",

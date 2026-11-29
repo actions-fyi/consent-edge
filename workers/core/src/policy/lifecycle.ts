@@ -134,8 +134,8 @@ async function decide(
 }
 
 /**
- * Approves a pending version. Only the privacy contact may (glossary: Privacy contact;
- * implementation note B12). Answers 403 for anyone else, `invalid_transition` unless the version
+ * Approves a pending version. Only the privacy contact may (glossary: Privacy contact).
+ * Answers 403 for anyone else, `invalid_transition` unless the version
  * is pending.
  */
 export function approveVersion(
@@ -223,21 +223,26 @@ async function publishBatch(
         revision: revisions.get(row.version.document) ?? row.revision,
       })),
       publishedAt,
-      ...(next && manifestAt !== undefined ? { manifest: { hash: next.hash, at: manifestAt } } : {}),
+      ...(next && manifestAt !== undefined
+        ? { manifest: { hash: next.hash, at: manifestAt } }
+        : {}),
       purposeSettings: (next?.manifest.purposes ?? []).map((purpose) => ({
         purpose: purpose.id,
         enabled: !purpose.optional,
       })),
     }),
   );
-  return due
-    .filter((row) => moved.has(row.id))
-    .map((row) => ({
+  const result: PolicyVersionRow[] = [];
+  for (const row of due) {
+    if (!moved.has(row.id)) continue;
+    result.push({
       ...row,
-      state: "published" as const,
+      state: "published",
       publishedAt,
       revision: revisions.get(row.version.document) ?? row.revision,
-    }));
+    });
+  }
+  return result;
 }
 
 /**

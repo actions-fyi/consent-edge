@@ -3,6 +3,9 @@
  * `scheduled` handler.
  */
 import type { Context } from "./context.ts";
+import { purposesWithoutDeletion, storesWithoutErase } from "./coverage.ts";
+import { MissingCallbackError } from "./errors.ts";
+import { loadSnapshot } from "./state/snapshot.ts";
 import { processRequests } from "./requests.ts";
 import { sweepRetention, type RetentionRun } from "./retention.ts";
 import { sync, type SyncResult } from "./sync.ts";
@@ -17,7 +20,8 @@ export interface MaintenanceRun {
 
 /**
  * Runs the background work in order: sync with core (outbox, hash sync, manifest, deletions after
- * withdrawals), open data-subject requests, the retention sweep, and housekeeping. Never throws:
+ * withdrawals), open data-subject requests, the retention sweep, a check of the declarations
+ * against the registered callbacks, and housekeeping. Never throws:
  * each part reports its failures through `onError` and the others still run. Local work goes on
  * while core is unreachable.
  */
@@ -36,6 +40,21 @@ export async function runMaintenance(ctx: Context): Promise<MaintenanceRun> {
     run.retention = await sweepRetention(ctx);
   } catch (error) {
     ctx.report("retention", error);
+  }
+  try {
+    // What a withdrawal or an erasure request would find nothing registered for: said before it
+    // happens, at every run, not when a user's request fails.
+    const manifest = (await loadSnapshot(ctx)).manifest ?? ctx.generated.manifest;
+    const withoutDeletion = purposesWithoutDeletion(manifest, ctx.options.deletion);
+    if (withoutDeletion.length > 0) {
+      ctx.report("deletion", new MissingCallbackError("deletion", withoutDeletion));
+    }
+    const withoutErase = storesWithoutErase(manifest, ctx.options.stores);
+    if (withoutErase.length > 0) {
+      ctx.report("request", new MissingCallbackError("erase", withoutErase));
+    }
+  } catch (error) {
+    ctx.report("sync", error);
   }
   try {
     await pruneSeen(ctx);

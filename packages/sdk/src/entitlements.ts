@@ -8,6 +8,7 @@ import { loadParties, partyState, type Party } from "./state/party.ts";
 import {
   documentRevision,
   loadSnapshot,
+  purposeEnabled,
   reconciliationOverdue,
   type Snapshot,
 } from "./state/snapshot.ts";
@@ -64,7 +65,9 @@ export async function loadCheckParties(
 /**
  * Decides one purpose from loaded state. Pure.
  *
- * A purpose that is not in the published manifest is off. A consent-based purpose is off once the
+ * A purpose that is not in the published manifest is off, and so is one the deployment has not
+ * enabled: core reports the enabled purposes with the published manifest, and the app's
+ * `disabledPurposes` option can switch off more. A consent-based purpose is off once the
  * app has not reconciled with core for longer than the configured limit (legal mapping C7);
  * purposes on other instruments continue. Everything else is the protocol's `entitled` function.
  */
@@ -75,7 +78,7 @@ export function evaluate(
   purposeId: PurposeId,
 ): Decision {
   const purpose = snapshot.purposes.get(purposeId) ?? null;
-  const enabled = !ctx.disabledPurposes.has(purposeId);
+  const enabled = purpose !== null && purposeEnabled(ctx, snapshot, purpose);
   if (purpose && enabled && purpose.instrument === "consent") {
     if (reconciliationOverdue(ctx, snapshot)) {
       return { purpose: purposeId, entitled: false, reason: "reconciliation_overdue" };

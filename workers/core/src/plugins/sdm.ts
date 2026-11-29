@@ -1,8 +1,8 @@
 /**
- * The built-in evidence export for the Standard-Datenschutzmodell (decision A7: the first audit
+ * The built-in evidence export for the Standard-Datenschutzmodell (the first audit
  * framework to map to). It lists the model's seven protection goals with the mechanisms of
  * consentedge that serve each and what this deployment shows for them right now. It is a mapping,
- * not an assessment: consentedge is not an ISMS (scope, non-goals).
+ * not an assessment: consentedge is not an ISMS.
  */
 import { definePlugin, PLUGIN_API_VERSION } from "@consentedge/plugin-api";
 import type { DeploymentFacts, EvidenceItem } from "@consentedge/plugin-api";

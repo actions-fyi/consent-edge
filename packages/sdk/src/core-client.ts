@@ -6,6 +6,7 @@ import {
   buildPath,
   EventsBatchResponseSchema,
   isProblem,
+  isSupportedProtocol,
   JWKS_PATH,
   JwksSchema,
   ManifestCurrentResponseSchema,
@@ -89,7 +90,17 @@ async function fail(response: Response): Promise<never> {
 async function parse<S extends v.GenericSchema>(
   schema: S,
   response: Response,
+  options: { versioned?: boolean } = {},
 ): Promise<v.InferOutput<S>> {
+  // Every response carries the protocol version (protocol §1); a reader rejects one it does not
+  // know (§11), whatever the body looks like.
+  if (options.versioned !== false && !isSupportedProtocol(response.headers.get(PROTOCOL_HEADER))) {
+    throw new CoreResponseError(
+      "Core answered without a protocol version this SDK supports",
+      response.status,
+      "unsupported_protocol_version",
+    );
+  }
   let body: unknown;
   try {
     body = await response.json();
@@ -183,5 +194,6 @@ export async function postRequestStatus(
 /** Core's key set from `/.well-known/jwks.json` (protocol §1). Sent without a token. */
 export async function getCoreJwks(ctx: Context): Promise<Jwks> {
   const response = await send(ctx, "GET", JWKS_PATH, undefined, false);
-  return response.ok ? parse(JwksSchema, response) : fail(response);
+  // The key set is a plain JWKS document, served to anyone; it is not a protocol body.
+  return response.ok ? parse(JwksSchema, response, { versioned: false }) : fail(response);
 }

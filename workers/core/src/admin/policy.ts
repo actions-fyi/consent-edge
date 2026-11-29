@@ -1,6 +1,6 @@
 /**
- * Deployer sections and policy versions in the admin API (protocol §5; decision B9; architecture,
- * "Policy change", steps 5 and 6).
+ * Deployer sections and policy versions in the admin API (protocol §5; architecture,
+ * "Policy change").
  */
 import {
   AppSlugSchema,
@@ -20,13 +20,14 @@ import {
 import type { Hash } from "@consentedge/schema";
 import { Hono, type Context } from "hono";
 import * as v from "valibot";
+import { forbidden } from "../auth/refusal.ts";
 import type { CoreEnv } from "../env.ts";
 import { HttpProblem } from "../http/problem.ts";
 import { jsonBody, parseInput } from "../http/validate.ts";
 import { assembleVersions } from "../policy/assemble.ts";
 import { approveVersion, rejectVersion } from "../policy/lifecycle.ts";
 import { publishBehindLock } from "../policy/publish-lock.ts";
-import { loadSettings } from "../policy/settings.ts";
+import { isPrivacyContact, loadSettings } from "../policy/settings.ts";
 import { changeBase } from "../policy/submit.ts";
 import { templateVariables } from "../policy/template.ts";
 import { PLACEMENT_POSITIONS } from "../store/index.ts";
@@ -198,9 +199,17 @@ export function policyAdminRoutes(): Hono<CoreEnv> {
 
   // Deployer sections change without a manifest: this assembles new pending versions of the app's
   // documents from the manifest in force and the sections as they are now.
+  // Assembling supersedes the versions that are pending, which amounts to rejecting them, and the
+  // caller chooses the tier: both are the privacy contact's to decide.
   routes.post("/apps/:app/policy-versions", async (c) => {
     const app = c.req.param("app");
     const input = parseInput(AssembleSchema, await jsonBody(c), "request");
+    if (!isPrivacyContact(await loadSettings(c.var.store), c.var.admin)) {
+      throw forbidden(
+        "not_privacy_contact",
+        "Only the privacy contact creates policy versions from the dashboard.",
+      );
+    }
     const now = c.var.deps.now();
     const base = await changeBase(c.var.store, app, now);
     if (!base.manifest) {

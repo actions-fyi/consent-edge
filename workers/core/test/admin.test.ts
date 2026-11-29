@@ -46,7 +46,7 @@ async function callConfigured(
   return { status: response.status, body: await response.json() };
 }
 
-// --- Authentication (protocol §9; implementation note Q4) ------------------------------------
+// --- Authentication (protocol §9) -------------------------------------------------------------
 
 test("a deployment without an admin sign-in refuses every admin request", async () => {
   const headers = { "cf-access-jwt-assertion": await adminToken() };
@@ -204,16 +204,22 @@ test("setup is incomplete until a privacy contact is named, and only they can re
   });
   expect((await callAdmin<SetupStatus>("/setup")).body.isPrivacyContact).toBe(true);
 
-  // Another administrator may change other settings, but not who approves.
+  // Another administrator changes neither who approves nor what the policy versions are made
+  // of (locales, regions, template variables): both are the privacy contact's.
   const takeover = await callAdmin<Refusal>("/setup", {
     method: "PUT",
     email: OTHER_ADMIN,
     body: { privacyContact: OTHER_ADMIN },
   });
   expect([takeover.status, takeover.body["code"]]).toEqual([403, "not_privacy_contact"]);
-  const regions = await callAdmin<SetupStatus>("/setup", {
+  const foreign = await callAdmin<Refusal>("/setup", {
     method: "PUT",
     email: OTHER_ADMIN,
+    body: { privacyContact: PRIVACY_CONTACT, regions: ["EU", "CH"] },
+  });
+  expect([foreign.status, foreign.body["code"]]).toEqual([403, "not_privacy_contact"]);
+  const regions = await callAdmin<SetupStatus>("/setup", {
+    method: "PUT",
     body: { privacyContact: PRIVACY_CONTACT, regions: ["EU", "CH"] },
   });
   expect(regions.body.settings).toMatchObject({ regions: ["EU", "CH"], locales: ["en", "de"] });

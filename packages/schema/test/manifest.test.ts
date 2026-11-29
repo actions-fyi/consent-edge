@@ -105,7 +105,7 @@ describe("durations", () => {
 });
 
 describe("manifest schema (§3)", () => {
-  test("accepts the example of the specification", () => {
+  test("accepts an example", () => {
     const parsed = v.safeParse(ManifestSchema, exampleManifest());
     expect(parsed.success).toBe(true);
   });
@@ -290,11 +290,15 @@ describe("validateManifest rules (§3)", () => {
   describe("a derived store's purposes must each be permitted for every source", () => {
     const withSource = (sourcePurposes: string[], derivedPurposes: string[]): ManifestInput =>
       changed((d) => {
-        d.purposes.push(second, {
-          ...second,
-          id: "example/analytics",
-          data: { "contact.email": ["store", "use"] },
-        });
+        d.purposes.push(
+          { ...second, retention: "P1Y" },
+          {
+            ...second,
+            id: "example/analytics",
+            retention: "P1Y",
+            data: { "contact.email": ["store", "use"] },
+          },
+        );
         d.stores = [
           { id: "d1:users", items: { "contact.email": sourcePurposes } },
           {
@@ -410,5 +414,28 @@ describe("validateManifest rules (§3)", () => {
   test("rejects what is not an object", () => {
     expect(codes(null).errors).toEqual(["schema"]);
     expect(codes("manifest").errors).toEqual(["schema"]);
+  });
+});
+
+describe("retention (legal rule R3)", () => {
+  test("a purpose that stores data without a retention is flagged", () => {
+    const stored = changed((d) => {
+      const purpose = d.purposes[0];
+      if (!purpose) throw new Error("the fixture declares no purpose");
+      delete purpose.retention;
+      purpose.data = { "contact.email": ["store"] };
+      d.stores = [];
+    });
+    expect(codes(stored)).toEqual({ errors: [], warnings: ["stored_without_retention"] });
+
+    // Also when only a store says so.
+    const kept = changed((d) => {
+      const purpose = d.purposes[0];
+      if (!purpose) throw new Error("the fixture declares no purpose");
+      delete purpose.retention;
+      purpose.data = { "contact.email": ["use"] };
+      d.stores = [{ id: "d1:users", items: { "contact.email": [purpose.id] } }];
+    });
+    expect(codes(kept).warnings).toContain("stored_without_retention");
   });
 });

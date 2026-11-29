@@ -61,6 +61,7 @@ describe("route map (§7, §8, §10)", () => {
       entitlementsToken: { method: "GET", path: "/v1/entitlements/token" },
       manifestSubmit: { method: "POST", path: "/v1/apps/:app/manifests" },
       manifestCurrent: { method: "GET", path: "/v1/apps/:app/manifests/current" },
+      manifestBase: { method: "GET", path: "/v1/apps/:app/manifests/base" },
       policyVersionApprove: { method: "POST", path: "/v1/policy-versions/:id/approve" },
       policyVersions: { method: "GET", path: "/v1/apps/:app/policy-versions" },
       requestStatus: { method: "POST", path: "/v1/requests/:id/status" },
@@ -92,6 +93,9 @@ describe("route map (§7, §8, §10)", () => {
       "/v1/apps/example/policy-versions",
     );
     expect(buildPath(ROUTES.requestStatus, { id: "req_1" })).toBe("/v1/requests/req_1/status");
+    expect(buildPath(ROUTES.manifestBase, { app: "example" })).toBe(
+      "/v1/apps/example/manifests/base",
+    );
   });
 
   test("buildPath appends a query and skips undefined values", () => {

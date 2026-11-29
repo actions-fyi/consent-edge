@@ -39,6 +39,8 @@ async function policyPublished(ctx: Context, webhook: PolicyPublishedWebhook): P
     revision: webhook.revision,
     manifest: webhook.manifest,
     effectiveAt: webhook.effectiveAt,
+    tier: webhook.tier,
+    noticeFrom: webhook.noticeFrom,
   });
   // The manifest that came into force with it. A purpose whose revision rose now reads its old
   // grants as outdated, which makes it a pending prompt: nothing has to be rewritten.
@@ -67,8 +69,8 @@ async function requestCreated(ctx: Context, webhook: RequestCreatedWebhook): Pro
  *
  * - `sync.poke`: exchanges the named subjects' events with core. Withdrawals that arrive switch
  *   the purpose off and run its deletion callback.
- * - `policy.published`: stores the document's new version and revision and refreshes the
- *   published manifest.
+ * - `policy.published`: stores the document's new version, revision and tier and refreshes the
+ *   published manifest. The webhook is a hint: every full sync reads the versions in force too.
  * - `request.created`: records the request as pending and tells the app (`onRequestCreated`).
  *   The scheduled run fulfils it unless core starts it first through `/export` or `/erase`.
  *

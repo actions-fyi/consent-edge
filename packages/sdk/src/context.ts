@@ -6,6 +6,7 @@ import {
   ed25519Thumbprint,
   importPrivateJwk,
   isAppSlug,
+  NOTICE_DOCUMENT,
   type Ed25519PublicJwk,
   type Instrument,
   type TokenSigner,
@@ -105,6 +106,15 @@ export function createContext(options: ConsentedgeOptions): Context {
     throw new ConfigurationError("reconciliationLimitMs must not be negative");
   }
 
+  const instrumentDocuments = { ...DEFAULT_INSTRUMENT_DOCUMENTS, ...options.instrumentDocuments };
+  const noticeDocuments = options.noticeDocuments ?? [NOTICE_DOCUMENT];
+  for (const document of Object.values(instrumentDocuments)) {
+    // A notice is shown, never agreed to (legal rule N2): no instrument rests on accepting one.
+    if (document === NOTICE_DOCUMENT || noticeDocuments.includes(document)) {
+      throw new ConfigurationError("instrumentDocuments must not name a notice document");
+    }
+  }
+
   let ready: Promise<void> | undefined;
   let signing: Promise<Signing> | undefined;
 
@@ -120,8 +130,8 @@ export function createContext(options: ConsentedgeOptions): Context {
     skewWindowMs: options.skewWindowMs ?? DEFAULT_SKEW_WINDOW_MS,
     reconciliationLimitMs: limit === undefined ? DEFAULT_RECONCILIATION_LIMIT_MS : limit,
     disabledPurposes: new Set(options.disabledPurposes),
-    instrumentDocuments: { ...DEFAULT_INSTRUMENT_DOCUMENTS, ...options.instrumentDocuments },
-    noticeDocuments: options.noticeDocuments ?? ["privacy_notice"],
+    instrumentDocuments,
+    noticeDocuments,
     maxSubjectsPerSync: options.maxSubjectsPerSync ?? 100,
     cacheTtlMs: options.cacheTtlMs ?? 30_000,
     fetch: options.fetch ?? ((input, init) => fetch(input, init)),

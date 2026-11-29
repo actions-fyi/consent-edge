@@ -10,11 +10,19 @@ import {
   type Purpose,
   type PurposeId,
   type SubjectId,
+  type Tier,
 } from "@consentedge/schema";
 import type { Context } from "./context.ts";
 import { loadCheckParties, type CheckOptions } from "./entitlements.ts";
 import type { Party } from "./state/party.ts";
-import { documentRevision, documentVersion, loadSnapshot } from "./state/snapshot.ts";
+import {
+  documentRevision,
+  documentVersion,
+  loadSnapshot,
+  noticeFrom,
+  purposeEnabled,
+  type Snapshot,
+} from "./state/snapshot.ts";
 
 /** A section as a prompt shows it. */
 export interface PromptSection {
@@ -69,11 +77,18 @@ export type PendingPrompt =
       sections: PromptSection[];
     }
   | {
-      /** Show a document the subject has not been shown. No answer is needed. */
+      /**
+       * Show a document. No answer is needed; record `noticeShown` once shown. `first`: the
+       * subject was never shown it. `changed`: it changed since by more than an editorial change
+       * (protocol §4: an additive change is announced, a breaking one too).
+       */
       kind: "notice";
+      cause: "first" | "changed";
       for: SubjectId;
       document: string;
       policy?: Hash;
+      /** Tier of the change that created the version in force, when core has said. */
+      tier?: Tier;
     };
 
 /** Options of {@link pendingPrompts}. */
@@ -91,6 +106,20 @@ function section(ctx: Context, purpose: Purpose): PromptSection | undefined {
     path: purpose.section.path,
     ...(text === undefined ? {} : { text }),
   };
+}
+
+/**
+ * True when the party has seen a version of the document that is at least as new as its last
+ * change that was not editorial. A version is dated by its effective date; one the app never
+ * learned of, by when it was shown.
+ */
+function seenSinceLastChange(snapshot: Snapshot, party: Party, document: string): boolean {
+  const from = noticeFrom(snapshot, document);
+  return party.documentEvents.some((event) => {
+    if (event.type !== "notice_shown" && event.type !== "accepted") return false;
+    if (event.document !== document) return false;
+    return from === undefined || (snapshot.policies.get(event.policy) ?? event.occurredAt) >= from;
+  });
 }
 
 async function announced(ctx: Context, subjects: SubjectId[]): Promise<Set<string>> {
@@ -115,6 +144,9 @@ async function announced(ctx: Context, subjects: SubjectId[]): Promise<Set<strin
  *   `confidentiality_terms`) that the responsible party has not accepted at its current revision:
  *   ask to accept.
  * - A notice document the subject has never been shown: show it.
+ * - Any document the subject was shown or accepted, which changed since by an additive or
+ *   breaking change without needing a new acceptance: show it again. Editorial changes pass
+ *   silently.
  *
  * Withdrawn and objected purposes are not asked again. Purposes the deployment has switched off
  * and purposes outside the published manifest produce nothing. With `org`, the organisation's own
@@ -137,8 +169,8 @@ export async function pendingPrompts(
     ctx,
     everyone.map((party) => party.subject),
   );
-  const purposes = [...snapshot.purposes.values()].filter(
-    (purpose) => !ctx.disabledPurposes.has(purpose.id),
+  const purposes = [...snapshot.purposes.values()].filter((purpose) =>
+    purposeEnabled(ctx, snapshot, purpose),
   );
 
   for (const purpose of purposes) {
@@ -200,19 +232,33 @@ export async function pendingPrompts(
     }
   }
 
-  for (const document of ctx.noticeDocuments) {
-    if (documentRevision(snapshot, document) === undefined) continue;
-    const seen = parties.subject.documentEvents.some(
+  const asked = new Set(
+    prompts.flatMap((prompt) =>
+      prompt.kind === "acceptance" && prompt.for === subject ? [prompt.document] : [],
+    ),
+  );
+  const published = new Set([
+    ...ctx.noticeDocuments,
+    ...snapshot.documents.map((version) => version.document),
+  ]);
+  for (const document of published) {
+    // An acceptance shows the document anyway.
+    if (documentRevision(snapshot, document) === undefined || asked.has(document)) continue;
+    const known = parties.subject.documentEvents.some(
       (event) =>
         (event.type === "notice_shown" || event.type === "accepted") && event.document === document,
     );
-    if (seen) continue;
-    const policy = documentVersion(snapshot, document, where)?.policy;
+    // Documents that are not notices concern those who accepted them or were shown them.
+    if (!known && !ctx.noticeDocuments.includes(document)) continue;
+    if (known && seenSinceLastChange(snapshot, parties.subject, document)) continue;
+    const version = documentVersion(snapshot, document, where);
     prompts.push({
       kind: "notice",
+      cause: known ? "changed" : "first",
       for: subject,
       document,
-      ...(policy === undefined ? {} : { policy }),
+      ...(version === undefined ? {} : { policy: version.policy }),
+      ...(version?.tier ? { tier: version.tier } : {}),
     });
   }
   return prompts;

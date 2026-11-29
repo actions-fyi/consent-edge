@@ -60,6 +60,8 @@ pnpm test:e2e       # Playwright, see ../README.md
 
 ## Legal rules the user dashboard implements
 
+The labels are explained in [ARCHITECTURE.md](../../../ARCHITECTURE.md), "Rule labels in comments".
+
 - **N3**: `PurposeCard` puts the published text, the purpose and its basis, the data, the
   retention and the recipients in the same card as the switch, and the switch is described by
   them (`aria-describedby`).

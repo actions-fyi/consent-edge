@@ -457,11 +457,12 @@ test("--summary prints the Markdown when there is no job summary", async () => {
 test("the base comes from core by default", async () => {
   const root = await project();
   const core = await httpServer((request, response) => {
-    if (request.method === "GET" && request.url === "/v1/apps/example/manifests/current") {
+    if (request.method === "GET" && request.url === "/v1/apps/example/manifests/base") {
       json(response, 200, {
         manifest: published.manifest,
         hash: published.hash,
-        publishedAt: "2026-11-29T10:00:00.000Z",
+        inForce: true,
+        revisions: {},
       });
     } else {
       json(response, 404, {});
@@ -489,6 +490,64 @@ test("the base comes from core by default", async () => {
     env: { CONSENTEDGE_TOKEN: "local.test.token" },
   });
   expect(core.requests[1]?.headers.authorization).toBe("Bearer local.test.token");
+});
+
+test("the base is what core will compare with: an approved change that is not in force yet", async () => {
+  const root = await project();
+  const core = await httpServer((_request, response) =>
+    json(response, 200, {
+      manifest: published.manifest,
+      hash: published.hash,
+      inForce: false,
+      revisions: {},
+    }),
+  );
+  await apply(root, [
+    ["consentedge.yaml", "core: https://consent.example.com", `core: ${core.url}`],
+  ]);
+  const result = await cli(["check", "--tier", "editorial", "--json"], { cwd: root });
+  expect(result.code).toBe(EXIT.ok);
+  const report = JSON.parse(result.stdout) as CheckReport;
+  expect(report.base).toEqual({
+    source: "core",
+    from: core.url,
+    hash: published.hash,
+    approved: true,
+  });
+  expect(report.notes).toContain(
+    "The base is a change that is approved and not in force yet: core compares the next submission with it",
+  );
+});
+
+test("a purpose that was published before and removed cannot come back at a revision it had", async () => {
+  const root = await project();
+  const purposes = published.manifest.purposes;
+  const removed = purposes[0];
+  if (!removed) throw new Error("the fixture declares no purpose");
+  // Core's base no longer declares the purpose, but remembers the revision it once had.
+  const core = await httpServer((_request, response) =>
+    json(response, 200, {
+      manifest: null,
+      hash: null,
+      inForce: true,
+      revisions: { [removed.id]: removed.revision },
+    }),
+  );
+  await apply(root, [
+    ["consentedge.yaml", "core: https://consent.example.com", `core: ${core.url}`],
+  ]);
+  const result = await cli(["check", "--tier", "breaking", "--json"], { cwd: root });
+  expect(result.code).toBe(EXIT.failed);
+  const report = JSON.parse(result.stdout) as CheckReport;
+  expect(report.tier.minimum).toBe("breaking");
+  expect(report.reasons).toContainEqual({
+    tier: "breaking",
+    code: "purpose_readded",
+    purpose: removed.id,
+  });
+  expect(report.problems).toContainEqual(
+    expect.objectContaining({ code: "revision_not_above_history", purpose: removed.id }),
+  );
 });
 
 test("core answers 404: nothing is published, every purpose is new", async () => {
@@ -534,7 +593,7 @@ test("core refuses or is unreachable: exit code 4 with the reason", async () => 
   const unreachable = await cli(["check"], { cwd: root });
   expect(unreachable.code).toBe(EXIT.unavailable);
   expect(unreachable.stderr).toContain(
-    "Cannot reach core at http://127.0.0.1:1/v1/apps/example/manifests/current",
+    "Cannot reach core at http://127.0.0.1:1/v1/apps/example/manifests/base",
   );
 });
 

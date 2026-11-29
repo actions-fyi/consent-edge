@@ -197,6 +197,8 @@ test("policy.published refreshes the manifest; a breaking change invalidates gra
     revision: 2,
     manifest,
     effectiveAt: toTimestamp(h.clock.now()),
+    tier: "breaking",
+    noticeFrom: toTimestamp(h.clock.now()),
   };
   const handle = h.ce.handler({ basePath: "/consentedge" });
   expect((await handle(await h.core.signedRequest("POST", URL, webhook))).status).toBe(204);
@@ -223,9 +225,11 @@ test("policy.published refreshes the manifest; a breaking change invalidates gra
   });
   expect(prompts).toContainEqual({
     kind: "notice",
+    cause: "first",
     for: ALICE,
     document: "privacy_notice",
     policy: POLICY,
+    tier: "breaking",
   });
 
   // Granting again is for the new revision.

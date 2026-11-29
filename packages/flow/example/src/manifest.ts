@@ -31,6 +31,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/newsletter.md",
+        hash: "sha256:dd6f465f6810e92c01cf36d8272b2181ac54f825365184ef4255b27ef917677b",
+      },
       optional: true,
       revision: 1,
       data: {
@@ -73,6 +77,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/product-updates.md",
+        hash: "sha256:40f7b51f08f864c94d77f9554b07430783d176b91d5b4881032cb46d74d1b7bb",
+      },
       optional: true,
       revision: 1,
       data: {
@@ -138,6 +146,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/surveys.md",
+        hash: "sha256:79ea780cdd75aa30d0d041efd162e2446952aea1eb74ce8c612dc9aeaf90ced4",
+      },
       optional: true,
       revision: 1,
       data: {
@@ -234,6 +246,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/ab-testing.md",
+        hash: "sha256:f026e1fa041ed5617b2febc5508f1bc3e861cf016d2cf0f1ee818a1d3a035cff",
+      },
       optional: true,
       revision: 1,
       data: { "profile.locale": ["collect", "store", "use"] },
@@ -264,6 +280,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/search-history.md",
+        hash: "sha256:e597b9f8f18a2db9388c3a15ec1bc7caddb57e804887419b58cffe4533f6f5f0",
+      },
       optional: true,
       revision: 1,
       data: { "profile.locale": ["collect", "store", "use"] },
@@ -274,6 +294,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/recommendations.md",
+        hash: "sha256:f9b89ad44ffd52b6b45b9e8f2b4411b359dbd1f3da3f0d4b79c165ef77b5667a",
+      },
       optional: true,
       revision: 1,
       data: { "profile.locale": ["collect", "store", "use"] },
@@ -284,6 +308,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/personalisation.md",
+        hash: "sha256:21c84032f2e710c789b37220d50c1533a06fa60a936ce64b885fbb5791cd65ca",
+      },
       optional: true,
       revision: 1,
       data: { "profile.locale": ["collect", "store", "use"] },
@@ -294,6 +322,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/referrals.md",
+        hash: "sha256:a6ba8d504c4b9320a03ba8cec1ae743153e8fec9ae7077d3b8c9717c5cbc29f5",
+      },
       optional: true,
       revision: 1,
       data: { "profile.locale": ["collect", "store", "use"] },
@@ -304,6 +336,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/webinars.md",
+        hash: "sha256:927a51d19307f4f014c9c1fa01aa19e49dbd869220c7cb762c7b8e03dfff856f",
+      },
       optional: true,
       revision: 1,
       data: { "profile.locale": ["collect", "store", "use"] },
@@ -314,6 +350,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/sms-alerts.md",
+        hash: "sha256:f3f9bb6380846b6c3acaa51415cea76fc0eb167da3bd5fd6b4a80a2bc0edc67e",
+      },
       optional: true,
       revision: 1,
       data: {
@@ -327,6 +367,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/push-notifications.md",
+        hash: "sha256:45767578abf9615c66ea483fdfe8c4932531736c49b4b8a3576b0c7e94d3f19a",
+      },
       optional: true,
       revision: 1,
       data: { "profile.locale": ["collect", "store", "use"] },
@@ -347,6 +391,10 @@ const constant = {
       class: "personal",
       owner: "person",
       instrument: "consent",
+      section: {
+        path: "sections/partner-offers.md",
+        hash: "sha256:cc464e7b0fd50f34302da28aa301ed0dbd4a80def9f0bdc5e9b9bced17601788",
+      },
       optional: true,
       revision: 1,
       data: { "profile.locale": ["collect", "store", "use"] },

@@ -1,11 +1,12 @@
 /**
- * Collection checks (roadmap M2: "undeclared input fields are dropped"): a filter for request
+ * Collection checks (undeclared input fields are dropped): a filter for request
  * bodies that keeps only the fields a route is declared to collect.
  */
-import type { SubjectId } from "@consentedge/schema";
+import type { Instrument, Purpose, PurposeId, SubjectId } from "@consentedge/schema";
 import type { Context } from "./context.ts";
 import { purposesForRoute } from "./declared.ts";
 import { evaluate, loadCheckParties, type CheckOptions } from "./entitlements.ts";
+import type { PromptSection } from "./prompts.ts";
 import { loadSnapshot } from "./state/snapshot.ts";
 
 /** Options of {@link filterInput}. */
@@ -64,4 +65,70 @@ export async function filterInput<T extends Record<string, unknown>>(
     else dropped.push(field);
   }
   return { value: value as Partial<T>, dropped };
+}
+
+/** What one purpose does with a form field, to show next to the field (legal rule N3). */
+export interface FieldPurpose {
+  purpose: PurposeId;
+  instrument: Instrument;
+  optional: boolean;
+  /** How long the data is kept, as declared (e.g. `P90D`); absent if the purpose declares none. */
+  retention?: string;
+  /** Who receives data for this purpose. */
+  recipients: string[];
+  /** The purpose's section, with the text compiled into the app. */
+  section?: PromptSection;
+}
+
+function fieldPurpose(ctx: Context, purpose: Purpose): FieldPurpose {
+  const notice: FieldPurpose = {
+    purpose: purpose.id,
+    instrument: purpose.instrument,
+    optional: purpose.optional,
+    recipients: [...purpose.recipients],
+  };
+  if (purpose.retention !== undefined) notice.retention = purpose.retention;
+  if (purpose.section) {
+    const text = ctx.generated.sections[purpose.section.hash];
+    notice.section = { hash: purpose.section.hash, path: purpose.section.path };
+    if (text !== undefined) notice.section.text = text;
+  }
+  return notice;
+}
+
+/** The notice for one form field. */
+export interface FieldNotice {
+  /** The body field. */
+  field: string;
+  /** The data item it carries. */
+  item: string;
+  /** The purposes that collect the item on this route. Empty: the field is not declared. */
+  purposes: FieldPurpose[];
+}
+
+/**
+ * For each field of a form on a route: why it is collected, for how long it is kept and who
+ * receives it (legal rule N3: information at the point of collection). From the published
+ * manifest; the text comes from the sections compiled into the app.
+ *
+ * `fields` maps body fields to data items, as in {@link filterInput}; an array lists fields that
+ * carry the data item of their own name.
+ */
+export async function fieldNotices(
+  ctx: Context,
+  route: string,
+  fields: readonly string[] | Readonly<Record<string, string>>,
+): Promise<FieldNotice[]> {
+  const snapshot = await loadSnapshot(ctx);
+  const purposes = purposesForRoute(snapshot.manifest, route);
+  const entries: [string, string][] = Array.isArray(fields)
+    ? fields.map((field): [string, string] => [field, field])
+    : Object.entries(fields);
+  return entries.map(([field, item]) => ({
+    field,
+    item,
+    purposes: purposes
+      .filter((purpose) => purpose.data[item]?.includes("collect"))
+      .map((purpose) => fieldPurpose(ctx, purpose)),
+  }));
 }

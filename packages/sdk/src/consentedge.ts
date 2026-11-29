@@ -32,7 +32,13 @@ import {
 } from "./guard.ts";
 import { createHandler, type AppHandler, type HandlerOptions } from "./http.ts";
 import { appJwks, dashboardUrl, mintDashboardToken, type DashboardTokenInput } from "./identity.ts";
-import { filterInput, type FilteredInput, type FilterOptions } from "./input.ts";
+import {
+  fieldNotices,
+  filterInput,
+  type FieldNotice,
+  type FilteredInput,
+  type FilterOptions,
+} from "./input.ts";
 import { runMaintenance, type MaintenanceRun } from "./maintenance.ts";
 import { flushOutbox, outboxCounts, type Delivery } from "./outbox.ts";
 import {
@@ -72,8 +78,11 @@ export interface Status {
   reconciledAt: string | null;
   /** Whether the reconciliation limit has passed, so that consent-based purposes are off. */
   reconciliationOverdue: boolean;
-  /** Outbox entries waiting for core, and entries core refused. */
-  outbox: { pending: number; rejected: number };
+  /**
+   * Outbox entries waiting for core (`retrying` of them were refused for a reason that may pass
+   * and are offered again), and entries core refused for good.
+   */
+  outbox: { pending: number; retrying: number; rejected: number };
 }
 
 /** The SDK, bound to one app. See the package README for a tour. */
@@ -158,6 +167,11 @@ export interface Consentedge {
     body: T,
     options?: FilterOptions,
   ): Promise<FilteredInput<T>>;
+  /** Per form field of a route: the collecting purposes with retention, recipients and text. */
+  fieldNotices(
+    route: string,
+    fields: readonly string[] | Readonly<Record<string, string>>,
+  ): Promise<FieldNotice[]>;
 }
 
 /**
@@ -234,5 +248,6 @@ export function createConsentedge(options: ConsentedgeOptions): Consentedge {
 
     store: (id, db) => checkedStore(ctx, id, db),
     filterInput: (route, body, filterOptions) => filterInput(ctx, route, body, filterOptions),
+    fieldNotices: (route, fields) => fieldNotices(ctx, route, fields),
   };
 }

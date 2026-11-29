@@ -4,6 +4,7 @@
  * tree, authenticated by the identity token the app mints (protocol §9).
  */
 import {
+  NOTICE_DOCUMENT,
   computeAcceptance,
   DocumentSchema,
   recordRefusal,
@@ -284,6 +285,18 @@ export function userRoutes(): Hono<CoreEnv> {
       });
     }
     if (input.policy !== undefined) await publishedVersion(c, input.policy);
+    // The record of a consent links to the text it was given against (legal rule C3): unless the
+    // client names the version it showed, that is the privacy notice in force for the user's
+    // locale and region, which carries the purpose's section.
+    const policy =
+      input.policy ??
+      (input.granted
+        ? currentVersions(
+            await store.listPolicyVersions(user.app.id, { state: "published" }),
+            { locale: input.context?.locale, region: input.context?.region },
+            await loadSettings(store),
+          ).get(NOTICE_DOCUMENT)?.id
+        : undefined);
     const context = recordContext(c);
     await spendWrite(c);
     if (input.granted) {
@@ -307,7 +320,7 @@ export function userRoutes(): Hono<CoreEnv> {
       purpose: purpose.id,
       revision: purpose.revision,
       ...(purpose.section === undefined ? {} : { section: purpose.section.hash }),
-      ...(input.policy === undefined ? {} : { policy: input.policy }),
+      ...(policy === undefined ? {} : { policy }),
       occurredAt: toTimestamp(context.now),
       origin: "core",
       ...(input.context === undefined ? {} : { context: input.context }),
@@ -519,9 +532,7 @@ export function userRoutes(): Hono<CoreEnv> {
     }
     const open = (
       await store.listRequests({ app: user.app.id, subject: user.claims.sbj, open: true })
-    ).find(
-      (request) => request.kind === input.kind && request.purpose === (input.purpose ?? null),
-    );
+    ).find((request) => request.kind === input.kind && request.purpose === (input.purpose ?? null));
     if (open) {
       throw new HttpProblem("conflict", {
         detail: "A request of this kind is already open.",

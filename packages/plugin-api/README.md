@@ -62,6 +62,13 @@ flat list of their default exports. Core's `scripts/generate-plugins.mjs` writes
 `workers/core/src/plugins/plugins.generated.ts` during the deploy step. Anything that is not a
 package name or a relative path is refused, because the specifier ends up in source code.
 
+## Commands
+
+```sh
+pnpm --filter @consentedge/plugin-api typecheck
+pnpm --filter @consentedge/plugin-api test    # Vitest in Node
+```
+
 ## State
 
 Core calls evidence exports and stores plugin configuration. The other kinds are interfaces

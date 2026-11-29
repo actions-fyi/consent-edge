@@ -1,5 +1,5 @@
 /**
- * Spike S2, "runtime cost": what the framework adds, against a D1 query, measured in workerd
+ * Flow prototype, "runtime cost": what the framework adds, against a D1 query, measured in workerd
  * with the real local D1. Run with `pnpm --filter @consentedge/flow bench`.
  *
  * Two kinds of numbers:

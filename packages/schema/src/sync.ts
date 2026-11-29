@@ -2,7 +2,7 @@
  * Synchronisation by deterministic hashing (protocol §7).
  *
  * All digests are SHA-256 over the UTF-8 bytes of a string built from ASCII parts, written
- * `sha256:<hex>`. The README gives the exact byte layout and test vectors.
+ * `sha256:<hex>`. PROTOCOL.md gives the exact byte layout and test vectors.
  */
 import { hashString, sha256Bytes, type Hash } from "./hash.ts";
 import type { SubjectId } from "./identifiers.ts";

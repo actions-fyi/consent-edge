@@ -1,5 +1,5 @@
 /**
- * Spike S2, "compile errors" and "tractability": measures what the flow types cost the compiler.
+ * Flow prototype, "compile errors" and "tractability": measures what the flow types cost the compiler.
  *
  * 1. Compiles measure/errors/wrong-wiring.ts with tsgo and tsc and prints the errors.
  * 2. Generates projects of the same shape with and without the framework (K purposes, N call

@@ -28,7 +28,10 @@ export const RECORD_REFUSALS = [
 export type RecordRefusal = (typeof RECORD_REFUSALS)[number];
 
 /** The instruments a subject can object to (protocol §8: "no `objected` state"). */
-export const OBJECTABLE_INSTRUMENTS: readonly Instrument[] = ["legitimate_interest", "source_terms"];
+export const OBJECTABLE_INSTRUMENTS: readonly Instrument[] = [
+  "legitimate_interest",
+  "source_terms",
+];
 
 /** True when a purpose with this instrument ends by an objection. */
 export function isObjectable(instrument: Instrument): boolean {

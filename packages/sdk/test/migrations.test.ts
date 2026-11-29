@@ -28,8 +28,10 @@ test("the SDK creates its own tables, once, under its prefix", async () => {
     "meta",
     "migrations",
     "outbox",
+    "policies",
     "requests",
     "seen",
+    "versions",
   ]);
   expect(DEFAULT_TABLE_PREFIX).toBe("consentedge_");
 
@@ -65,7 +67,7 @@ test("isolates that migrate a fresh database at the same time all end up ready",
 test("tables are created at first use without an explicit migrate", async () => {
   const h = await harness();
   expect(await h.ce.entitled(ALICE, NEWSLETTER)).toBe(false);
-  expect((await h.ce.status()).outbox).toEqual({ pending: 0, rejected: 0 });
+  expect((await h.ce.status()).outbox).toEqual({ pending: 0, retrying: 0, rejected: 0 });
 });
 
 test("the records hold identifiers only", async () => {

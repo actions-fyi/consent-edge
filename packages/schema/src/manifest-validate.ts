@@ -19,6 +19,7 @@ export type ManifestIssueCode =
   | "duplicate_feature"
   | "undeclared_source"
   | "consent_without_section"
+  | "stored_without_retention"
   | "item_not_stored_by_purpose";
 
 /** One problem found in a manifest. */
@@ -64,9 +65,12 @@ function findCycle(start: string, sources: ReadonlyMap<string, readonly string[]
  * - `foreign_purpose`: a declared purpose is neither `<app>/…` for the manifest's app nor `cat/…`.
  * - `unknown_purpose`: a store item or a feature names a purpose the manifest does not declare
  *   ("Every data item in a store names at least one purpose"; an empty list is a `schema` error).
- * - `consent_without_section`: a purpose whose instrument is `consent` names no section. A consent
- *   is given against a text, and its record links to that text; without one there is nothing to
- *   link to.
+ * - `stored_without_retention` (warning): a purpose stores data (a `store` operation, or a store
+ *   item that names it) and declares no `retention`, so no retention can be enforced for it.
+ * - `consent_without_section`: a purpose of the app whose instrument is `consent` names no
+ *   section. A consent is given against a text, and its record links to that text; without one
+ *   there is nothing to link to. Catalogue purposes (`cat/…`) are exempt: their text comes with
+ *   the catalogue and is placed by the deployment.
  * - `derived_from_self`, `derivation_cycle`: a store derives from itself, directly or not.
  * - `purpose_not_permitted_for_source`: "A derived store's purposes must each be permitted for
  *   every source." A store is derived when it has `derivedFrom`. Its purposes are all purposes
@@ -111,14 +115,14 @@ export function validateManifest(input: unknown): ManifestValidation {
       error("duplicate_purpose", path, `Purpose ${purpose.id} is declared twice`);
     }
     purposes.set(purpose.id, purpose);
-    if (purpose.instrument === "consent" && purpose.section === undefined) {
+    const parts = parsePurpose(purpose.id);
+    if (purpose.instrument === "consent" && purpose.section === undefined && !parts?.catalogue) {
       error(
         "consent_without_section",
         `purposes.${index}.section`,
         `Purpose ${purpose.id} asks for consent but names no section to consent to`,
       );
     }
-    const parts = parsePurpose(purpose.id);
     if (parts && !parts.catalogue && parts.app !== manifest.app) {
       error(
         "foreign_purpose",
@@ -134,6 +138,19 @@ export function validateManifest(input: unknown): ManifestValidation {
       error("duplicate_store", `stores.${index}.id`, `Store ${store.id} is declared twice`);
     }
     stores.set(store.id, store);
+  });
+
+  const kept = new Set(manifest.stores.flatMap((store) => Object.values(store.items).flat()));
+  manifest.purposes.forEach((purpose, index) => {
+    if (purpose.retention !== undefined) return;
+    const stored = Object.values(purpose.data).some((operations) => operations.includes("store"));
+    if (stored || kept.has(purpose.id)) {
+      warning(
+        "stored_without_retention",
+        `purposes.${index}.retention`,
+        `Purpose ${purpose.id} stores data but declares no retention: nothing limits how long it is kept`,
+      );
+    }
   });
 
   const sources = new Map<string, readonly string[]>(

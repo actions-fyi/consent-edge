@@ -15,6 +15,7 @@ import {
 } from "@consentedge/schema";
 import { Hono } from "hono";
 import * as v from "valibot";
+import { checkCheckpoint } from "../log/checkpoint.ts";
 import { checkArchive } from "../archive/archive.ts";
 import type { CoreEnv } from "../env.ts";
 import { HttpProblem } from "../http/problem.ts";
@@ -166,15 +167,16 @@ export function recordAdminRoutes(): Hono<CoreEnv> {
   routes.get("/log/verify", async (c) => {
     const query = parseInput(VerifyQuerySchema, c.req.query(), "query");
     const { store } = c.var;
-    const [verification, head, archive] = await Promise.all([
+    const [verification, head, archive, checkpoint] = await Promise.all([
       store.verifyLog({
         ...(query.after === undefined ? {} : { after: query.after }),
         ...(query.limit === undefined ? {} : { limit: query.limit }),
       }),
       store.logHead(),
       checkArchive(store, c.env.ARCHIVE, query.archive === "deep"),
+      checkCheckpoint(store, c.env.ARCHIVE, c.env),
     ]);
-    return c.json({ verification, head, archive });
+    return c.json({ verification, head, archive, checkpoint });
   });
 
   routes.get("/ropa", async (c) => {

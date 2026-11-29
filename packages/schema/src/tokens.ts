@@ -116,7 +116,7 @@ export type CiTokenClaims = v.InferOutput<typeof CiTokenClaimsSchema>;
 /** Issuer of GitHub Actions OIDC tokens. */
 export const GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 
-/** An app's CI trust rule (architecture: `apps` table, "CI trust rules"). */
+/** An app's CI trust rule (protocol §9; architecture: `apps` table). */
 export interface CiTrustRule {
   /** `owner/name`, compared case-insensitively. */
   repository: string;

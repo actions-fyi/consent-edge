@@ -1,8 +1,7 @@
 /**
  * Identifiers: app slug, subject and purpose (protocol §2).
  *
- * The exact character sets are not in the specification; see the README, "Choices not in the
- * specification".
+ * The exact character sets are listed in the table of protocol §2.
  */
 import * as v from "valibot";
 import type { SubjectKind } from "./enums.ts";

@@ -1,5 +1,5 @@
 /**
- * Spike S2, "bundle size": bundles the framework's entry points and the example Worker with
+ * Flow prototype, "bundle size": bundles the framework's entry points and the example Worker with
  * esbuild (the bundler Wrangler uses), minified, and reports raw and gzipped sizes. Then asks
  * Wrangler itself with `deploy --dry-run` as a cross-check.
  *

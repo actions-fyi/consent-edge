@@ -27,6 +27,12 @@ export const ROUTES = {
   manifestSubmit: { method: "POST", path: "/v1/apps/:app/manifests" },
   /** The published manifest and its hash (protocol §10). */
   manifestCurrent: { method: "GET", path: "/v1/apps/:app/manifests/current" },
+  /**
+   * The manifest a new submission is compared with (protocol §4): the one approved to come into
+   * force last, otherwise the published one. `check` reads it, so that the CLI and core judge a
+   * change against the same base.
+   */
+  manifestBase: { method: "GET", path: "/v1/apps/:app/manifests/base" },
   /** Approval by the privacy contact (protocol §10). */
   policyVersionApprove: { method: "POST", path: "/v1/policy-versions/:id/approve" },
   /**

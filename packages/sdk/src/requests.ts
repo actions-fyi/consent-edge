@@ -14,7 +14,8 @@ import {
 import type { ExportBundle } from "./config.ts";
 import type { Context } from "./context.ts";
 import { postRequestStatus } from "./core-client.ts";
-import { ConfigurationError } from "./errors.ts";
+import { storesWithoutErase } from "./coverage.ts";
+import { ConfigurationError, MissingCallbackError } from "./errors.ts";
 import { subjectEvents } from "./state/events.ts";
 import { loadSnapshot } from "./state/snapshot.ts";
 
@@ -156,11 +157,18 @@ async function runExport(
   return deliverExport(bundle);
 }
 
+/**
+ * Erases by calling the `erase` callback of every store. Before anything is erased, the stores
+ * the erasure has to reach are checked for a callback: a request is not completed while a
+ * declared store that holds the subject's data, a derived one included, is left untouched
+ * (legal rules R1, R4). Throws {@link MissingCallbackError} naming the stores.
+ */
 async function runErasure(ctx: Context, row: RequestRow): Promise<void> {
   const snapshot = await loadSnapshot(ctx);
-  const declared = new Map(
-    (snapshot.manifest ?? ctx.generated.manifest).stores.map((store) => [store.id, store]),
-  );
+  const manifest = snapshot.manifest ?? ctx.generated.manifest;
+  const uncovered = storesWithoutErase(manifest, ctx.options.stores, row.purpose);
+  if (uncovered.length > 0) throw new MissingCallbackError("erase", uncovered);
+  const declared = new Map(manifest.stores.map((store) => [store.id, store]));
   for (const [id, handlers] of Object.entries(ctx.options.stores ?? {})) {
     if (!handlers.erase) continue;
     if (row.purpose === null) {

@@ -34,7 +34,7 @@ export type ManifestSubmitRequest = v.InferOutput<typeof ManifestSubmitRequestSc
 
 /**
  * Valibot schema for a policy version as core reports it: its ID, the hashed object, its
- * lifecycle state, and the document revision it carries (see the README).
+ * lifecycle state, and the document revision it carries (protocol §5).
  */
 export const PolicyVersionRecordSchema = v.object({
   id: HashSchema,
@@ -87,6 +87,25 @@ export const ManifestCurrentResponseSchema = v.object({
 });
 /** Response body of `GET /v1/apps/{app}/manifests/current`. */
 export type ManifestCurrentResponse = v.InferOutput<typeof ManifestCurrentResponseSchema>;
+
+/**
+ * Valibot schema for the response of `GET /v1/apps/{app}/manifests/base`: what core compares the
+ * app's next submission with. `manifest` and `hash` are `null` while the app has neither a
+ * published manifest nor an approved one.
+ */
+export const ManifestBaseResponseSchema = v.object({
+  manifest: v.nullable(ManifestSchema),
+  hash: v.nullable(HashSchema),
+  /**
+   * `true` when the base is the published manifest; `false` when it is approved and comes into
+   * force later.
+   */
+  inForce: v.boolean(),
+  /** As in {@link ManifestCurrentResponseSchema}: `history` for `computeMinimumTier`. */
+  revisions: v.record(PurposeIdSchema, v.pipe(v.number(), v.safeInteger(), v.minValue(1))),
+});
+/** Response body of `GET /v1/apps/{app}/manifests/base`. */
+export type ManifestBaseResponse = v.InferOutput<typeof ManifestBaseResponseSchema>;
 
 /**
  * Valibot schema for the request of `POST /v1/policy-versions/{id}/approve`. The approver is the

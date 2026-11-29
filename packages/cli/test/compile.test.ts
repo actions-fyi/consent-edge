@@ -198,6 +198,7 @@ test("warnings: an undeclared source and a section no purpose names", async () =
   });
   if (!result.ok) throw new Error("expected the sample app to compile");
   expect(result.warnings.map(formatDiagnostic)).toEqual([
+    "privacy/purposes/account.yaml:3:1: warning: Purpose example/account stores data but declares no retention: nothing limits how long it is kept [stored_without_retention]",
     "privacy/sections/orphan.md: warning: No purpose names this section [unused_section]",
     "privacy/stores.yaml:15:19: warning: Source github:commits is not a declared store; permitted purposes are not checked for it [undeclared_source]",
   ]);

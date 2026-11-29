@@ -1,6 +1,6 @@
 # @consentedge/flow
 
-Prototype of the flow framework (spike S2). It treats data processing in a Worker as a chain of
+Prototype of the flow framework. It treats data processing in a Worker as a chain of
 source → processor → sink: every value that enters carries a label, code reaches the raw value
 only inside a processor that declares its purpose, and sinks accept only what their declaration
 allows.
@@ -125,7 +125,8 @@ and ignored by git.
 
 ## Choices the design does not settle
 
-The design is a sketch; these are the prototype's own decisions. FINDINGS.md discusses the ones
+The design the prototype tested is a sketch that is not part of this repository; FINDINGS.md
+restates what it needs from it. These are the prototype's own decisions. FINDINGS.md discusses the ones
 that matter.
 
 1. **Running a processor is `flow.run(processor, inputs)`**, not `processor(inputs)`. A bare call

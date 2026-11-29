@@ -25,7 +25,7 @@ function example(): PolicyVersionInput {
 }
 
 describe("policy version schema (§5)", () => {
-  test("accepts the example of the specification", () => {
+  test("accepts an example", () => {
     expect(v.is(PolicyVersionSchema, example())).toBe(true);
   });
 

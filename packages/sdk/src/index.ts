@@ -24,6 +24,11 @@ export type {
 export { DEFAULT_RECONCILIATION_LIMIT_MS } from "./context.ts";
 export { DEFAULT_TABLE_PREFIX } from "./db/tables.ts";
 export { SCHEMA_VERSION } from "./db/migrations.ts";
+export {
+  purposesWithoutDeletion,
+  purposesWithoutRetention,
+  storesWithoutErase,
+} from "./coverage.ts";
 export { purposesForRoute, purposeStoreItems, routeMatches } from "./declared.ts";
 export type { DeletionRun } from "./deletions.ts";
 export type { CheckOptions, Decision, FeatureDecision } from "./entitlements.ts";
@@ -32,18 +37,22 @@ export {
   ConsentedgeError,
   CoreResponseError,
   CoreUnreachableError,
+  EventRefusedError,
   InvalidEventError,
+  MissingCallbackError,
   NotEntitledError,
+  RecordRefusedError,
   StorageRefusedError,
   UnknownDeclarationError,
   type DecisionReason,
+  type RecordRefusalCode,
   type StorageRefusal,
   type StorageRefusalReason,
 } from "./errors.ts";
 export type { GuardResult, GuardTarget, MiddlewareOptions } from "./guard.ts";
 export type { AppHandler, HandlerOptions } from "./http.ts";
 export type { DashboardTokenInput } from "./identity.ts";
-export type { FilteredInput, FilterOptions } from "./input.ts";
+export type { FieldNotice, FieldPurpose, FilteredInput, FilterOptions } from "./input.ts";
 export type { MaintenanceRun } from "./maintenance.ts";
 export type { Delivery } from "./outbox.ts";
 export type { PendingPrompt, PromptOptions, PromptSection } from "./prompts.ts";

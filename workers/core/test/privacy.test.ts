@@ -19,7 +19,7 @@ beforeEach(async () => {
   await controlApp(APP, { reset: true });
 });
 
-// Scope, principle 4; legal rule C2: "Stores no IP address or user agent with consent events".
+// Legal rule C2: no IP address or user agent is stored with consent events.
 test("nothing about a user's or administrator's client is stored or passed on", async () => {
   const headers = {
     "cf-connecting-ip": "203.0.113.77",

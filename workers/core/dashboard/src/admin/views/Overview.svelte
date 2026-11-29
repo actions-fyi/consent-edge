@@ -54,7 +54,7 @@
     <Loaded from={log}>
       {#snippet children(status)}
         <p>
-          {#if status.verification.ok && status.archive.ok}
+          {#if status.verification.ok && status.archive.ok && status.checkpoint.ok}
             <span class="badge ok">{t("log.ok")}</span>
           {:else}
             <span class="badge danger">{t("log.fault")}</span>

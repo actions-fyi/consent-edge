@@ -10,11 +10,7 @@
 import { AppSlugSchema, LocaleSchema, NOTICE_DOCUMENT, RegionSchema } from "@consentedge/schema";
 import { Hono } from "hono";
 import * as v from "valibot";
-import {
-  parseMarkdown,
-  type Block,
-  type Inline,
-} from "../../dashboard/src/shared/lib/markdown.ts";
+import { parseMarkdown, type Block, type Inline } from "../../dashboard/src/shared/lib/markdown.ts";
 import type { CoreEnv } from "../env.ts";
 import { withStore } from "../http/context.ts";
 import { HttpProblem } from "../http/problem.ts";

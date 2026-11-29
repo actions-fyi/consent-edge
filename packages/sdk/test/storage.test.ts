@@ -6,6 +6,7 @@ import {
   routeMatches,
   StorageRefusedError,
   type RetentionContext,
+  MissingCallbackError,
 } from "../src/index.ts";
 import {
   ACCOUNT,
@@ -151,9 +152,15 @@ test("the retention sweep calls the registered deletion with the cut-off of each
   expect(run).toEqual({
     swept: [NEWSLETTER],
     failed: [],
-    // Declares P90D and stores data, but nobody enforces it.
-    unhandled: [SUMMARIES],
+    // The first declares P90D and stores data, but nobody enforces it; the second stores data
+    // and declares no retention at all.
+    unhandled: [SUMMARIES, ACCOUNT],
   });
+  // Said to the app at every sweep, not only in a return value nobody reads.
+  expect(h.errors).toHaveLength(1);
+  expect(h.errors[0]).toMatchObject({ area: "retention" });
+  expect(h.errors[0]?.error).toBeInstanceOf(MissingCallbackError);
+  expect(h.errors[0]?.error).toMatchObject({ callback: "retention", names: [SUMMARIES, ACCOUNT] });
   expect(sweeps).toEqual([
     {
       purpose: NEWSLETTER,
@@ -177,9 +184,13 @@ test("a failing retention callback is reported and the others still run", async 
   expect(await h.ce.sweepRetention()).toEqual({
     swept: [SUMMARIES],
     failed: [NEWSLETTER],
-    unhandled: [],
+    unhandled: [ACCOUNT],
   });
-  expect(h.errors.map((failure) => failure.area)).toEqual(["retention"]);
+  expect(h.errors.map((failure) => failure.area)).toEqual(["retention", "retention"]);
+  expect(h.errors.map((failure) => failure.error instanceof MissingCallbackError)).toEqual([
+    true,
+    false,
+  ]);
 });
 
 test("route patterns and store lookups", async () => {

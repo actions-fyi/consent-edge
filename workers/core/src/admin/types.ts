@@ -2,6 +2,7 @@
  * What the admin API answers, as plain data: the shapes the admin dashboard reads. Nothing here
  * touches a binding.
  */
+import type { CheckpointCheck } from "../log/checkpoint-types.ts";
 import type { Hash, TierReason } from "@consentedge/schema";
 import type { ArchiveCheck } from "../archive/types.ts";
 import type { LogAnchor } from "../log/chain.ts";
@@ -94,4 +95,6 @@ export interface LogStatus {
   head: LogAnchor;
   /** The archive checked against the log. */
   archive: ArchiveCheck;
+  /** The log compared with the head core last signed and kept outside the database. */
+  checkpoint: CheckpointCheck;
 }

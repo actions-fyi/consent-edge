@@ -4,13 +4,13 @@
 import {
   buildPath,
   isProblem,
-  ManifestCurrentResponseSchema,
+  ManifestBaseResponseSchema,
   ManifestSubmitRequestSchema,
   ManifestSubmitResponseSchema,
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
   ROUTES,
-  type ManifestCurrentResponse,
+  type ManifestBaseResponse,
   type ManifestSubmitRequest,
   type ManifestSubmitResponse,
 } from "@consentedge/schema";
@@ -98,18 +98,15 @@ async function parseBody<const TSchema extends v.GenericSchema>(
 }
 
 /**
- * `GET /v1/apps/{app}/manifests/current`: the published manifest and its hash, or `null` when
- * core answers 404 (nothing is published for the app yet).
+ * `GET /v1/apps/{app}/manifests/base`: the manifest core compares the next submission with (the
+ * one approved to come into force last, otherwise the published one) and the highest revision
+ * every purpose ever had, or `null` when core answers 404 (it does not know the app).
  */
-export async function fetchCurrentManifest(
+export async function fetchBaseManifest(
   options: CoreClientOptions,
-): Promise<ManifestCurrentResponse | null> {
+): Promise<ManifestBaseResponse | null> {
   const what = "the request for the published manifest";
-  const response = await call(
-    options,
-    "GET",
-    buildPath(ROUTES.manifestCurrent, { app: options.app }),
-  );
+  const response = await call(options, "GET", buildPath(ROUTES.manifestBase, { app: options.app }));
   if (response.status === 404) return null;
   if (response.status === 401 || response.status === 403) {
     const { message } = await refusal(response, "give the published manifest");
@@ -118,7 +115,7 @@ export async function fetchCurrentManifest(
     );
   }
   if (!response.ok) throw await refusal(response, "give the published manifest");
-  return parseBody(response, ManifestCurrentResponseSchema, what);
+  return parseBody(response, ManifestBaseResponseSchema, what);
 }
 
 /**

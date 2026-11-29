@@ -36,7 +36,7 @@ export const NameSchema = v.pipe(
 
 /**
  * Valibot schema for the `section` object of a declaration. `regions` and `locale` are the
- * optional extension of implementation note "Protocol 12.6": a policy version lists the sections
+ * optional variant markers of protocol §3: a policy version lists the sections
  * matching its locale and region; a section without them matches all.
  */
 export const SectionRefSchema = v.strictObject({

@@ -69,6 +69,11 @@ export interface Refusal {
   reason: string;
 }
 
+interface Pair {
+  subject: string;
+  purpose: string;
+}
+
 /** One change to the app's copy of the events. */
 interface Change {
   /** Events that are new to the app. */
@@ -79,6 +84,8 @@ interface Change {
   reject: readonly Refusal[];
   /** Stored events once marked refused that core holds after all. */
   accept: readonly StoredEvent[];
+  /** Subjects and purposes whose grant is computed again although no event changed. */
+  touch?: readonly Pair[];
 }
 
 /** How often a write is planned again after another writer got in between. */
@@ -90,11 +97,6 @@ function isVersionConflict(error: unknown): boolean {
     cause = cause.cause;
   }
   return false;
-}
-
-interface Pair {
-  subject: string;
-  purpose: string;
 }
 
 function pairsOf(events: Iterable<StoredEvent>): Map<string, Pair> {
@@ -131,6 +133,7 @@ async function commit(ctx: Context, change: Change, skewWindowMs: number): Promi
     ...change.reject.map((refusal) => refusal.event).filter((event) => event.type === "granted"),
     ...change.accept.filter((event) => event.type === "granted"),
   ]);
+  for (const pair of change.touch ?? []) touched.set(`${pair.subject}\n${pair.purpose}`, pair);
   const bySubject = new Map<string, Pair[]>();
   for (const pair of touched.values()) {
     bySubject.set(pair.subject, [...(bySubject.get(pair.subject) ?? []), pair]);
@@ -140,7 +143,9 @@ async function commit(ctx: Context, change: Change, skewWindowMs: number): Promi
   for (const group of chunks([...bySubject], 20)) {
     // One batch is one transaction: a subject's version and its events are read together.
     const queries = group.flatMap(([subject, pairs]) => [
-      db.prepare(`SELECT MAX(version) AS version FROM ${t.versions} WHERE subject = ?`).bind(subject),
+      db
+        .prepare(`SELECT MAX(version) AS version FROM ${t.versions} WHERE subject = ?`)
+        .bind(subject),
       ...pairs.flatMap((pair) => [
         db
           .prepare(
@@ -159,14 +164,12 @@ async function commit(ctx: Context, change: Change, skewWindowMs: number): Promi
     for (const [subject, pairs] of group) {
       const version = Number(reads[index++]?.results[0]?.["version"] ?? 0);
       statements.push(
-        db.prepare(`INSERT INTO ${t.versions} (subject, version) VALUES (?, ?)`).bind(
-          subject,
-          version + 1,
-        ),
-        db.prepare(`DELETE FROM ${t.versions} WHERE subject = ? AND version <= ?`).bind(
-          subject,
-          version,
-        ),
+        db
+          .prepare(`INSERT INTO ${t.versions} (subject, version) VALUES (?, ?)`)
+          .bind(subject, version + 1),
+        db
+          .prepare(`DELETE FROM ${t.versions} WHERE subject = ? AND version <= ?`)
+          .bind(subject, version),
       );
       for (const pair of pairs) {
         const rows = reads[index++]?.results ?? [];
@@ -361,6 +364,36 @@ export async function rejectEvents(ctx: Context, refusals: readonly Refusal[]): 
 export async function acceptEvents(ctx: Context, events: readonly StoredEvent[]): Promise<void> {
   if (events.length === 0) return;
   await write(ctx, async () => ({ insert: [], outbox: false, reject: [], accept: events }));
+}
+
+/**
+ * Computes every stored grant again from its events, after the skew window changed (protocol §6:
+ * both sides compute the state by the same rule). Purposes that thereby end get a deletion order
+ * like any other.
+ */
+export async function recomputeGrants(ctx: Context): Promise<void> {
+  await ctx.ready();
+  let after = { subject: "", purpose: "" };
+  for (;;) {
+    const { results } = await ctx.db
+      .prepare(
+        `SELECT DISTINCT subject, purpose FROM ${ctx.t.events}
+         WHERE type IN ${GRANT_TYPES} AND (subject > ?1 OR (subject = ?1 AND purpose > ?2))
+         ORDER BY subject, purpose LIMIT 50`,
+      )
+      .bind(after.subject, after.purpose)
+      .all<Pair>();
+    const last = results.at(-1);
+    if (!last) return;
+    await write(ctx, async () => ({
+      insert: [],
+      outbox: false,
+      reject: [],
+      accept: [],
+      touch: results,
+    }));
+    after = last;
+  }
 }
 
 /** Of the given event IDs, those the app holds but core refused for good. */

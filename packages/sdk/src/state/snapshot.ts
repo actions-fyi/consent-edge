@@ -3,7 +3,14 @@
  * revisions and the time of the last reconciliation. Read from D1 in one batch and reused for a
  * short time, so that an entitlement check costs one further round trip.
  */
-import type { DeploymentState, Hash, Manifest, Purpose, Tier, Timestamp } from "@consentedge/schema";
+import type {
+  DeploymentState,
+  Hash,
+  Manifest,
+  Purpose,
+  Tier,
+  Timestamp,
+} from "@consentedge/schema";
 import type { Context } from "../context.ts";
 import { META, setMetaStatement } from "../db/meta.ts";
 
@@ -13,7 +20,7 @@ export interface DocumentVersion {
   locale: string;
   region: string;
   policy: Hash;
-  /** The document revision (see the schema package's README, choice 25). */
+  /** The document revision (protocol §5, "Document revision"). */
   revision: number;
   manifest: Hash;
   effectiveAt: Timestamp;

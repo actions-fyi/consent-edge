@@ -210,18 +210,25 @@ describe("hardening of what other parties send", () => {
     expect(matchesCiTrust(claims, rule)).toBe(true);
     expect(matchesCiTrust(claims, { ...rule, repositoryId: "1001", ownerId: "77" })).toBe(true);
     // The name was registered again by somebody else.
-    expect(matchesCiTrust({ ...claims, repository_id: "2002" }, { ...rule, repositoryId: "1001" })).toBe(
-      false,
-    );
-    expect(matchesCiRepository({ ...claims, repository_owner_id: "78" }, { ...rule, ownerId: "77" })).toBe(
-      false,
-    );
+    expect(
+      matchesCiTrust({ ...claims, repository_id: "2002" }, { ...rule, repositoryId: "1001" }),
+    ).toBe(false);
+    expect(
+      matchesCiRepository({ ...claims, repository_owner_id: "78" }, { ...rule, ownerId: "77" }),
+    ).toBe(false);
     const { repository_id: _id, ...unnamed } = claims;
     expect(matchesCiTrust(unnamed, { ...rule, repositoryId: "1001" })).toBe(false);
   });
 
   test("a key set is bounded in size and number of keys, and only public members are kept", async () => {
-    const key = { kty: "OKP", crv: "Ed25519", x: "abc", kid: "k1", d: "private", extra: "x".repeat(10) };
+    const key = {
+      kty: "OKP",
+      crv: "Ed25519",
+      x: "abc",
+      kid: "k1",
+      d: "private",
+      extra: "x".repeat(10),
+    };
     const serve = (document: unknown) => async () => ({
       ok: true,
       status: 200,

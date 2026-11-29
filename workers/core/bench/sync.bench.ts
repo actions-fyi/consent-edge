@@ -1,5 +1,5 @@
 /**
- * Spike S3: does digest comparison stay cheap at 100,000 subjects in D1? And spike S6: how long
+ * Two questions: does digest comparison stay cheap at 100,000 subjects in D1? And how long
  * does the first request wait for the runtime migration?
  *
  * Loads BENCH_SUBJECTS subjects (one event each) into local D1 through the store's own append

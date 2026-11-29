@@ -128,11 +128,15 @@ CODEOWNERS file is never changed; the line to add is printed.
 ### `check`
 
 1. Compiles the declarations and validates the manifest (`validateManifest`).
-2. Gets the last published manifest: from core (`GET /v1/apps/:app/manifests/current`; a 404
-   means nothing is published; core wants a token, see "Authentication" below), from
-   `--base <file>` (a manifest, or that endpoint's answer), from `--base-ref <ref>` (compiles
-   `privacy/` at that git ref), or none with `--no-base`.
-3. Computes the minimum tier (`computeMinimumTier`) and compares it with the declared tier.
+2. Gets the base of the change: from core (`GET /v1/apps/:app/manifests/base`: the manifest
+   core will compare the submission with, which is the published one unless a change is
+   approved and waits for its effective date; core wants a token, see "Authentication" below),
+   from `--base <file>` (a manifest, or that endpoint's answer), from `--base-ref <ref>`
+   (compiles `privacy/` at that git ref), or none with `--no-base`.
+3. Computes the minimum tier (`computeMinimumTier`) and compares it with the declared tier. With
+   core as the base, the highest revision every purpose ever had is known too: a purpose that
+   was removed and is declared again is breaking and must start above it. A file or a git ref
+   does not know that history; core checks it again at `push`.
 
 The check fails when no tier is declared, when the declared tier is below the minimum, or when a
 revision rule is violated (a breaking change without a raised revision; a revision raised without
@@ -211,7 +215,7 @@ else result.errors; // Diagnostic[]: severity, code, file, line, column, message
 files of one `privacy/` directory: `fileSystemReader(root)`, `memoryReader(files)`, or
 `(await gitRefSource(root, ref)).reader`. Also exported: `run(argv, io)` (the whole CLI in
 process, returning the exit code), `check`, `evaluateCheck`, the renderers, the file schemas, and
-the two calls to core (`fetchCurrentManifest`, `submitManifest`).
+the two calls to core (`fetchBaseManifest`, `submitManifest`).
 
 ## Source layout
 
@@ -236,6 +240,8 @@ the two calls to core (`fetchCurrentManifest`, `submitManifest`).
 
 ## Maintenance
 
+- How the declaration format is versioned, and what a change to it must keep stable, is in
+  [CONTRIBUTING.md](../../CONTRIBUTING.md), "Change the declaration format".
 - After changing `src/format/schemas.ts`: `pnpm --filter @consentedge/cli schemas`, then
   `pnpm format`. A test fails while `schemas/` is stale.
 - After changing the sample app's declarations or the module renderer: run
@@ -249,7 +255,7 @@ the two calls to core (`fetchCurrentManifest`, `submitManifest`).
   Node does not strip types under `node_modules`. The schema package needs a build, or the CLI a
   bundle, before either is published.
 
-## Choices not in the specification
+## Choices
 
 The protocol says declarations and sections live under `privacy/` and that the CLI compiles them.
 Everything below is this package's choice and can change while the protocol is at version 0.

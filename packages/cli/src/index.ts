@@ -59,5 +59,5 @@ export type { InitOptions } from "./commands/init.ts";
 export { renderCheckMarkdown } from "./report/markdown.ts";
 export { renderCheckText } from "./report/text.ts";
 export { renderManifestJson, renderModule } from "./generate/render.ts";
-export { fetchCurrentManifest, submitManifest, type CoreClientOptions } from "./remote/core.ts";
+export { fetchBaseManifest, submitManifest, type CoreClientOptions } from "./remote/core.ts";
 export { oidcAudience, requestOidcToken, resolveToken, TOKEN_ENV } from "./remote/oidc.ts";

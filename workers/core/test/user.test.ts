@@ -300,6 +300,17 @@ test("granting and withdrawing records core events, pokes the app, and decides e
   expect(body.prompts.filter((prompt) => prompt.kind === "consent")).toEqual([]);
 });
 
+test("a consent recorded without naming a version links to the privacy notice in force", async () => {
+  const session = await userSession(U1);
+  const grant = await callUser<{ event: Hash }>("/choices", session, {
+    body: { purpose: `${APP}/newsletter`, granted: true },
+  });
+  expect(grant.status).toBe(201);
+  const [event] = await eventsOf(PERSON);
+  expect(event).toMatchObject({ type: "granted", policy: versionOf("privacy_notice").id });
+  expect((event as { section?: string }).section).toMatch(/^sha256:/);
+});
+
 test("an organisation admin cannot consent for a member's personal data, and nobody for another person", async () => {
   const choose = async (identity: Identity, name: string, granted = true) => {
     const response = await callUser<Refusal>("/choices", await userSession(identity), {

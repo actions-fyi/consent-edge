@@ -1,7 +1,6 @@
 /**
- * Creating policy versions from stored section blocks (protocol §5; scope, principle 2:
- * "Published text is immutable, hashed and approved. Nothing writes legal text at request time";
- * decision B9).
+ * Creating policy versions from stored section blocks (protocol §5). Published text is
+ * immutable, hashed and approved. Nothing writes legal text at request time.
  *
  * A version is assembled when it is created: the sections of the app, the deployer and the
  * catalogue are put in order, their template variables are resolved from the deployment settings,
@@ -19,7 +18,7 @@ import type { Hash, Manifest, Tier, Timestamp } from "@consentedge/schema";
 import * as v from "valibot";
 import { HttpProblem } from "../http/problem.ts";
 import type { PolicyVersionRow, SectionInput, Store } from "../store/index.ts";
-import { outlineDocuments, type DocumentOutline } from "./documents.ts";
+import { documentsOfPurpose, outlineDocuments, type DocumentOutline } from "./documents.ts";
 import { SUPERSEDED } from "./lifecycle.ts";
 import type { Settings } from "./settings.ts";
 import { resolveTemplate } from "./template.ts";
@@ -129,6 +128,14 @@ export async function assembleVersions(
   const rendered = await render(store, settings, input, outlines);
   const published = await store.listPolicyVersions(input.app, { state: "published" });
 
+  // A changed declaration changes the documents the purpose belongs to, whether or not the
+  // purpose has a section of its own there: a breaking change to a `contract` purpose asks for
+  // the terms to be accepted again even if the terms' text stays as it is.
+  const changedDocuments = new Set(
+    input.manifest.purposes
+      .filter((purpose) => input.changedPurposes.has(purpose.id))
+      .flatMap((purpose) => documentsOfPurpose(purpose)),
+  );
   const rows: PolicyVersionRow[] = [];
   for (const outline of outlines) {
     const sections = [...new Set(outline.sections.map((s) => rendered.get(s.hash) ?? s.hash))];
@@ -139,7 +146,7 @@ export async function assembleVersions(
     const changed =
       current === undefined ||
       !sameList(current.version.sections, sections) ||
-      outline.sections.some((s) => s.purposes.some((id) => input.changedPurposes.has(id)));
+      changedDocuments.has(outline.document);
     let tier: Tier = changed ? input.tier : "editorial";
     if (ofDocument.length === 0 && compareTiers(tier, "additive") < 0) tier = "additive";
     const version = v.parse(PolicyVersionSchema, {

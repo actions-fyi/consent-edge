@@ -5,7 +5,7 @@
  * The manifest's `to` is an uninterpreted name. This prototype gives meaning to two:
  *
  * - `public`: no subjects, class and owner `public`;
- * - anything else (`aggregate` in the specification's example): the subjects become a cohort
+ * - anything else (`aggregate` in the example of protocol §3): the subjects become a cohort
  *   named after the processor, and class `personal` becomes `confidential`.
  *
  * Permitted purposes, categories, sources and lineage are kept: lowering weakens who the value

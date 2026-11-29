@@ -81,7 +81,7 @@ const samples: Record<(typeof EVENT_TYPES)[number], EventInput> = {
 };
 
 describe("event schema (§6)", () => {
-  test("accepts the example of the specification", () => {
+  test("accepts an example", () => {
     expect(parseEvent(exampleEvent())).toEqual({ ok: true, event: exampleEvent() });
   });
 

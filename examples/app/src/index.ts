@@ -10,6 +10,7 @@ import {
   ConsentedgeError,
   InvalidEventError,
   NotEntitledError,
+  RecordRefusedError,
   StorageRefusedError,
   UnknownDeclarationError,
   type PendingPrompt,
@@ -58,6 +59,14 @@ app.onError((error) => {
     return fail("forbidden", undefined, { store: error.store, refusals: error.refusals });
   }
   if (error instanceof UnknownDeclarationError) return fail("conflict", error.message);
+  // A record the SDK refuses: a consent too soon after a withdrawal, to a purpose that is
+  // switched off, or one that is not the customer's to give.
+  if (error instanceof RecordRefusedError) {
+    return fail("conflict", error.message, {
+      code: error.code,
+      ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
+    });
+  }
   if (error instanceof InvalidEventError) return fail("invalid_request", error.message);
   if (error instanceof ConsentedgeError) return fail("internal");
   return fail("internal");

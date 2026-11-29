@@ -1,7 +1,7 @@
 import { toTimestamp, type EventInput } from "@consentedge/schema";
 import { expect, test } from "vitest";
-import type { DeletionContext } from "../src/index.ts";
-import { ALICE, APP_BASE, BOB, harness, NEWSLETTER, SUMMARIES } from "./support/fixtures.ts";
+import { MissingCallbackError, type DeletionContext } from "../src/index.ts";
+import { ACME, ALICE, APP_BASE, BOB, harness, NEWSLETTER, SUMMARIES } from "./support/fixtures.ts";
 
 function withdrawalAtCore(subject: string, purpose: string, at: number): EventInput {
   return {
@@ -135,14 +135,41 @@ test("a deferred deletion is dropped when the subject grants again in the meanti
   expect(deleted).toEqual([]);
 });
 
-test("a purpose without a deletion callback closes its order without deleting", async () => {
+test("a withdrawal for a purpose that keeps data and has no deletion callback stays owed and is reported", async () => {
   const h = await harness();
   await h.ce.sync();
-  await h.ce.grant({ subject: ALICE, purpose: SUMMARIES });
+  await h.ce.grant({ subject: ACME, actor: ALICE, purpose: SUMMARIES });
   h.clock.advance(1000);
-  await h.ce.withdraw({ subject: ALICE, purpose: SUMMARIES, deferDeletion: true });
+  await h.ce.withdraw({ subject: ACME, actor: ALICE, purpose: SUMMARIES, deferDeletion: true });
+  // `d1:summaries` keeps `repo.summary` for this purpose alone and nothing can delete it: the
+  // order is not closed as if it were done.
+  expect(await h.ce.processDeletions()).toMatchObject({
+    unhandled: 1,
+    withoutCallback: 0,
+    done: 0,
+  });
+  expect(h.errors).toHaveLength(1);
+  expect(h.errors[0]).toMatchObject({ area: "deletion" });
+  expect(h.errors[0]?.error).toBeInstanceOf(MissingCallbackError);
+  expect(h.errors[0]?.error).toMatchObject({ callback: "deletion", names: [SUMMARIES] });
+  expect(await h.ce.processDeletions()).toMatchObject({ unhandled: 1 });
+
+  // Once the app registers the callback, the deletion is carried out.
+  const deleted: string[] = [];
+  const fixed = h.another({
+    deletion: { [SUMMARIES]: ({ subject }) => void deleted.push(subject) },
+  });
+  expect(await fixed.processDeletions()).toMatchObject({ done: 1 });
+  expect(deleted).toEqual([ACME]);
+});
+
+test("a purpose that keeps nothing for itself alone needs no deletion callback", async () => {
+  const h = await harness();
+  await h.ce.sync();
+  await h.ce.object({ subject: ALICE, purpose: "example/analytics", deferDeletion: true });
   expect(await h.ce.processDeletions()).toMatchObject({ withoutCallback: 1, done: 0 });
   expect(await h.ce.processDeletions()).toMatchObject({ withoutCallback: 0 });
+  expect(h.errors).toEqual([]);
 });
 
 test("an objection ends a legitimate-interest purpose and triggers its deletion", async () => {

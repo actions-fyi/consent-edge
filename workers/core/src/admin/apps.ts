@@ -2,7 +2,7 @@
  * Apps and the purposes the deployment enables (architecture: `apps`; protocol §8: "the
  * deployment has the purpose enabled").
  */
-import { AppSlugSchema, PurposeIdSchema, toTimestamp } from "@consentedge/schema";
+import { AppSlugSchema, parsePurpose, PurposeIdSchema, toTimestamp } from "@consentedge/schema";
 import type { CiTrustRule } from "@consentedge/schema";
 import { Hono } from "hono";
 import * as v from "valibot";
@@ -11,6 +11,7 @@ import type { CoreEnv } from "../env.ts";
 import { HttpProblem } from "../http/problem.ts";
 import { jsonBody, parseInput } from "../http/validate.ts";
 import type { Store } from "../store/index.ts";
+import { enqueueWebhook } from "../webhooks/messages.ts";
 import type { PurposeView } from "./types.ts";
 
 export type { PurposeView } from "./types.ts";
@@ -39,7 +40,9 @@ export const AppSchema = v.strictObject({
           ),
           environment: v.exactOptional(v.pipe(v.string(), v.minLength(1), v.maxLength(255))),
           // GitHub's numeric IDs: a name can be registered again by someone else, an ID cannot.
-          repositoryId: v.exactOptional(v.pipe(v.string(), v.regex(/^\d{1,20}$/, "Expected an ID"))),
+          repositoryId: v.exactOptional(
+            v.pipe(v.string(), v.regex(/^\d{1,20}$/, "Expected an ID")),
+          ),
           ownerId: v.exactOptional(v.pipe(v.string(), v.regex(/^\d{1,20}$/, "Expected an ID"))),
         }),
       ),
@@ -149,6 +152,24 @@ export function appAdminRoutes(): Hono<CoreEnv> {
     const input = parseInput(PurposeSettingSchema, await jsonBody(c), "purpose setting");
     const now = toTimestamp(c.var.deps.now());
     await c.var.store.setPurposeEnabled(input.purpose, input.enabled, now);
+    // The app decides from its own copy of the deployment's switches: tell it to fetch them
+    // now, so that a purpose switched off stops there too. A poke that is lost is caught up by
+    // the app's next scheduled sync.
+    const owner = parsePurpose(input.purpose);
+    const apps =
+      owner && !owner.catalogue ? [owner.app] : (await c.var.store.listApps()).map((app) => app.id);
+    for (const app of apps) {
+      try {
+        await enqueueWebhook(
+          c.env.WEBHOOK_QUEUE,
+          app,
+          { type: "sync.poke", subjects: [] },
+          c.var.config.origin,
+        );
+      } catch {
+        // The setting is stored; the app's scheduled sync brings it.
+      }
+    }
     return c.json({ purpose: input.purpose, enabled: input.enabled, updatedAt: now });
   });
 

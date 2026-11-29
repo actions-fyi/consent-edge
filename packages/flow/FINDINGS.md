@@ -1,4 +1,4 @@
-# Flow framework prototype: findings (spike S2)
+# Flow framework prototype: findings
 
 Date: 2026-11-29. Prototype: `packages/flow/src`, about 2,100 lines. Example Worker:
 `packages/flow/example`. Everything below was measured on this prototype; the command that

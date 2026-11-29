@@ -1,7 +1,14 @@
 import { toTimestamp } from "@consentedge/schema";
 import { expect, test } from "vitest";
 import { MAX_REQUEST_ATTEMPTS, type EraseScope, type ExportBundle } from "../src/index.ts";
-import { ALICE, APP_BASE, harness, NEWSLETTER, type Harness } from "./support/fixtures.ts";
+import {
+  ALICE,
+  APP_BASE,
+  ERASES_NOTHING,
+  harness,
+  NEWSLETTER,
+  type Harness,
+} from "./support/fixtures.ts";
 
 const BASE = { basePath: "/consentedge" };
 
@@ -95,6 +102,7 @@ test("POST /erase erases the subject's data in every store", async () => {
         },
       },
       "d1:profile": { erase: (scope) => Promise.resolve(void scopes.push(["d1:profile", scope])) },
+      "d1:summaries": ERASES_NOTHING,
     },
   });
   table = await appTable(h);
@@ -154,6 +162,8 @@ test("the endpoints require core's signature", async () => {
   const h = await harness({
     stores: {
       "d1:newsletter": { erase: ({ subject }) => Promise.resolve(void erased.push(subject)) },
+      "d1:profile": ERASES_NOTHING,
+      "d1:summaries": ERASES_NOTHING,
     },
   });
   await h.ce.sync();
@@ -201,6 +211,8 @@ test("a failing request is retried by the scheduled run and fails for good after
       "d1:newsletter": {
         erase: () => (fail ? Promise.reject(new Error("down")) : Promise.resolve()),
       },
+      "d1:profile": ERASES_NOTHING,
+      "d1:summaries": ERASES_NOTHING,
     },
   });
   await h.ce.sync();
@@ -236,6 +248,8 @@ test("a request announced by webhook is fulfilled by the scheduled run", async (
   const h = await harness({
     stores: {
       "d1:newsletter": { erase: ({ subject }) => Promise.resolve(void erased.push(subject)) },
+      "d1:profile": ERASES_NOTHING,
+      "d1:summaries": ERASES_NOTHING,
     },
   });
   await h.ce.sync();

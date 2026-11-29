@@ -105,25 +105,52 @@ test.describe("admin dashboard: policy versions", () => {
     expect(policyVersions[0]?.approvedBy).toBe(PRIVACY_CONTACT);
     const publishedBefore = (await versionsIn("published")).length;
 
-    // Publishing what is due brings it into force.
+    // One version of a submission does not come into force alone: the others still await a
+    // decision, and the manifest they describe belongs to all of them.
     await page.getByRole("link", { name: "All policy versions" }).click();
     await page.getByRole("button", { name: "Publish what is due" }).click();
-    await expect(page.getByText("Published now: 1.")).toBeVisible();
+    await expect(page.getByText("Published now: 0.")).toBeVisible();
+    expect(await versionsIn("published")).toHaveLength(publishedBefore);
+
+    // Once the privacy contact has approved the rest, publishing brings all of it into force.
+    const rest = await versionsIn("pending");
+    expect(rest).toHaveLength(pending.length - 1);
+    for (const version of rest) {
+      await admin(`/policy-versions/${encodeURIComponent(version.id)}/approve`, { method: "POST" });
+    }
+    await page.getByRole("button", { name: "Publish what is due" }).click();
+    await expect(page.getByText(`Published now: ${pending.length}.`)).toBeVisible();
     await page.getByRole("tab", { name: "Published" }).click();
-    await expect(page.locator("tbody tr")).toHaveCount(publishedBefore + 1);
+    await expect(page.locator("tbody tr")).toHaveCount(publishedBefore + pending.length);
     expect(await versionsIn("approved")).toEqual([]);
     await context.close();
   });
 
-  test("the privacy contact can reject a pending version", async ({ browser }) => {
-    const left = await versionsIn("pending");
-    test.skip(left.length === 0, "the submission created one version only");
+  test("the privacy contact can reject a pending version, and with it the submission", async ({
+    browser,
+  }) => {
+    // A further change, which the privacy contact turns down.
+    const turnedDown = await submitManifest(
+      CHANGED.map((purpose) =>
+        purpose.name === "newsletter"
+          ? Object.assign(structuredClone(purpose), { text: `${purpose.text} Twice a month.` })
+          : purpose,
+      ),
+      "editorial",
+      { commit: "c0ffee1" },
+    );
+    expect(turnedDown.length).toBeGreaterThan(1);
     const context = await adminContext(browser, PRIVACY_CONTACT);
     const page = await context.newPage();
-    await page.goto(`/admin/policy/${encodeURIComponent(left[0]?.id ?? "")}`);
+    await page.goto(`/admin/policy/${encodeURIComponent(turnedDown[0] ?? "")}`);
     await page.getByRole("button", { name: "Reject" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Reject" }).click();
     await expect(page.getByTestId("version-state")).toHaveText("Rejected");
+    // What awaited a decision with it is rejected as well: nothing of the change is left open.
+    expect(await versionsIn("pending")).toEqual([]);
+    expect((await versionsIn("rejected")).map((version) => version.id)).toEqual(
+      expect.arrayContaining(turnedDown),
+    );
     await context.close();
   });
 });

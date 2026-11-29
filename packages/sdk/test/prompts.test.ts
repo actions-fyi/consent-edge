@@ -33,6 +33,8 @@ async function publishDocument(
     revision,
     manifest: h.core.published?.hash ?? POLICY,
     effectiveAt: toTimestamp(h.clock.now() + revision),
+    tier: "breaking",
+    noticeFrom: toTimestamp(h.clock.now() + revision),
   };
   const request = await h.core.signedRequest("POST", `${APP_BASE}/webhooks`, webhook);
   expect((await h.ce.handler({ basePath: "/consentedge" })(request)).status).toBe(204);
@@ -166,7 +168,14 @@ test("documents needing acceptance are prompted for the responsible party", asyn
       purposes: [ORG_DATA],
       sections: [],
     },
-    { kind: "notice", for: ALICE, document: "privacy_notice", policy: POLICY },
+    {
+      kind: "notice",
+      cause: "first",
+      for: ALICE,
+      document: "privacy_notice",
+      policy: POLICY,
+      tier: "breaking",
+    },
   ]);
   // Without an organisation, only the person's own documents.
   expect((await h.ce.pendingPrompts(ALICE)).map((prompt) => prompt.kind)).toEqual([
@@ -195,10 +204,17 @@ test("with several versions of a document the locale and region pick the policy"
   await publishDocument(h, "privacy_notice", 1, "de");
   // Ambiguous without a locale: the prompt comes without a policy version.
   expect(await h.ce.pendingPrompts(ALICE)).toEqual([
-    { kind: "notice", for: ALICE, document: "privacy_notice" },
+    { kind: "notice", cause: "first", for: ALICE, document: "privacy_notice" },
   ]);
   expect(await h.ce.pendingPrompts(ALICE, { locale: "de", region: "EU" })).toEqual([
-    { kind: "notice", for: ALICE, document: "privacy_notice", policy: POLICY },
+    {
+      kind: "notice",
+      cause: "first",
+      for: ALICE,
+      document: "privacy_notice",
+      policy: POLICY,
+      tier: "breaking",
+    },
   ]);
   await h.ce.noticeShown({
     subject: ALICE,

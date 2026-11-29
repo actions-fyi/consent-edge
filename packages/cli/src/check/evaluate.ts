@@ -21,6 +21,8 @@ export interface BaseInfo {
   from?: string;
   /** Hash of the base manifest; `null` for `none`. */
   hash: Hash | null;
+  /** For `core`: the base is approved and not in force yet; core compares with it all the same. */
+  approved?: boolean;
 }
 
 /** Why a check failed. */
@@ -61,6 +63,8 @@ export interface CheckInput {
   /** The last published manifest, or `null` when there is none. */
   base: Manifest | null;
   baseInfo: BaseInfo;
+  /** The highest revision each purpose ever had, if known (see `computeMinimumTier`). */
+  history?: Readonly<Record<string, number>> | undefined;
   /** The tier the author declared: `--tier`, else `tier` in `consentedge.yaml`. */
   declared: Tier | undefined;
   warnings?: readonly Diagnostic[];
@@ -73,7 +77,7 @@ export interface CheckInput {
  * for review and do not fail it.
  */
 export function evaluateCheck(input: CheckInput): CheckReport {
-  const result = computeMinimumTier(input.base, input.manifest);
+  const result = computeMinimumTier(input.base, input.manifest, { history: input.history });
   const problems: CheckProblem[] = [];
   const notes: string[] = [];
 
@@ -98,6 +102,11 @@ export function evaluateCheck(input: CheckInput): CheckReport {
       message: error.message,
       ...(error.purpose === undefined ? {} : { purpose: error.purpose }),
     });
+  }
+  if (input.baseInfo.approved) {
+    notes.push(
+      "The base is a change that is approved and not in force yet: core compares the next submission with it",
+    );
   }
   if (input.baseInfo.source === "none") {
     notes.push("Nothing is published yet: every purpose counts as new");

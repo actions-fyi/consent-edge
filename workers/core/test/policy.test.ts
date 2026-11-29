@@ -241,7 +241,7 @@ test("the revision rules of the tier check are enforced", async () => {
   ]);
 });
 
-// --- Assembly (protocol §5, decision B9) ----------------------------------------------------
+// --- Assembly (protocol §5) -----------------------------------------------------------------
 
 test("documents follow from instruments, and a version lists its sections in order", async () => {
   const hosting: Declared = {
@@ -297,7 +297,7 @@ test("template variables are resolved when the version is created, never later",
   // New versions are assembled on request, and need approval like any other.
   const assembled = await callAdmin<{ policyVersions: PolicyVersionRow[] }>(
     `/apps/${APP}/policy-versions`,
-    { method: "POST", body: { tier: "editorial" }, email: OTHER_ADMIN },
+    { method: "POST", body: { tier: "editorial" } },
   );
   expect(assembled.status).toBe(201);
   const [next] = assembled.body.policyVersions;
@@ -853,6 +853,24 @@ test("a change that is breaking in one locale raises the document revision in al
       revision: 2,
     });
   }
+});
+
+test("a breaking change to a purpose without a section of its own raises its document's revision", async () => {
+  // The terms' text comes from the account purpose; the second contract purpose has none.
+  const SUPPORT: Declared = { name: "support", instrument: "contract", optional: true };
+  await release(APP, await submission(APP, [ACCOUNT, SUPPORT], "additive"));
+  const change = await release(
+    APP,
+    await submission(APP, [ACCOUNT, { ...SUPPORT, optional: false, revision: 2 }], "breaking", {
+      commit: "6b6b6b6",
+    }),
+  );
+  const [terms] = byDocument(change.policyVersions, "terms");
+  expect(await store.getPolicyVersion(terms?.id as Hash)).toMatchObject({
+    state: "published",
+    tier: "breaking",
+    revision: 2,
+  });
 });
 
 test("new required purposes are enabled on publication; a deployer's setting is never overwritten", async () => {

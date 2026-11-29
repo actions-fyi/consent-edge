@@ -4,6 +4,7 @@
  */
 import {
   HashSchema,
+  ManifestBaseResponseSchema,
   ManifestCurrentResponseSchema,
   RequestIdSchema,
   RequestStatusReportSchema,
@@ -11,6 +12,7 @@ import {
   toTimestamp,
 } from "@consentedge/schema";
 import type {
+  ManifestBaseResponse,
   ManifestCurrentResponse,
   PolicyVersionApproveResponse,
   PublishedPolicyVersion,
@@ -27,7 +29,7 @@ import type { CoreEnv } from "../env.ts";
 import { HttpProblem } from "../http/problem.ts";
 import { jsonBody, parseInput } from "../http/validate.ts";
 import { approveVersion } from "../policy/lifecycle.ts";
-import { submitManifest, toRecord } from "../policy/submit.ts";
+import { changeBase, submitManifest, toRecord } from "../policy/submit.ts";
 import { applyStatus, viewRequest } from "../requests/service.ts";
 
 /** Manifest submission for CI, the published manifest, approval, and status reports of apps. */
@@ -66,6 +68,24 @@ export function manifestRoutes(): Hono<CoreEnv> {
         skewWindowSeconds: Math.round(c.var.config.skewWindowMs / 1000),
       },
       revisions: v.parse(ManifestCurrentResponseSchema.entries.revisions, revisions),
+    };
+    return c.json(response);
+  });
+
+  // What the next submission is compared with, so that a check judges a change as core will.
+  routes.get(ROUTES.manifestBase.path, requireCiOrApp(), async (c) => {
+    const app = c.req.param("app");
+    const { store } = c.var;
+    const [base, published, revisions] = await Promise.all([
+      changeBase(store, app, c.var.deps.now()),
+      store.getPublishedManifest(app),
+      store.publishedRevisions(app),
+    ]);
+    const response: ManifestBaseResponse = {
+      manifest: base.manifest?.manifest ?? null,
+      hash: base.manifest?.hash ?? null,
+      inForce: base.manifest === null || base.manifest.hash === published?.hash,
+      revisions: v.parse(ManifestBaseResponseSchema.entries.revisions, revisions),
     };
     return c.json(response);
   });

@@ -36,8 +36,11 @@ export interface StoreItems {
 export interface DeletionContext {
   subject: SubjectId;
   purpose: PurposeId;
-  /** The state that ended the purpose for the subject. */
-  reason: "withdrawn" | "objected";
+  /**
+   * What ended the purpose for the subject: a withdrawal, an objection, or `rejected`: core
+   * refused the only consent there was, so it never counted.
+   */
+  reason: "withdrawn" | "objected" | "rejected";
   /** ID of the deciding event. */
   event: Hash;
   /**
@@ -137,9 +140,16 @@ export interface ConsentedgeOptions {
    * milliseconds. Defaults to seven days. `null` switches the limit off.
    */
   reconciliationLimitMs?: number | null;
-  /** Skew window of protocol §6 in milliseconds. Defaults to five minutes. */
+  /**
+   * Skew window of protocol §6 in milliseconds, used until core has reported the deployment's
+   * with the published manifest; from then on core's counts, so that both sides compute the same
+   * grants. Defaults to five minutes.
+   */
   skewWindowMs?: number;
-  /** Purposes this deployment has switched off (protocol §8: "the deployment has it enabled"). */
+  /**
+   * Purposes this app switches off in addition to those the deployment has not enabled. Which
+   * purposes the deployment has enabled (protocol §8) is read from core at every sync.
+   */
   disabledPurposes?: readonly PurposeId[];
   /**
    * Before the first manifest has been fetched from core, treat the compiled-in manifest as the

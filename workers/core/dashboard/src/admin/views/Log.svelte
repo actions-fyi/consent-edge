@@ -25,7 +25,14 @@
       let after = 0;
       for (;;) {
         const part = await api.verifyLog({ after, deep: deep && after === 0 });
-        status = after === 0 ? part : { ...part, archive: status?.archive ?? part.archive };
+        status =
+          after === 0
+            ? part
+            : {
+                ...part,
+                archive: status?.archive ?? part.archive,
+                checkpoint: status?.checkpoint ?? part.checkpoint,
+              };
         checked += part.verification.checked;
         if (!part.verification.ok || part.verification.complete) break;
         if (part.verification.head.seq <= after) break;
@@ -81,6 +88,23 @@
         <dd>{dateTime(finishedAt)}</dd>
       {/if}
     </dl>
+    {#if status.checkpoint.status === "none"}
+      <p class="small muted prose">{t("log.checkpoint_none")}</p>
+    {:else if status.checkpoint.ok}
+      <p class="notice ok" data-testid="log-checkpoint">
+        {t("log.checkpoint_ok", {
+          seq: status.checkpoint.checkpoint?.seq ?? 0,
+          at: dateTime(status.checkpoint.checkpoint?.at ?? 0),
+        })}
+      </p>
+    {:else}
+      <p class="notice danger" role="alert" data-testid="log-checkpoint">
+        {t("log.checkpoint_fault", {
+          seq: status.checkpoint.checkpoint?.seq ?? 0,
+          fault: label("log.checkpoint.fault", status.checkpoint.status),
+        })}
+      </p>
+    {/if}
     <p class="small muted prose">{t("log.head_note")}</p>
   </section>
 

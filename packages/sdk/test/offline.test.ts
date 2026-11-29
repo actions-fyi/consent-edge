@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { CoreUnreachableError } from "../src/index.ts";
+import { CoreUnreachableError, MissingCallbackError } from "../src/index.ts";
 import { ACCOUNT, ALICE, BILLING, harness, NEWSLETTER, SUMMARIES } from "./support/fixtures.ts";
 
 test("nothing is published before the first sync, so every purpose is off", async () => {
@@ -58,7 +58,7 @@ test("with core unreachable, checks and new consents work and the outbox drains 
   const failed = await ce.sync();
   expect(failed).toMatchObject({ ok: false, complete: false, sent: 0 });
   expect(failed.error).toBeInstanceOf(CoreUnreachableError);
-  expect((await ce.status()).outbox).toEqual({ pending: 3, rejected: 0 });
+  expect((await ce.status()).outbox).toEqual({ pending: 3, retrying: 0, rejected: 0 });
   expect(core.events.size).toBe(0);
   expect(await ce.entitled(ALICE, NEWSLETTER)).toBe(true);
 
@@ -66,7 +66,7 @@ test("with core unreachable, checks and new consents work and the outbox drains 
   core.reachable = true;
   const drained = await ce.sync();
   expect(drained).toMatchObject({ ok: true, complete: true, sent: 3, rejected: 0 });
-  expect((await ce.status()).outbox).toEqual({ pending: 0, rejected: 0 });
+  expect((await ce.status()).outbox).toEqual({ pending: 0, retrying: 0, rejected: 0 });
   expect([...core.events.keys()].toSorted()).toEqual(
     [granted.id, second.id, withdrawn.id].toSorted(),
   );
@@ -94,5 +94,15 @@ test("the scheduled run does its local work while core is unreachable", async ()
   expect(run.sync.ok).toBe(false);
   expect(run.retention.swept).toEqual([NEWSLETTER]);
   expect(swept).toEqual([NEWSLETTER]);
-  expect(errors.map((failure) => failure.area)).toEqual(["sync"]);
+  // Besides the failed sync, the run says which declarations have no callback registered.
+  expect(
+    errors
+      .filter((failure) => !(failure.error instanceof MissingCallbackError))
+      .map((failure) => failure.area),
+  ).toEqual(["sync"]);
+  expect(
+    errors.flatMap((failure) =>
+      failure.error instanceof MissingCallbackError ? [failure.error.callback] : [],
+    ),
+  ).toEqual(["retention", "deletion", "erase"]);
 });

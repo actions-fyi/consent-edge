@@ -17,7 +17,7 @@
     "import/no-cycle": "error",
     "no-await-in-loop": "off"
   },
-  "ignorePatterns": ["docs/**", ".github/**", "**/worker-configuration.d.ts", "**/drizzle/**"],
+  "ignorePatterns": [".github/**", "**/worker-configuration.d.ts", "**/drizzle/**"],
   "overrides": [
     {
       "files": ["packages/schema/src/**"],
