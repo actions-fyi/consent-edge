@@ -9,18 +9,29 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./read": "./src/read.ts"
   },
   "scripts": {
-    "typecheck": "tsgo --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "types": "wrangler types example/worker-configuration.d.ts --config example/wrangler.jsonc",
+    "typecheck": "pnpm run types && tsgo --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "bench": "vitest run --config vitest.bench.config.ts",
+    "measure:types": "node scripts/measure-types.mjs",
+    "measure:bundle": "node scripts/measure-bundle.mjs",
+    "measure:ceremony": "node scripts/measure-ceremony.mjs"
   },
   "dependencies": {
-    "@consentedge/schema": "workspace:*"
+    "@consentedge/schema": "workspace:*",
+    "valibot": "catalog:"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
+    "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "esbuild": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
   }
 }

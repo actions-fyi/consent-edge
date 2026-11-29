@@ -1,0 +1,24 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // The example Worker of the flow prototype. Local only: the IDs are placeholders.
+  "name": "consentedge-flow-example",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": {
+    "logs": { "enabled": true, "invocation_logs": false },
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "flow-example",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+    },
+  ],
+  "kv_namespaces": [{ "binding": "STATS", "id": "00000000000000000000000000000000" }],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "flow-example-newsletter" }],
+    "consumers": [
+      { "queue": "flow-example-newsletter", "max_batch_size": 10, "max_batch_timeout": 1 },
+    ],
+  },
+}

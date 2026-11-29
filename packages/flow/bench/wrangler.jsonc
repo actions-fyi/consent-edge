@@ -1,0 +1,19 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // The example Worker for the benchmark: the same bindings, but no queue consumer, so that
+  // deliveries do not run while the route is being timed.
+  "name": "consentedge-flow-bench",
+  "main": "../example/src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "flow-bench",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+    },
+  ],
+  "kv_namespaces": [{ "binding": "STATS", "id": "00000000000000000000000000000000" }],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "flow-bench-newsletter" }],
+  },
+}

@@ -1,7 +1,15 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2024", "DOM", "DOM.Iterable"]
+    "types": ["./example/worker-configuration.d.ts", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src", "test"]
+  "include": [
+    "src",
+    "test",
+    "example/src",
+    "example/worker-configuration.d.ts",
+    "bench",
+    "*.config.ts",
+    "vitest.shared.ts"
+  ]
 }

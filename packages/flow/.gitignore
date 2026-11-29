@@ -1,0 +1,3 @@
+# Written by scripts/measure-*.mjs
+measure/types/generated/
+measure/bundle/out/
