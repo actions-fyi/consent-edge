@@ -123,6 +123,8 @@ export interface PolicyVersionRow {
   rejectedAt: Timestamp | null;
   /** Who rejected the version, or `superseded`. Absent means null. */
   rejectedBy?: string | null;
+  /** When the `policy.published` webhook was enqueued; null or absent until then. */
+  announcedAt?: Timestamp | null;
 }
 
 /** Filter of {@link Store.listPolicyVersions}. */
@@ -138,6 +140,20 @@ export interface PolicyVersionSearch extends PolicyVersionFilter {
   manifest?: Hash;
   /** Versions whose effective date is not after this moment. */
   effectiveUntil?: Timestamp;
+  /** Only published versions whose `policy.published` webhook was not enqueued yet. */
+  unannounced?: boolean;
+}
+
+/** What {@link Store.publishBatch} writes, in one transaction. */
+export interface BatchPublication {
+  app: string;
+  /** The approved versions that become `published`, each with its document revision. */
+  versions: readonly { id: Hash; revision: number }[];
+  publishedAt: Timestamp;
+  /** The manifest that comes into force with them; absent when it already is. */
+  manifest?: { hash: Hash; at: Timestamp };
+  /** Settings for purposes that have none yet; existing settings are left as they are. */
+  purposeSettings: readonly { purpose: string; enabled: boolean }[];
 }
 
 /** The lifecycle fields a transition sets (protocol §5). */

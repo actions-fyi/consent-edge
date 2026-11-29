@@ -169,6 +169,12 @@ jobs:
   check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Lets the job request the OIDC token with which it reads the published manifest from core.
+      # Core answers it for any ref of a repository the app trusts. A pull request from a fork
+      # gets no token: check it with "--base-ref origin/main" instead.
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -6,14 +6,16 @@ import {
   EventsBatchRequestSchema,
   hasRequiredAuthority,
   isDocumentEvent,
+  isRequestEvent,
   parsePurpose,
+  recordRefusal,
   subjectApp,
   timestampMs,
   toTimestamp,
 } from "@consentedge/schema";
 import type {
-  EVENT_REJECTION_REASONS,
   EventRecord,
+  EventRejectionReason,
   EventResult,
   EventsBatchResponse,
   StoredEvent,
@@ -23,8 +25,7 @@ import { HttpProblem } from "../http/problem.ts";
 import { inputIssues } from "../http/validate.ts";
 import type { EventStore, PolicyStore } from "../store/index.ts";
 
-/** Why a well-formed event is refused. */
-export type EventRejectionReason = (typeof EVENT_REJECTION_REASONS)[number];
+export type { EventRejectionReason } from "@consentedge/schema";
 
 /** What intake needs to know about the moment and the deployment. */
 export interface IntakeOptions {
@@ -33,6 +34,12 @@ export interface IntakeOptions {
   /** Skew window (protocol §6), in milliseconds. */
   skewWindowMs: number;
 }
+
+/**
+ * The longest a request's deadline may lie after the request: one calendar month is at most 31
+ * days (legal rule R1; protocol §10: "a deadline one month ahead").
+ */
+export const MAX_REQUEST_DEADLINE_MS = 31 * 86_400_000;
 
 function purposeOf(event: EventRecord): string | undefined {
   return "purpose" in event ? event.purpose : undefined;
@@ -73,9 +80,16 @@ export function parseBatch(body: unknown): EventRecord[] {
  * 1. `foreign_app`: the subject, actor or purpose belongs to another app.
  * 2. `origin_not_allowed`: an app server records events of origin `app` only.
  * 3. `missing_authority`: the actor's authority does not cover the event type.
- * 4. `in_the_future`: `occurredAt` is ahead of now by more than the skew window.
- * 5. `unknown_purpose`: no manifest of the app ever declared the purpose, or the app has no
+ * 4. `not_the_data_subject`: `granted` for a person by anybody else (legal rule C9).
+ * 5. `not_acceptable`: `accepted` for the privacy notice (legal rule N2).
+ * 6. `in_the_future`: `occurredAt` is ahead of now by more than the skew window.
+ * 7. `unknown_purpose`: no manifest of the app ever declared the purpose, or the app has no
  *    policy version for the document.
+ * 8. `deadline_too_late`: a request's deadline lies more than {@link MAX_REQUEST_DEADLINE_MS}
+ *    after the request (legal rule R1: one month).
+ * 9. `wrong_instrument`: the event type does not fit the instrument the purpose has in the
+ *    published manifest (`granted` and `withdrawn` are for `consent`, `objected` for
+ *    `legitimate_interest` and `source_terms`).
  */
 export async function screen(
   store: PolicyStore,
@@ -90,20 +104,40 @@ export async function screen(
     if (purpose !== undefined) purposes.add(purpose);
     if (isDocumentEvent(event)) documents.add(event.document);
   }
-  const [knownPurposes, knownDocuments] = await Promise.all([
+  const [knownPurposes, knownDocuments, published] = await Promise.all([
     store.knownPurposes(app, [...purposes]),
     store.knownDocuments(app, [...documents]),
+    purposes.size === 0 ? null : store.getPublishedManifest(app),
   ]);
+  const instruments = new Map(
+    (published?.manifest.purposes ?? []).map((purpose) => [purpose.id, purpose.instrument]),
+  );
   const latest = options.now + options.skewWindowMs;
   return events.map((event) => {
     if (foreign(app, event)) return "foreign_app";
     if (event.origin !== "app") return "origin_not_allowed";
     if (!hasRequiredAuthority(event)) return "missing_authority";
+    const act = {
+      type: event.type,
+      subject: event.subject,
+      actor: event.actor,
+      document: isDocumentEvent(event) ? event.document : undefined,
+    };
+    // The rules that need no manifest come before the ones that may change with time.
+    const always = recordRefusal(act);
+    if (always !== null) return always;
     if (timestampMs(event.occurredAt) > latest) return "in_the_future";
     const purpose = purposeOf(event);
     if (purpose !== undefined && !knownPurposes.has(purpose)) return "unknown_purpose";
     if (isDocumentEvent(event) && !knownDocuments.has(event.document)) return "unknown_purpose";
-    return null;
+    if (
+      isRequestEvent(event) &&
+      "deadline" in event &&
+      timestampMs(event.deadline) > timestampMs(event.occurredAt) + MAX_REQUEST_DEADLINE_MS
+    ) {
+      return "deadline_too_late";
+    }
+    return purpose === undefined ? null : recordRefusal(act, instruments.get(purpose));
   });
 }
 

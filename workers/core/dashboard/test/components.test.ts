@@ -118,3 +118,51 @@ test("a switch that cannot be used is disabled and says why", () => {
   expect(body).toMatch(/<button[^>]*disabled/);
   expect(body).toContain("Only the person concerned can decide this");
 });
+
+test("a purpose on a legitimate interest offers the objection where core allows it", () => {
+  const interest = { purpose: "shop/stats", instrument: "legitimate_interest" } as const;
+  const offered = html(PurposeCard, {
+    choice: choice({ ...interest, canObject: true, objectionRefusal: null }),
+    onobject: async () => {},
+  });
+  expect(offered).toContain('data-testid="object"');
+  expect(offered).toContain("with the button below");
+  // Without the right to object in this session, the user is pointed to the service.
+  const refused = html(PurposeCard, {
+    choice: choice({ ...interest, canObject: false, objectionRefusal: "missing_authority" }),
+    onobject: async () => {},
+  });
+  expect(refused).not.toContain('data-testid="object"');
+  expect(refused).toContain("contact the service");
+  // After the objection the purpose is shown as stopped, with the date, and no button.
+  const objected = html(PurposeCard, {
+    choice: choice({
+      ...interest,
+      canObject: false,
+      objectionRefusal: "already_objected",
+      grant: { state: "objected", revision: 1, occurredAt: "2026-11-29T12:00:00.000Z" },
+    }),
+    onobject: async () => {},
+  });
+  expect(objected).toContain("Stopped: you objected");
+  expect(objected).toContain("You objected on");
+  expect(objected).not.toContain('data-testid="object"');
+});
+
+test("erasing the data of one purpose is offered for optional purposes", () => {
+  const offered = html(PurposeCard, {
+    choice: choice(),
+    onchange: async () => {},
+    onerase: async () => {},
+  });
+  expect(offered).toContain('data-testid="erase-purpose"');
+  const required = html(PurposeCard, {
+    choice: choice({ purpose: "shop/account", instrument: "contract", optional: false }),
+    onerase: async () => {},
+  });
+  expect(required).not.toContain('data-testid="erase-purpose"');
+  // Not offered where the session may not file requests: no handler is passed.
+  expect(html(PurposeCard, { choice: choice(), onchange: async () => {} })).not.toContain(
+    'data-testid="erase-purpose"',
+  );
+});

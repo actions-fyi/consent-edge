@@ -306,7 +306,14 @@ test("overdue requests are surfaced to the administrator and to the user", async
     event: null,
     createdAt: new Date(old).toISOString(),
   });
-  const fresh = (await file()).body.request;
+  // A second export while the first is open is refused; another kind of request is not.
+  const again = await file();
+  expect([again.status, again.body["code"], again.body["request"]]).toEqual([
+    409,
+    "request_open",
+    "old-request",
+  ]);
+  const fresh = (await file({ kind: "erasure" })).body.request;
 
   const all = await callAdmin<{ requests: RequestView[]; overdue: number }>("/requests");
   expect(all.body.overdue).toBe(1);

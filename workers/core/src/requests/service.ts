@@ -138,15 +138,17 @@ export async function dispatchRequest(
     await response.json().catch(() => null),
   );
   if (!accepted.success) return "retry";
-  await context.store.updateRequest(
+  const updatedAt = toTimestamp(context.deps.now());
+  const moved = await context.store.updateRequest(
     id,
-    {
-      status: "in_progress",
-      appRequestId: accepted.output.id,
-      updatedAt: toTimestamp(context.deps.now()),
-    },
+    { status: "in_progress", appRequestId: accepted.output.id, updatedAt },
     ["pending"],
   );
+  // The app may have reported its status before this hand-over returned. The request is then no
+  // longer pending, but the ID under which the app tracks it is still needed to ask the app.
+  if (!moved) {
+    await context.store.updateRequest(id, { appRequestId: accepted.output.id, updatedAt });
+  }
   return "done";
 }
 
@@ -212,7 +214,15 @@ export async function refreshRequest(
     const path = buildPath(APP_ROUTES.request, { id: request.appRequestId });
     const response = await callApp(context, app, APP_ROUTES.request, path);
     if (!response?.ok) return view(request);
-    report = v.parse(RequestStatusResponseSchema, await response.json());
+    const body: unknown = await response.json();
+    const parsed = v.safeParse(RequestStatusResponseSchema, body);
+    if (parsed.success) {
+      report = parsed.output;
+    } else {
+      // A link that is not an https URL is dropped; the status itself still counts.
+      const { download: _download, ...rest } = body as Record<string, unknown>;
+      report = v.parse(RequestStatusResponseSchema, rest);
+    }
   } catch {
     return view(request);
   }
@@ -228,11 +238,39 @@ export async function refreshRequest(
 /** Most requests one scheduled run asks the apps about. */
 const POLL_LIMIT = 50;
 
+/** How long a request waits for its hand-over before the scheduled run tries it again. */
+export const REDISPATCH_AFTER_MS = 15 * 60_000;
+
 /**
- * Asks the apps about the requests they are working on (scheduled). Returns how many requests
- * changed their status.
+ * Enqueues the hand-over again for requests that are still `pending` long after they were filed:
+ * the queue gave up on the app, or the app had no base URL then. At most {@link POLL_LIMIT} per
+ * run; each is tried again no sooner than {@link REDISPATCH_AFTER_MS} later. Returns how many.
+ */
+export async function redispatchPending(
+  context: Pick<RecordContext, "store" | "queue" | "now" | "origin">,
+): Promise<number> {
+  const pending = await context.store.listRequests({ status: "pending", limit: POLL_LIMIT });
+  let enqueued = 0;
+  for (const request of pending) {
+    if (timestampMs(request.updatedAt) + REDISPATCH_AFTER_MS > context.now) continue;
+    const touched = await context.store.updateRequest(
+      request.id,
+      { updatedAt: toTimestamp(context.now) },
+      ["pending"],
+    );
+    if (!touched) continue;
+    await enqueueDispatch(context.queue, request.id, context.origin);
+    enqueued += 1;
+  }
+  return enqueued;
+}
+
+/**
+ * Asks the apps about the requests they are working on (scheduled), and hands over again what
+ * is still waiting ({@link redispatchPending}). Returns how many requests changed their status.
  */
 export async function pollOpenRequests(context: RecordContext & OutboundContext): Promise<number> {
+  await redispatchPending(context);
   const open = await context.store.listRequests({ status: "in_progress", limit: POLL_LIMIT });
   const apps = new Map<string, AppRecord | null>();
   let changed = 0;

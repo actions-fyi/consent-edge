@@ -18,6 +18,7 @@ export type ManifestIssueCode =
   | "duplicate_lowering"
   | "duplicate_feature"
   | "undeclared_source"
+  | "consent_without_section"
   | "item_not_stored_by_purpose";
 
 /** One problem found in a manifest. */
@@ -63,6 +64,9 @@ function findCycle(start: string, sources: ReadonlyMap<string, readonly string[]
  * - `foreign_purpose`: a declared purpose is neither `<app>/…` for the manifest's app nor `cat/…`.
  * - `unknown_purpose`: a store item or a feature names a purpose the manifest does not declare
  *   ("Every data item in a store names at least one purpose"; an empty list is a `schema` error).
+ * - `consent_without_section`: a purpose whose instrument is `consent` names no section. A consent
+ *   is given against a text, and its record links to that text; without one there is nothing to
+ *   link to.
  * - `derived_from_self`, `derivation_cycle`: a store derives from itself, directly or not.
  * - `purpose_not_permitted_for_source`: "A derived store's purposes must each be permitted for
  *   every source." A store is derived when it has `derivedFrom`. Its purposes are all purposes
@@ -107,6 +111,13 @@ export function validateManifest(input: unknown): ManifestValidation {
       error("duplicate_purpose", path, `Purpose ${purpose.id} is declared twice`);
     }
     purposes.set(purpose.id, purpose);
+    if (purpose.instrument === "consent" && purpose.section === undefined) {
+      error(
+        "consent_without_section",
+        `purposes.${index}.section`,
+        `Purpose ${purpose.id} asks for consent but names no section to consent to`,
+      );
+    }
     const parts = parsePurpose(purpose.id);
     if (parts && !parts.catalogue && parts.app !== manifest.app) {
       error(

@@ -114,6 +114,35 @@ const MIGRATIONS: readonly Migration[] = [
       PRIMARY KEY (subject, purpose)
     )`,
   ],
+  (t) => [
+    // The status last reported to core for a request (`POST /v1/requests/{id}/status`).
+    `ALTER TABLE ${t.requests} ADD COLUMN reported_status TEXT`,
+  ],
+  (t) => [
+    // One row per subject: the number of writes that changed its grants. A write inserts the
+    // next number, so two writers that read the same state cannot both commit (the primary key
+    // refuses the second), and the loser computes again from what the winner wrote.
+    `CREATE TABLE IF NOT EXISTS ${t.versions} (
+      subject TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      PRIMARY KEY (subject, version)
+    )`,
+    // When an event core refused for a reason that may pass is offered again.
+    `ALTER TABLE ${t.outbox} ADD COLUMN retry_at TEXT`,
+    // What a notice prompt depends on (protocol §4): the tier of the version in force and the
+    // moment from which a subject must have seen the document.
+    `ALTER TABLE ${t.documents} ADD COLUMN tier TEXT`,
+    `ALTER TABLE ${t.documents} ADD COLUMN notice_from TEXT`,
+    // Every policy version the app ever learned of, to tell when the one a subject saw took
+    // effect.
+    `CREATE TABLE IF NOT EXISTS ${t.policies} (
+      policy TEXT PRIMARY KEY,
+      document TEXT NOT NULL,
+      effective_at TEXT NOT NULL
+    )`,
+    `INSERT OR IGNORE INTO ${t.policies} (policy, document, effective_at)
+       SELECT policy, document, effective_at FROM ${t.documents}`,
+  ],
 ];
 
 /** The schema version this build of the SDK needs. */
@@ -123,10 +152,19 @@ function oneLine(sql: string): string {
   return sql.replace(/\s+/g, " ").trim();
 }
 
+async function appliedVersion(db: D1Database, t: Tables): Promise<number> {
+  const row = await db
+    .prepare(`SELECT MAX(version) AS version FROM ${t.migrations}`)
+    .first<{ version: number | null }>();
+  return row?.version ?? 0;
+}
+
 /**
  * Brings the SDK's tables to {@link SCHEMA_VERSION}. Safe to call on every start and from several
- * isolates at once: every statement is `IF NOT EXISTS`, each migration runs in one batch, and the
- * version row is written with `INSERT OR IGNORE`.
+ * isolates at once: each migration runs in one batch (a transaction) together with its version
+ * row. If another isolate applied a migration first, the batch here either changes nothing
+ * (`IF NOT EXISTS`) or fails as a whole (`ALTER TABLE`); the migration is then found applied and
+ * the failure is not one.
  */
 export async function migrate(db: D1Database, t: Tables, now: number): Promise<void> {
   await db
@@ -134,21 +172,22 @@ export async function migrate(db: D1Database, t: Tables, now: number): Promise<v
       `CREATE TABLE IF NOT EXISTS ${t.migrations} (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`,
     )
     .run();
-  const row = await db
-    .prepare(`SELECT MAX(version) AS version FROM ${t.migrations}`)
-    .first<{ version: number | null }>();
   const appliedAt = new Date(now).toISOString();
-  for (let version = (row?.version ?? 0) + 1; version <= SCHEMA_VERSION; version++) {
+  for (let version = (await appliedVersion(db, t)) + 1; version <= SCHEMA_VERSION; version++) {
     const statements = MIGRATIONS[version - 1]?.(t) ?? [];
-    await db.batch([
-      ...statements.map((sql) => db.prepare(oneLine(sql))),
-      db
-        .prepare(`INSERT OR IGNORE INTO ${t.migrations} (version, applied_at) VALUES (?, ?)`)
-        .bind(version, appliedAt),
-      // The reconciliation limit counts from here until the first completed sync.
-      db
-        .prepare(`INSERT OR IGNORE INTO ${t.meta} (key, value, updated_at) VALUES (?, ?, ?)`)
-        .bind("installed_at", appliedAt, appliedAt),
-    ]);
+    try {
+      await db.batch([
+        ...statements.map((sql) => db.prepare(oneLine(sql))),
+        db
+          .prepare(`INSERT OR IGNORE INTO ${t.migrations} (version, applied_at) VALUES (?, ?)`)
+          .bind(version, appliedAt),
+        // The reconciliation limit counts from here until the first completed sync.
+        db
+          .prepare(`INSERT OR IGNORE INTO ${t.meta} (key, value, updated_at) VALUES (?, ?, ?)`)
+          .bind("installed_at", appliedAt, appliedAt),
+      ]);
+    } catch (error) {
+      if ((await appliedVersion(db, t)) < version) throw error;
+    }
   }
 }

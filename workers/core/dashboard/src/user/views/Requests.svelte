@@ -8,20 +8,28 @@
   import PageHead from "../../shared/components/PageHead.svelte";
   import Problem from "../../shared/components/Problem.svelte";
   import { date, dateTime, label, t } from "../../shared/i18n/locale.svelte.ts";
+  import { isSafeHref } from "../../shared/lib/markdown.ts";
   import { resource } from "../../shared/lib/resource.svelte.ts";
   import { describeSubject } from "../../shared/lib/subject.ts";
   import type { RequestView, Session, UserApi } from "../api.ts";
 
   let { api, session }: { api: UserApi; session: Omit<Session, "token"> } = $props();
 
-  const allowed = $derived(
-    session.authority.includes("data.request") &&
-      describeSubject(session.subject).kind !== "device",
-  );
+  // What core requires for filing and for reading requests: the authority, and that a person
+  // acts for themselves.
+  const allowed = $derived.by(() => {
+    const { kind } = describeSubject(session.subject);
+    return (
+      session.authority.includes("data.request") &&
+      kind !== "device" &&
+      (kind !== "person" || session.subject === session.actor)
+    );
+  });
 
   // Reading one request asks the app for its status, which is how a download link arrives. Open
   // requests are read one by one; completed ones only on demand.
   const requests = resource(async () => {
+    if (!allowed) return [];
     const list = await api.requests();
     return Promise.all(
       list.map((request) =>
@@ -115,6 +123,10 @@
               <dl class="facts">
                 <dt>{t("requests.filed")}</dt>
                 <dd>{dateTime(request.createdAt)}</dd>
+                {#if request.purpose}
+                  <dt>{t("user.requests.only_purpose")}</dt>
+                  <dd><code>{request.purpose}</code></dd>
+                {/if}
                 {#if request.status === "completed"}
                   <dt>{t("user.requests.completed")}</dt>
                   <dd>{dateTime(request.completedAt)}</dd>
@@ -128,7 +140,7 @@
                   </dd>
                 {/if}
               </dl>
-              {#if request.download}
+              {#if request.download && isSafeHref(request.download.url)}
                 <p>
                   <a href={request.download.url} rel="noopener noreferrer"
                     >{t("user.requests.download")}</a

@@ -231,10 +231,12 @@ export const en = {
   "reason.purpose_removed": "Purpose removed",
   "reason.feature_removed": "Feature removed",
   "reason.recipient_added": "Recipient added",
+  "reason.stored_item_added": "Stored item added",
   "reason.data_item_added": "Data item added",
   "reason.operation_added": "Operation added",
   "reason.cookie_added": "Cookie added",
   "reason.purpose_added": "Purpose added",
+  "reason.purpose_readded": "Purpose declared again after removal",
   "reason.feature_added": "Feature added",
   "reason.feature_extended": "Feature needs further purposes",
   "reason.instrument_changed": "Legal basis changed",
@@ -425,6 +427,7 @@ export const en = {
   "log.fault.broken_link": "the entry does not follow the one before it",
   "log.fault.event_id_mismatch": "the stored record was changed",
   "log.fault.entry_hash_mismatch": "the entry was changed",
+  "log.fault.column_mismatch": "an indexed column does not match the event",
   "log.archive": "Archive",
   "log.archive_empty": "Nothing is archived yet.",
   "log.archive_ok": "The archive index matches the log.",
@@ -473,6 +476,7 @@ export const en = {
   "user.choice.on": "On",
   "user.choice.off": "Off",
   "user.choice.always": "Always active",
+  "user.choice.stopped": "Stopped: you objected",
   "user.choice.prompted": "Waiting for your decision",
   "user.choice.no_text": "No description has been published for this purpose yet.",
   "user.choice.purpose": "Purpose",
@@ -483,6 +487,18 @@ export const en = {
   "user.choice.no_recipients": "Nobody outside this service.",
   "user.choice.not_consent": "This purpose does not rely on your consent.",
   "user.choice.object": " You have the right to object to it; contact the service to do so.",
+  "user.choice.object_here": " You have the right to object to it, with the button below.",
+  "user.choice.object_action": "Object to this",
+  "user.choice.object_confirm_title": "Object to this use of your data?",
+  "user.choice.object_confirm_text":
+    "Your objection is recorded and passed on to the service. It then stops using your data for this purpose and deletes what it kept only for it.",
+  "user.choice.objected_saved": "Saved: your objection is recorded.",
+  "user.choice.erase_action": "Erase the data of this purpose",
+  "user.choice.erase_confirm_title": "Erase the data kept for this purpose?",
+  "user.choice.erase_confirm_text":
+    "The service erases what it keeps about you for this purpose alone. Data it also needs for another purpose stays. This cannot be undone.",
+  "user.choice.erase_filed":
+    "Your request is filed. It must be answered by {deadline}. You find it under “Your data”.",
   "user.choice.undecided": "You have not decided yet. It stays off until you switch it on.",
   "user.choice.granted_on": "You switched this on on {when}.",
   "user.choice.withdrawn_on": "You switched this off on {when}.",
@@ -528,6 +544,14 @@ export const en = {
   "user.documents.accept_no_authority":
     "The app has not given this sign-in the right to accept documents.",
   "user.documents.accepted_revision": "You have accepted this document (revision {revision}).",
+  "user.documents.org_needs_acceptance": "Waiting for your organisation's acceptance",
+  "user.documents.org_accept_text":
+    "The organisation {org} has not accepted this version. It applies to the organisation only once someone entitled to do so accepts it on its behalf; reading it or doing nothing is not acceptance.",
+  "user.documents.org_accept": "Accept for the organisation",
+  "user.documents.org_accept_no_authority":
+    "This sign-in may not accept documents for the organisation. Ask one of its administrators.",
+  "user.documents.org_accepted_revision":
+    "The organisation {org} has accepted this document (revision {revision}).",
   "user.documents.earlier":
     "You are reading an earlier version, in force from {when}. It no longer applies.",
   "user.documents.to_current": "Read the current version",
@@ -555,6 +579,7 @@ export const en = {
   "user.requests.yours": "Your requests",
   "user.requests.none": "You have not filed any requests.",
   "user.requests.answer_by": "To be answered by",
+  "user.requests.only_purpose": "Only the data of",
   "user.requests.completed": "Completed",
   "user.requests.overdue": "Deadline passed",
   "user.requests.download": "Download your data",

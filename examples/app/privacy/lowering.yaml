@@ -1,0 +1,3 @@
+# yaml-language-server: $schema=../node_modules/@consentedge/cli/schemas/lowering.schema.json
+# Processors whose output carries a weaker label than their input. The shop has none.
+lowering: []

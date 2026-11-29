@@ -16,6 +16,7 @@ import { dashboardRoutes } from "./routes/dashboards.ts";
 import { entitlementRoutes } from "./routes/entitlements.ts";
 import { eventRoutes } from "./routes/events.ts";
 import { manifestRoutes } from "./routes/manifests.ts";
+import { noticeRoutes } from "./routes/notice.ts";
 import { syncRoutes } from "./routes/sync.ts";
 import { USER_API, userRoutes } from "./routes/user.ts";
 import { wellKnownRoutes } from "./routes/well-known.ts";
@@ -43,6 +44,8 @@ export function createApp(overrides: Partial<Deps> = {}): Hono<CoreEnv> {
   // The two dashboards' APIs: separate trees, each with its own authentication.
   app.route(ADMIN_API, adminRoutes());
   app.route(USER_API, userRoutes());
+  // The published privacy notice, for anybody (legal rule N5).
+  app.route("/", noticeRoutes());
   // The dashboards themselves: static files, mounted after their APIs so `/admin/api` and
   // `/user/api` are never answered with a page.
   app.route("/", dashboardRoutes());

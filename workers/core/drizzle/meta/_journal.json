@@ -15,6 +15,13 @@
       "when": 1795957203030,
       "tag": "0001_policy_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795964607217,
+      "tag": "0002_announcements_budgets",
+      "breakpoints": true
     }
   ]
 }

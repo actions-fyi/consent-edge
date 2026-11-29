@@ -1,5 +1,5 @@
 /**
- * `@consentedge/schema`: the consentedge protocol (docs/04-protocol.md) as types, Valibot schemas
+ * `@consentedge/schema`: the consentedge protocol (version 0) as types, Valibot schemas
  * and pure functions. The single source of protocol truth for core, the SDK and the CLI.
  */
 export * from "./version.ts";
@@ -20,6 +20,7 @@ export * from "./events.ts";
 export * from "./grant.ts";
 export * from "./sync.ts";
 export * from "./entitlements.ts";
+export * from "./record-rules.ts";
 export * from "./base64url.ts";
 export * from "./auth-error.ts";
 export * from "./jwk.ts";

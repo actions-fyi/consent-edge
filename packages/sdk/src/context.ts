@@ -112,7 +112,7 @@ export function createContext(options: ConsentedgeOptions): Context {
     app: options.app,
     coreUrl,
     coreIssuer: options.coreIssuer ?? core.origin,
-    dashboardUrl: baseUrl(options.dashboardUrl ?? coreUrl, "dashboardUrl").href,
+    dashboardUrl: baseUrl(options.dashboardUrl ?? `${coreUrl}/user/`, "dashboardUrl").href,
     db: options.db,
     t,
     generated: options.generated,

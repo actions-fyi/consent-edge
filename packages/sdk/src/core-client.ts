@@ -10,6 +10,8 @@ import {
   JwksSchema,
   ManifestCurrentResponseSchema,
   problemCode,
+  PublishedPolicyVersionsResponseSchema,
+  RequestStatusReportResponseSchema,
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
   ROUTES,
@@ -21,6 +23,9 @@ import {
   type EventsBatchResponse,
   type Jwks,
   type ManifestCurrentResponse,
+  type PublishedPolicyVersion,
+  type RequestStatusReport,
+  type RequestStatusReportResponse,
   type SubjectEventsResponse,
   type SubjectId,
   type SyncBucketResponse,
@@ -145,6 +150,34 @@ export async function getCurrentManifest(ctx: Context): Promise<ManifestCurrentR
   const response = await send(ctx, "GET", buildPath(ROUTES.manifestCurrent, { app: ctx.app }));
   if (response.status === 404) return null;
   return response.ok ? parse(ManifestCurrentResponseSchema, response) : fail(response);
+}
+
+/**
+ * `GET /v1/apps/{app}/policy-versions` (protocol §10): the policy versions in force, as the
+ * `policy.published` webhooks announced them. `null` when core answers 404: it does not know the
+ * app or the endpoint.
+ */
+export async function getPublishedPolicyVersions(
+  ctx: Context,
+): Promise<PublishedPolicyVersion[] | null> {
+  const response = await send(ctx, "GET", buildPath(ROUTES.policyVersions, { app: ctx.app }));
+  if (response.status === 404) return null;
+  if (!response.ok) return fail(response);
+  return (await parse(PublishedPolicyVersionsResponseSchema, response)).policyVersions;
+}
+
+/**
+ * `POST /v1/requests/{id}/status` (protocol §10): tells core how far a data-subject request is.
+ * `null` when core answers 404: the request is not one of core's.
+ */
+export async function postRequestStatus(
+  ctx: Context,
+  id: string,
+  report: RequestStatusReport,
+): Promise<RequestStatusReportResponse | null> {
+  const response = await send(ctx, "POST", buildPath(ROUTES.requestStatus, { id }), report);
+  if (response.status === 404) return null;
+  return response.ok ? parse(RequestStatusReportResponseSchema, response) : fail(response);
 }
 
 /** Core's key set from `/.well-known/jwks.json` (protocol §1). Sent without a token. */

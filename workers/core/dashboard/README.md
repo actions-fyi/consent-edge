@@ -66,6 +66,16 @@ pnpm test:e2e       # Playwright, see ../README.md
 - **C5**: one switch grants and withdraws, each with a single action and no dialog. Withdrawing
   is never blocked. A consent right after a withdrawal is refused by core for the length of the
   skew window (see `../README.md`, "User API"); the card says from when it is possible.
+- **Objection** (GDPR Art. 21): a purpose that runs on a legitimate interest or on the terms of
+  a public source has an "Object" button where core says the session may object (`canObject`).
+  It asks before it records, and afterwards the card says "Stopped: you objected" with the date.
+- **Erasure of one purpose's data**: every optional purpose has its own erasure button, shown to
+  sessions that may file requests. It files an erasure request with `purpose`, which the app
+  answers by erasing what it keeps for that purpose alone.
+- **Acceptance for an organisation** (T1): where the person acts within an organisation and its
+  acceptance is what a purpose waits for (`acceptanceOwedBy`), the document shows "Accept for the
+  organisation", enabled for sessions with `terms.accept`. The person's own acceptance is asked
+  separately, and only where it is owed.
 - **N2**: the privacy notice has no accept control. When core says the notice is owed
   (`prompts` of kind `notice`), showing the document records `notice_shown`.
   `asksForAcceptance()` never returns true for `privacy_notice`, whatever core sends.
@@ -76,7 +86,7 @@ pnpm test:e2e       # Playwright, see ../README.md
 ## Not built
 
 - The redirect to an OpenID Connect provider for the admin sign-in (only the token hand-over).
-- Admin views for plugins, evidence exports and the dead-letter queue; a per-purpose erasure
-  request and an objection in the user dashboard (core has no objection endpoint).
+- Admin views for plugins, evidence exports and the dead-letter queue.
+- Taking back an objection (core has no endpoint for it).
 - Component tests in a browser environment: components are tested by server-side rendering and
   through the end-to-end tests.

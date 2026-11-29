@@ -178,19 +178,23 @@ export async function identityToken(
   claims: Record<string, unknown> = {},
 ): Promise<string> {
   const person = `person:${identity.app}/${identity.user}`;
-  return signIdentityToken(
-    {
-      iss: identity.app,
-      sub: person,
-      sbj: identity.subject ?? person,
-      auth: identity.authority ?? ["consent.manage", "terms.accept", "data.request"],
-      ...(identity.org === undefined ? {} : { org: identity.org }),
-      exp: inSeconds(120),
-      jti: crypto.randomUUID(),
-      ...claims,
-    },
-    { privateKey: await appKey(identity.app), kid: kid(identity.app) },
-  );
+  const all: Record<string, unknown> = {
+    iss: identity.app,
+    aud: ORIGIN,
+    sub: person,
+    sbj: identity.subject ?? person,
+    auth: identity.authority ?? ["consent.manage", "terms.accept", "data.request"],
+    ...(identity.org === undefined ? {} : { org: identity.org }),
+    exp: inSeconds(120),
+    jti: crypto.randomUUID(),
+    ...claims,
+  };
+  // A claim overridden with `undefined` is left out of the token.
+  for (const [name, value] of Object.entries(all)) if (value === undefined) delete all[name];
+  return signIdentityToken(all as Parameters<typeof signIdentityToken>[0], {
+    privateKey: await appKey(identity.app),
+    kid: kid(identity.app),
+  });
 }
 
 /** Opens a user session for an identity and returns the session token. */

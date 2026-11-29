@@ -86,3 +86,36 @@ export function owesNotice(
 ): boolean {
   return prompts.some((prompt) => prompt.kind === "notice" && prompt.document === document);
 }
+
+const ACCEPTANCE_REASONS: ReadonlySet<string> = new Set([
+  "terms_not_accepted",
+  "terms_outdated",
+  "organisation_not_accepted",
+  "organisation_acceptance_outdated",
+]);
+
+/**
+ * Who has yet to accept a document: the session's subject, the organisation the person acts
+ * within, or both in turn (core names the organisation first). Read from the purposes that rest
+ * on the document and are held back by a missing acceptance.
+ */
+export function acceptanceOwedBy(
+  document: string,
+  purposes: readonly Pick<ChoiceView, "document" | "reason" | "party">[],
+): { subject: boolean; organisation: boolean } {
+  const waiting = purposes.filter(
+    (purpose) => purpose.document === document && ACCEPTANCE_REASONS.has(purpose.reason),
+  );
+  return {
+    subject: waiting.some((purpose) => purpose.party !== "organisation"),
+    organisation: waiting.some((purpose) => purpose.party === "organisation"),
+  };
+}
+
+/**
+ * Whether the erasure of one purpose's data is offered next to it: for purposes the service can
+ * run without, whose data is therefore kept for that purpose alone.
+ */
+export function offersErasure(choice: Pick<ChoiceView, "optional">): boolean {
+  return choice.optional;
+}

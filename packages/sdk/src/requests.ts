@@ -13,6 +13,7 @@ import {
 } from "@consentedge/schema";
 import type { ExportBundle } from "./config.ts";
 import type { Context } from "./context.ts";
+import { postRequestStatus } from "./core-client.ts";
 import { ConfigurationError } from "./errors.ts";
 import { subjectEvents } from "./state/events.ts";
 import { loadSnapshot } from "./state/snapshot.ts";
@@ -42,6 +43,7 @@ interface RequestRow {
   completed_at: string | null;
   download_url: string | null;
   download_expires_at: string | null;
+  reported_status: string | null;
 }
 
 async function readRequest(ctx: Context, id: string): Promise<RequestRow | null> {
@@ -87,14 +89,7 @@ export async function openRequest(
   return same ? "exists" : "conflict";
 }
 
-/** The status of a request, as `GET /requests/{id}` reports it; `null` for an unknown ID. */
-export async function requestStatus(
-  ctx: Context,
-  id: string,
-): Promise<RequestStatusResponse | null> {
-  await ctx.ready();
-  const row = await readRequest(ctx, id);
-  if (!row) return null;
+function statusDocument(row: RequestRow): RequestStatusResponse {
   return {
     id: row.id,
     kind: row.kind,
@@ -104,6 +99,39 @@ export async function requestStatus(
       ? {}
       : { download: { url: row.download_url, expiresAt: row.download_expires_at } }),
   };
+}
+
+/** The status of a request, as `GET /requests/{id}` reports it; `null` for an unknown ID. */
+export async function requestStatus(
+  ctx: Context,
+  id: string,
+): Promise<RequestStatusResponse | null> {
+  await ctx.ready();
+  const row = await readRequest(ctx, id);
+  return row ? statusDocument(row) : null;
+}
+
+/**
+ * Reports a finished request to core (`POST /v1/requests/{id}/status`), so that core records the
+ * completion without waiting for its next poll. Never throws: if core cannot be reached the
+ * report stays owed and the scheduled run sends it. Returns whether core has it now.
+ */
+export async function reportRequest(ctx: Context, id: string): Promise<boolean> {
+  const row = await readRequest(ctx, id);
+  if (!row || (row.status !== "completed" && row.status !== "failed")) return false;
+  if (row.reported_status === row.status) return true;
+  try {
+    // A request core does not know (a 404) is not reported again either.
+    await postRequestStatus(ctx, id, statusDocument(row));
+  } catch (error) {
+    ctx.report("request", error);
+    return false;
+  }
+  await ctx.db
+    .prepare(`UPDATE ${ctx.t.requests} SET reported_status = ? WHERE id = ? AND status = ?`)
+    .bind(row.status, id, row.status)
+    .run();
+  return true;
 }
 
 async function runExport(
@@ -152,8 +180,8 @@ async function runErasure(ctx: Context, row: RequestRow): Promise<void> {
 /**
  * Fulfils one request by calling the app's store callbacks. Takes the request only if it is
  * `pending`, so two runs cannot both work on it. A failure puts it back to `pending` until
- * {@link MAX_REQUEST_ATTEMPTS} is reached, then it is `failed`. Returns the resulting status, or
- * `null` when the request was not pending.
+ * {@link MAX_REQUEST_ATTEMPTS} is reached, then it is `failed`. A finished request is reported to
+ * core. Returns the resulting status, or `null` when the request was not pending.
  */
 export async function processRequest(ctx: Context, id: string): Promise<RequestStatus | null> {
   await ctx.ready();
@@ -180,6 +208,7 @@ export async function processRequest(ctx: Context, id: string): Promise<RequestS
       )
       .bind(nowIso, nowIso, download?.url ?? null, download?.expiresAt ?? null, id)
       .run();
+    await reportRequest(ctx, id);
     return "completed";
   } catch (error) {
     const status: RequestStatus = row.attempts >= MAX_REQUEST_ATTEMPTS ? "failed" : "pending";
@@ -188,13 +217,15 @@ export async function processRequest(ctx: Context, id: string): Promise<RequestS
       .bind(status, toTimestamp(ctx.now()), id)
       .run();
     ctx.report("request", error);
+    if (status === "failed") await reportRequest(ctx, id);
     return status;
   }
 }
 
 /**
  * Works on open requests, nearest deadline first: pending ones, and ones an interrupted run left
- * `in_progress`. Returns how many were completed.
+ * `in_progress`. Then reports to core the finished requests it has not been told about. Returns
+ * how many were completed.
  */
 export async function processRequests(
   ctx: Context,
@@ -215,6 +246,18 @@ export async function processRequests(
   let completed = 0;
   for (const { id } of results) {
     if ((await processRequest(ctx, id)) === "completed") completed++;
+  }
+  const owed = await db
+    .prepare(
+      `SELECT id FROM ${t.requests}
+       WHERE status IN ('completed', 'failed') AND reported_status IS NOT status
+       ORDER BY updated_at LIMIT ?`,
+    )
+    .bind(options.limit ?? 20)
+    .all<{ id: string }>();
+  for (const { id } of owed.results) {
+    // One unreachable core is enough to know: the next run tries again.
+    if (!(await reportRequest(ctx, id))) break;
   }
   return { completed, open: results.length - completed };
 }

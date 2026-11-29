@@ -1,7 +1,14 @@
 /**
  * `createConsentedge`: the SDK as one object, bound to an app's configuration.
  */
-import type { Ed25519PublicJwk, PurposeId, StoredEvent, SubjectId } from "@consentedge/schema";
+import {
+  hashManifest,
+  type Ed25519PublicJwk,
+  type Manifest,
+  type PurposeId,
+  type StoredEvent,
+  type SubjectId,
+} from "@consentedge/schema";
 import type { MiddlewareHandler } from "hono";
 import type { ConsentedgeOptions } from "./config.ts";
 import { createContext } from "./context.ts";
@@ -56,7 +63,10 @@ import { sync, type SyncOptions, type SyncResult } from "./sync.ts";
 export interface Status {
   /** Hash of the published manifest the app works with; `null` if none is known. */
   manifest: string | null;
-  /** Whether that manifest is the one compiled into this build. */
+  /**
+   * Whether that manifest declares what this build was compiled with: the same purposes, stores,
+   * lowering and features. The commit a manifest is stamped with is not compared.
+   */
   manifestIsCompiled: boolean;
   /** When the last complete sync finished; `null` if there was none. */
   reconciledAt: string | null;
@@ -151,6 +161,15 @@ export interface Consentedge {
 }
 
 /**
+ * True when two manifests declare the same: equal canonical form, whatever the order of their
+ * members, and whatever commit each is stamped with. A module checked into the repository
+ * carries a placeholder commit, the manifest CI pushes carries the real one.
+ */
+async function sameDeclarations(a: Manifest, b: Manifest): Promise<boolean> {
+  return (await hashManifest({ ...a, commit: b.commit })) === (await hashManifest(b));
+}
+
+/**
  * Creates the SDK for one app. Does no I/O: the tables are created at first use, the signing key
  * is imported when first needed. Create it once per isolate, or per request; both are cheap.
  *
@@ -199,7 +218,7 @@ export function createConsentedge(options: ConsentedgeOptions): Consentedge {
         manifest: snapshot.manifestHash,
         manifestIsCompiled:
           snapshot.manifest !== null &&
-          JSON.stringify(snapshot.manifest) === JSON.stringify(ctx.generated.manifest),
+          (await sameDeclarations(snapshot.manifest, ctx.generated.manifest)),
         reconciledAt:
           snapshot.reconciledAt === null ? null : new Date(snapshot.reconciledAt).toISOString(),
         reconciliationOverdue: reconciliationOverdue(ctx, snapshot),

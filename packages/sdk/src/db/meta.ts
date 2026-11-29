@@ -11,6 +11,10 @@ export const META = {
   reconciledAt: "reconciled_at",
   /** The published manifest as core last reported it: `{ hash, publishedAt, manifest }`. */
   manifest: "published_manifest",
+  /** What the deployment decides: `{ enabledPurposes, skewWindowSeconds }` as core reported it. */
+  deployment: "deployment",
+  /** The bucket after which the next sync starts looking for differing subjects. */
+  syncCursor: "sync_cursor",
   /** Core's key set: `{ fetchedAt, jwks }`. */
   coreJwks: "core_jwks",
 } as const;

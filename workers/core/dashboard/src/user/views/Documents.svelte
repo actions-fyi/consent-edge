@@ -6,7 +6,7 @@
   import { resource } from "../../shared/lib/resource.svelte.ts";
   import type { UserApi } from "../api.ts";
   import { router, variant } from "../app.svelte.ts";
-  import { asksForAcceptance, owesNotice } from "../purpose-view.ts";
+  import { acceptanceOwedBy, asksForAcceptance, owesNotice } from "../purpose-view.ts";
 
   let { api }: { api: UserApi } = $props();
 
@@ -15,14 +15,14 @@
       api.documents(variant()),
       api.choices(variant()),
     ]);
-    return { documents, prompts: choices.prompts };
+    return { documents, prompts: choices.prompts, purposes: choices.purposes };
   });
 </script>
 
 <PageHead title={t("user.documents.title")} lead={t("user.documents.lead")} />
 
 <Loaded from={data}>
-  {#snippet children({ documents, prompts })}
+  {#snippet children({ documents, prompts, purposes })}
     {#if documents.length === 0}
       <p class="card muted">{t("user.documents.none")}</p>
     {/if}
@@ -35,7 +35,14 @@
             >
           </h2>
           {#if asksForAcceptance(document.document, prompts)}
-            <span class="badge warn">{t("user.documents.needs_acceptance")}</span>
+            {@const owed = acceptanceOwedBy(document.document, purposes)}
+            <span class="badge warn"
+              >{t(
+                document.organisation && owed.organisation && !owed.subject
+                  ? "user.documents.org_needs_acceptance"
+                  : "user.documents.needs_acceptance",
+              )}</span
+            >
           {:else if owesNotice(document.document, prompts)}
             <span class="badge info">{t("user.documents.updated")}</span>
           {:else if document.document !== "privacy_notice" && document.acceptance === "accepted"}

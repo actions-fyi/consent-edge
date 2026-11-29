@@ -40,5 +40,16 @@
       "CREATE INDEX `events_subject` ON `events` (`subject`,`seq`);",
       "CREATE INDEX `events_received` ON `events` (`received_at`);"
     ]
+  },
+  {
+    "tag": "0002_announcements_budgets",
+    "when": 1795964607217,
+    "hash": "8dd390f73c5f3c2135184bb9e5997be62a7fa43352618fcf38a89ed18b2e75a5",
+    "statements": [
+      "CREATE TABLE `write_budgets` (\n\t`key` text PRIMARY KEY NOT NULL,\n\t`count` integer NOT NULL,\n\t`expires_at` text NOT NULL\n);",
+      "CREATE INDEX `write_budgets_expires` ON `write_budgets` (`expires_at`);",
+      "ALTER TABLE `policy_versions` ADD `announced_at` text;",
+      "UPDATE `policy_versions` SET `announced_at` = `published_at` WHERE `state` = 'published' AND `announced_at` IS NULL;"
+    ]
   }
 ]

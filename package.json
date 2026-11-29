@@ -9,7 +9,8 @@
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "typecheck": "pnpm -r --no-bail run typecheck",
-    "test": "pnpm -r --no-bail run test"
+    "test": "pnpm -r --no-bail run test",
+    "test:e2e": "pnpm -r --no-bail --workspace-concurrency=1 run test:e2e"
   },
   "devDependencies": {
     "@typescript/native-preview": "catalog:",

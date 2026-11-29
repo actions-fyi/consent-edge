@@ -2,7 +2,7 @@
  * Apps in D1 (architecture: `apps`).
  */
 import type { CiTrustRule } from "@consentedge/schema";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { apps } from "../schema.ts";
 import type { AppStore } from "../store.ts";
 import type { AppRecord } from "../types.ts";
@@ -51,6 +51,14 @@ export function appStore(db: Db): AppStore {
     async deleteApp(id) {
       const removed = await db.delete(apps).where(eq(apps.id, id)).returning({ id: apps.id }).all();
       return removed.length > 0;
+    },
+
+    async appHasRecords(id) {
+      const row = await db.get<{ found: number }>(sql`
+        SELECT EXISTS (SELECT 1 FROM events WHERE app = ${id})
+            OR EXISTS (SELECT 1 FROM requests WHERE app = ${id})
+            OR EXISTS (SELECT 1 FROM manifests WHERE app = ${id}) AS found`);
+      return row?.found === 1;
     },
   };
 }

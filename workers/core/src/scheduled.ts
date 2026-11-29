@@ -39,7 +39,7 @@ async function quietly<T>(job: () => Promise<T>, fallback: T): Promise<T> {
  * 1. Publishes the approved policy versions that are due, behind the publish lock.
  * 2. Asks the apps about the requests they are working on.
  * 3. Writes old stretches of the log to the archive, if `ARCHIVE_AFTER_DAYS` is set.
- * 4. Forgets the IDs of identity tokens that have expired.
+ * 4. Forgets the IDs of identity tokens that have expired, and write budgets that have ended.
  */
 export async function runScheduled(
   env: Env,
@@ -81,5 +81,6 @@ export async function runScheduled(
     0,
   );
   const tokensForgotten = await quietly(() => store.forgetExpiredTokens(toTimestamp(now)), 0);
+  await quietly(() => store.forgetExpiredBudgets(toTimestamp(now)), 0);
   return { published, requestsChanged, archived, tokensForgotten };
 }

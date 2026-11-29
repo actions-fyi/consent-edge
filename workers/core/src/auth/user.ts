@@ -53,8 +53,10 @@ export async function openSession(c: Context<CoreEnv>, token: string): Promise<I
       verifyIdentityToken(token, keys, { issuer: app.id, now: deps.now() }),
     ),
   );
-  if (claims.aud !== undefined && claims.aud !== config.origin) {
-    throw unauthorized("wrong_audience", "Unexpected audience");
+  // The token must be minted for this core. One without an audience would open a session at
+  // every deployment that knows the app's keys, staging and production alike.
+  if (claims.aud !== config.origin) {
+    throw unauthorized("wrong_audience", "The token is not for this deployment.");
   }
   const fresh = await store.rememberToken(
     `${app.id}:${claims.jti}`,

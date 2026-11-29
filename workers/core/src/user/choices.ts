@@ -4,14 +4,15 @@
  */
 import { subjectKind } from "@consentedge/schema";
 import type { EntitlementsQuery, Purpose } from "@consentedge/schema";
+import { INSTRUMENT_DOCUMENTS } from "../entitlements/documents.ts";
 import { evaluate, loadEntitlementState } from "../entitlements/evaluate.ts";
 import type { UserCaller } from "../env.ts";
 import { loadSettings } from "../policy/settings.ts";
 import type { Store } from "../store/index.ts";
 import { currentVersions, publishedSectionTexts, type Variant } from "./versions.ts";
-import type { ChoiceRefusal, ChoicesView, ChoiceView } from "./types.ts";
+import type { ChoiceRefusal, ChoicesView, ChoiceView, ObjectionRefusal } from "./types.ts";
 
-export type { ChoiceRefusal, ChoicesView, ChoiceView } from "./types.ts";
+export type { ChoiceRefusal, ChoicesView, ChoiceView, ObjectionRefusal } from "./types.ts";
 
 /**
  * Whether the session's actor may grant or withdraw consent to a purpose for the session's
@@ -32,6 +33,27 @@ export function choiceRefusal(
   const kind = subjectKind(sbj);
   if (kind === "device") return "device_subject";
   if (purpose.owner === "person" && sbj !== sub) return "not_the_data_subject";
+  if (purpose.owner === "organisation" && kind !== "organisation") return "organisation_required";
+  if (kind === "person" && sbj !== sub) return "not_the_data_subject";
+  return null;
+}
+
+/**
+ * Whether the session's actor may object to a purpose for the session's subject (legal rule for
+ * `legitimate_interest`: GDPR Art. 21; the same record serves `source_terms`). The rules about
+ * who speaks for whom are those of {@link choiceRefusal}; the authority is `privacy.manage`.
+ */
+export function objectionRefusal(
+  user: UserCaller,
+  purpose: Pick<Purpose, "instrument" | "owner">,
+): Exclude<ObjectionRefusal, "already_objected"> {
+  const { sub, sbj, auth } = user.claims;
+  if (purpose.instrument !== "legitimate_interest" && purpose.instrument !== "source_terms") {
+    return "not_objectable";
+  }
+  if (!auth.includes("privacy.manage")) return "missing_authority";
+  const kind = subjectKind(sbj);
+  if (kind === "device") return "device_subject";
   if (purpose.owner === "organisation" && kind !== "organisation") return "organisation_required";
   if (kind === "person" && sbj !== sub) return "not_the_data_subject";
   return null;
@@ -64,6 +86,8 @@ export async function loadChoices(
     const decision = decisions.get(purpose.id);
     const grant = state.subject.grants.find((candidate) => candidate.purpose === purpose.id);
     const refusal = choiceRefusal(user, purpose);
+    const objection: ObjectionRefusal =
+      objectionRefusal(user, purpose) ?? (grant?.state === "objected" ? "already_objected" : null);
     return {
       purpose: purpose.id,
       instrument: purpose.instrument,
@@ -74,6 +98,8 @@ export async function loadChoices(
       enabled: state.enabled.has(purpose.id),
       entitled: decision?.entitled ?? false,
       reason: decision?.reason ?? "purpose_unknown",
+      party: decision?.party ?? null,
+      document: INSTRUMENT_DOCUMENTS[purpose.instrument] ?? null,
       grant: grant
         ? {
             state:
@@ -86,6 +112,8 @@ export async function loadChoices(
         : null,
       canChange: refusal === null,
       refusal,
+      canObject: objection === null,
+      objectionRefusal: objection,
       data: purpose.data,
       recipients: purpose.recipients,
       retention: purpose.retention ?? null,

@@ -68,7 +68,8 @@ test("the workflow checks pull requests and pushes after a merge with id-token: 
 
   const { check, push } = workflow.jobs;
   expect(check?.if).toBe("github.event_name == 'pull_request'");
-  expect(check?.permissions).toBeUndefined();
+  // The check reads the published manifest from core, which wants the job's OIDC token.
+  expect(check?.permissions).toEqual({ contents: "read", "id-token": "write" });
   expect(check?.steps.map((step) => step.run).filter(Boolean)).toEqual([
     "npm ci",
     "npx consentedge build --check",

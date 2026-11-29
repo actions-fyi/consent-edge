@@ -9,6 +9,7 @@ import { PurposeIdSchema, SubjectSchema } from "../identifiers.ts";
 import { LocaleSchema, RegionSchema } from "../locale.ts";
 import { DocumentSchema } from "../policy-version.ts";
 import { TimestampSchema } from "../time.ts";
+import { TierSchema } from "../enums.ts";
 import { PROTOCOL_VERSION } from "../version.ts";
 import { REQUEST_KINDS } from "./app.ts";
 
@@ -44,6 +45,10 @@ export const PolicyPublishedWebhookSchema = v.object({
   revision: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
   manifest: HashSchema,
   effectiveAt: TimestampSchema,
+  /** Tier of the change that created the version (protocol §4). */
+  tier: TierSchema,
+  /** From when on a subject must have seen a version of the document; see the policy list. */
+  noticeFrom: TimestampSchema,
 });
 /** Body of the `policy.published` webhook. */
 export type PolicyPublishedWebhook = v.InferOutput<typeof PolicyPublishedWebhookSchema>;

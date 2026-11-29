@@ -16,7 +16,7 @@
   import { describeSubject } from "../../shared/lib/subject.ts";
   import type { Session, UserApi } from "../api.ts";
   import { router, variant } from "../app.svelte.ts";
-  import { asksForAcceptance, owesNotice } from "../purpose-view.ts";
+  import { acceptanceOwedBy, asksForAcceptance, owesNotice } from "../purpose-view.ts";
 
   interface Props {
     api: UserApi;
@@ -42,7 +42,13 @@
     );
     const shown =
       version === null || version === inForce?.id ? inForce : await api.version(version);
-    return { inForce, shown, versions, prompts: choices.prompts };
+    return {
+      inForce,
+      shown,
+      versions,
+      prompts: choices.prompts,
+      owed: acceptanceOwedBy(name, choices.purposes),
+    };
   });
 
   let noted = $state(false);
@@ -60,11 +66,12 @@
     });
   });
 
-  async function accept(id: string): Promise<void> {
+  /** Accepts for the session's subject, or for `subject`: the organisation the person acts in. */
+  async function accept(id: string, subject?: string): Promise<void> {
     accepting = true;
     error = undefined;
     try {
-      await api.accept(id);
+      await api.accept(id, subject);
       await data.reload();
     } catch (caught) {
       error = caught;
@@ -81,7 +88,7 @@
 </PageHead>
 
 <Loaded from={data}>
-  {#snippet children({ inForce, shown, versions, prompts })}
+  {#snippet children({ inForce, shown, versions, prompts, owed })}
     {#if shown === null}
       <p class="card muted">{t("user.documents.not_published")}</p>
     {:else}
@@ -98,23 +105,55 @@
           {t("user.documents.notice_info")}
           {#if noted}{t("user.documents.notice_recorded")}{/if}
         </p>
-      {:else if inForce && asksForAcceptance(name, prompts)}
-        <div class="notice warn" data-testid="acceptance">
-          <span class="grow">{t("user.documents.accept_text")}</span>
-          <button
-            type="button"
-            class="button primary"
-            disabled={accepting || !session.authority.includes("terms.accept")}
-            onclick={() => void accept(inForce.id)}>{t("user.documents.accept")}</button
-          >
-        </div>
-        {#if !session.authority.includes("terms.accept")}
-          <p class="small muted">{t("user.documents.accept_no_authority")}</p>
+      {:else if inForce}
+        {@const organisation = inForce.organisation}
+        {@const asked = asksForAcceptance(name, prompts)}
+        {@const mayAccept = session.authority.includes("terms.accept")}
+        <!-- The organisation first: core names it first, and its members wait for it. -->
+        {#if organisation && asked && owed.organisation && organisation.acceptance !== "accepted"}
+          <div class="notice warn" data-testid="org-acceptance">
+            <span class="grow"
+              >{t("user.documents.org_accept_text", {
+                org: describeSubject(organisation.subject).id,
+              })}</span
+            >
+            <button
+              type="button"
+              class="button primary"
+              disabled={accepting || !mayAccept}
+              onclick={() => void accept(inForce.id, organisation.subject)}
+              >{t("user.documents.org_accept")}</button
+            >
+          </div>
+          {#if !mayAccept}
+            <p class="small muted">{t("user.documents.org_accept_no_authority")}</p>
+          {/if}
+        {:else if organisation?.acceptance === "accepted"}
+          <p class="notice ok" role="note" data-testid="org-accepted">
+            {t("user.documents.org_accepted_revision", {
+              org: describeSubject(organisation.subject).id,
+              revision: organisation.acceptedRevision ?? 0,
+            })}
+          </p>
         {/if}
-      {:else if inForce?.acceptance === "accepted"}
-        <p class="notice ok" role="note" data-testid="accepted">
-          {t("user.documents.accepted_revision", { revision: inForce.acceptedRevision ?? 0 })}
-        </p>
+        {#if asked && inForce.acceptance !== "accepted" && (owed.subject || !owed.organisation || !organisation)}
+          <div class="notice warn" data-testid="acceptance">
+            <span class="grow">{t("user.documents.accept_text")}</span>
+            <button
+              type="button"
+              class="button primary"
+              disabled={accepting || !mayAccept}
+              onclick={() => void accept(inForce.id)}>{t("user.documents.accept")}</button
+            >
+          </div>
+          {#if !mayAccept}
+            <p class="small muted">{t("user.documents.accept_no_authority")}</p>
+          {/if}
+        {:else if inForce.acceptance === "accepted"}
+          <p class="notice ok" role="note" data-testid="accepted">
+            {t("user.documents.accepted_revision", { revision: inForce.acceptedRevision ?? 0 })}
+          </p>
+        {/if}
       {/if}
       {#if error !== undefined}<Problem {error} />{/if}
 

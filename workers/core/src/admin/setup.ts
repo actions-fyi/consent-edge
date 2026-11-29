@@ -6,7 +6,7 @@ import { LocaleSchema, RegionSchema } from "@consentedge/schema";
 import { Hono } from "hono";
 import * as v from "valibot";
 import { forbidden } from "../auth/refusal.ts";
-import type { CoreEnv } from "../env.ts";
+import type { AdminCaller, CoreEnv } from "../env.ts";
 import { jsonBody, parseInput } from "../http/validate.ts";
 import { isPrivacyContact, loadSettings } from "../policy/settings.ts";
 import { VARIABLE_NAME } from "../policy/template.ts";
@@ -26,8 +26,8 @@ function distinctList<S extends v.GenericSchema<string>>(item: S) {
 
 /**
  * Valibot schema for the body of `PUT /admin/api/setup`. The privacy contact is required: the
- * identity the admin sign-in asserts for that person (their email address, or the token's `sub`
- * where the identity provider sends no email).
+ * identity the admin sign-in asserts for that person. Their email address; or, where the identity
+ * provider sends no verified email, the token's subject written `sub:<subject>`.
  */
 export const SetupSchema = v.strictObject({
   privacyContact: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(320)),
@@ -49,8 +49,9 @@ export const SetupSchema = v.strictObject({
 export async function setupStatus(
   store: Store,
   env: Pick<Env, "CORE_ORIGIN">,
-  identity: string,
+  admin: AdminCaller,
 ): Promise<SetupStatus> {
+  const { identity } = admin;
   const [settings, apps] = await Promise.all([loadSettings(store), store.listApps()]);
   const checks: SetupCheck[] = [
     {
@@ -75,7 +76,7 @@ export async function setupStatus(
     checks,
     settings,
     identity,
-    isPrivacyContact: isPrivacyContact(settings, identity),
+    isPrivacyContact: isPrivacyContact(settings, admin),
   };
 }
 
@@ -84,20 +85,20 @@ export function setupRoutes(): Hono<CoreEnv> {
   const routes = new Hono<CoreEnv>();
 
   routes.get("/setup", async (c) =>
-    c.json(await setupStatus(c.var.store, c.env, c.var.admin.identity)),
+    c.json(await setupStatus(c.var.store, c.env, c.var.admin)),
   );
 
   routes.put("/setup", async (c) => {
     const input = parseInput(SetupSchema, await jsonBody(c), "settings");
     const { store } = c.var;
-    const { identity } = c.var.admin;
+    const { admin } = c.var;
     const current = await loadSettings(store);
     // Naming the first privacy contact is open to any administrator. Replacing one is up to the
     // privacy contact, or approval would be worth no more than admin access.
     if (
       current.privacyContact !== null &&
       current.privacyContact.toLowerCase() !== input.privacyContact.toLowerCase() &&
-      !isPrivacyContact(current, identity)
+      !isPrivacyContact(current, admin)
     ) {
       throw forbidden(
         "not_privacy_contact",
@@ -109,7 +110,7 @@ export function setupRoutes(): Hono<CoreEnv> {
     if (input.locales !== undefined) await store.putSetting("locales", input.locales, now);
     if (input.regions !== undefined) await store.putSetting("regions", input.regions, now);
     if (input.variables !== undefined) await store.putSetting("variables", input.variables, now);
-    return c.json(await setupStatus(store, c.env, identity));
+    return c.json(await setupStatus(store, c.env, admin));
   });
 
   return routes;

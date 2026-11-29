@@ -2,8 +2,10 @@ import type { Hash } from "@consentedge/schema";
 import { expect, test } from "vitest";
 import type { ChoiceView, DocumentInForce } from "../src/user/api.ts";
 import {
+  acceptanceOwedBy,
   asksForAcceptance,
   groupChoices,
+  offersErasure,
   owesNotice,
   policyShown,
   purposeText,
@@ -23,10 +25,14 @@ export function choice(change: Partial<ChoiceView> = {}): ChoiceView {
     revision: 1,
     enabled: true,
     entitled: false,
-    reason: "no_grant",
+    reason: "consent_missing",
+    party: "subject",
+    document: null,
     grant: null,
     canChange: true,
     refusal: null,
+    canObject: false,
+    objectionRefusal: "not_objectable",
     data: { "contact.email": ["use", "share"] },
     recipients: ["mailer.example"],
     retention: "P2Y",
@@ -96,6 +102,7 @@ const doc = (document: string, id: string, hashes: string[]): DocumentInForce =>
   publishedAt: "2026-11-29T12:00:00.000Z",
   acceptance: "none",
   acceptedRevision: null,
+  organisation: null,
   sections: hashes.map((hash) => ({ hash: hash as Hash, text: "" })),
 });
 
@@ -127,4 +134,36 @@ test("the privacy notice is never a document to accept", () => {
   expect(asksForAcceptance("data_use", prompts)).toBe(false);
   expect(owesNotice("data_use", prompts)).toBe(true);
   expect(owesNotice("terms", prompts)).toBe(false);
+});
+
+test("who has yet to accept a document follows from the purposes that wait for it", () => {
+  const terms = { document: "terms", reason: "terms_not_accepted" } as const;
+  const agreement = { document: "processing_agreement", reason: "organisation_not_accepted" };
+  expect(acceptanceOwedBy("terms", [choice({ ...terms, party: "subject" })])).toEqual({
+    subject: true,
+    organisation: false,
+  });
+  // The organisation is named first; the person's own turn comes after it.
+  expect(acceptanceOwedBy("terms", [choice({ ...terms, party: "organisation" })])).toEqual({
+    subject: false,
+    organisation: true,
+  });
+  expect(
+    acceptanceOwedBy("processing_agreement", [
+      choice({ ...agreement, party: "organisation" } as Partial<ChoiceView>),
+      choice({ ...terms, party: "subject" }),
+    ]),
+  ).toEqual({ subject: false, organisation: true });
+  // A purpose that is entitled, or waits for something else, owes nothing.
+  expect(
+    acceptanceOwedBy("terms", [
+      choice({ document: "terms", reason: "ok", party: null }),
+      choice({ document: "terms", reason: "purpose_disabled", party: null }),
+    ]),
+  ).toEqual({ subject: false, organisation: false });
+});
+
+test("erasing one purpose's data is offered for optional purposes only", () => {
+  expect(offersErasure(choice())).toBe(true);
+  expect(offersErasure(choice({ optional: false }))).toBe(false);
 });

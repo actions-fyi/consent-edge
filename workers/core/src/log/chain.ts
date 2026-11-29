@@ -28,6 +28,39 @@ export interface LogEntry extends EntryContent {
   prev: Hash;
   /** This entry's hash. */
   hash: Hash;
+  /**
+   * The columns the store keeps beside the body to find events by: grants, digests and searches
+   * read these, not the body, so verification compares them with it.
+   */
+  columns?: EntryColumns;
+}
+
+/** What the store copies out of an event to index it. `null` where the event has no such member. */
+export interface EntryColumns {
+  subject: string;
+  type: string;
+  purpose: string | null;
+  document: string | null;
+  request: string | null;
+  occurredAt: string;
+}
+
+/** True when the indexed columns say what the stored event says. */
+export function columnsMatch(body: string, columns: EntryColumns): boolean {
+  let event: Record<string, unknown>;
+  try {
+    event = JSON.parse(body) as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  return (
+    event["subject"] === columns.subject &&
+    event["type"] === columns.type &&
+    (event["purpose"] ?? null) === columns.purpose &&
+    (event["document"] ?? null) === columns.document &&
+    (event["request"] ?? null) === columns.request &&
+    event["occurredAt"] === columns.occurredAt
+  );
 }
 
 /**
@@ -62,6 +95,8 @@ export const LOG_FAULTS = [
   "event_id_mismatch",
   /** The entry's hash is not the hash of its content. */
   "entry_hash_mismatch",
+  /** A column the store indexes the event by differs from the stored event. */
+  "column_mismatch",
 ] as const;
 /** One of {@link LOG_FAULTS}. */
 export type LogFault = (typeof LOG_FAULTS)[number];
@@ -83,7 +118,8 @@ export type EntriesVerification =
 /**
  * Verifies a run of consecutive entries against the entry before it. Checks, for each entry, that
  * its position follows, that it names the previous entry's hash, that the stored event hashes to
- * its ID and that the entry hash is right. Stops at the first fault.
+ * its ID, that the entry hash is right and, where the entry carries them, that the indexed
+ * columns agree with the event. Stops at the first fault.
  */
 export async function verifyEntries(
   entries: readonly LogEntry[],
@@ -102,6 +138,7 @@ export async function verifyEntries(
     if (entry.prev !== head.hash) return fail("broken_link");
     if ((await hashString(entry.body)) !== entry.event) return fail("event_id_mismatch");
     if ((await entryHash(entry, entry.prev)) !== entry.hash) return fail("entry_hash_mismatch");
+    if (entry.columns && !columnsMatch(entry.body, entry.columns)) return fail("column_mismatch");
     head = { seq: entry.seq, hash: entry.hash };
     checked += 1;
   }

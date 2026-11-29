@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../node_modules/@consentedge/cli/schemas/stores.schema.json
+# Every place the shop keeps data, and for each data item the purposes it is kept for. The SDK's
+# storage check refuses a write of an item that is not listed here, or whose purposes are all off
+# for the subject.
+stores:
+  - id: d1:accounts
+    subjectKey: user_id
+    items:
+      account.name: [shop/account]
+      contact.email: [shop/account]
+
+  - id: d1:newsletter
+    subjectKey: user_id
+    items:
+      newsletter.topics: [shop/newsletter]
+
+  - id: d1:page_views
+    subjectKey: user_id
+    items:
+      usage.page_views: [shop/usage-stats]
+
+  - id: d1:team_notes
+    subjectKey: org_id
+    items:
+      team.notes: [shop/team-notes]

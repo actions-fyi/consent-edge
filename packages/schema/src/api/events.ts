@@ -27,7 +27,32 @@ export const EVENT_REJECTION_REASONS = [
   "origin_not_allowed",
   /** `occurredAt` is further in the future than the skew window allows. */
   "in_the_future",
+  /** `granted` for a person by somebody else (legal rule C9). */
+  "not_the_data_subject",
+  /** The event type does not fit the instrument of the purpose in force. */
+  "wrong_instrument",
+  /** `accepted` for the privacy notice (legal rule N2). */
+  "not_acceptable",
+  /** A request's `deadline` is later than a month after the request (legal rule R1). */
+  "deadline_too_late",
 ] as const;
+/** One of {@link EVENT_REJECTION_REASONS}. */
+export type EventRejectionReason = (typeof EVENT_REJECTION_REASONS)[number];
+
+/**
+ * The reasons that may no longer hold later, so the sender offers the event again: the sender's
+ * clock was ahead, or core has not seen the manifest or document yet. Every other reason is
+ * final.
+ */
+export const TRANSIENT_REJECTION_REASONS: readonly EventRejectionReason[] = [
+  "in_the_future",
+  "unknown_purpose",
+];
+
+/** True when an event refused for this reason should be offered again later. */
+export function isTransientRejection(reason: EventRejectionReason): boolean {
+  return TRANSIENT_REJECTION_REASONS.includes(reason);
+}
 
 /** Valibot schema for the outcome of one event, in request order. */
 export const EventResultSchema = v.variant("status", [

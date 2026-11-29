@@ -15,6 +15,7 @@ import {
 } from "./identifiers.ts";
 import { verifyWithJwks, type JwksSource } from "./jwks.ts";
 import { signJwt, type JwtCheckOptions } from "./jws.ts";
+import { withoutReceived } from "./problem.ts";
 
 /** Longest lifetime of app and identity tokens: 5 minutes (protocol §9). */
 export const MAX_TOKEN_LIFETIME_SEC = 300;
@@ -104,6 +105,9 @@ export const CiTokenClaimsSchema = v.looseObject({
   repository: v.string(),
   ref: v.string(),
   environment: v.exactOptional(v.string()),
+  /** GitHub's numeric IDs of the repository and its owner. They survive a rename. */
+  repository_id: v.exactOptional(v.string()),
+  repository_owner_id: v.exactOptional(v.string()),
   exp: numericDate,
 });
 /** Claims of a GitHub Actions OIDC token. */
@@ -120,12 +124,31 @@ export interface CiTrustRule {
   ref: string;
   /** If given, the token's `environment` must equal it. */
   environment?: string;
+  /**
+   * If given, the token's `repository_id` must equal it. A repository name can be registered
+   * again by someone else after a rename or deletion; the ID cannot.
+   */
+  repositoryId?: string;
+  /** If given, the token's `repository_owner_id` must equal it. */
+  ownerId?: string;
 }
 
-/** True when a CI token's `repository`, `ref` and, if the rule names one, `environment` match. */
-export function matchesCiTrust(claims: CiTokenClaims, rule: CiTrustRule): boolean {
+/**
+ * True when a CI token comes from the repository a rule names: the name matches, and so do the
+ * repository and owner IDs if the rule pins them.
+ */
+export function matchesCiRepository(claims: CiTokenClaims, rule: CiTrustRule): boolean {
   return (
     claims.repository.toLowerCase() === rule.repository.toLowerCase() &&
+    (rule.repositoryId === undefined || claims.repository_id === rule.repositoryId) &&
+    (rule.ownerId === undefined || claims.repository_owner_id === rule.ownerId)
+  );
+}
+
+/** True when a CI token's repository, `ref` and, if the rule names one, `environment` match. */
+export function matchesCiTrust(claims: CiTokenClaims, rule: CiTrustRule): boolean {
+  return (
+    matchesCiRepository(claims, rule) &&
     claims.ref === rule.ref &&
     (rule.environment === undefined || claims.environment === rule.environment)
   );
@@ -135,9 +158,14 @@ function parseClaimsWith<S extends v.GenericSchema>(schema: S, claims: unknown):
   const parsed = v.safeParse(schema, claims);
   if (!parsed.success) {
     const issue = parsed.issues[0];
+    // The path and what was expected, never what was received: a claim's value is the sender's
+    // data and does not belong in an error that is passed on.
     throw new AuthError(
       "invalid_claims",
-      `Invalid claims: ${v.getDotPath(issue) ?? ""} ${issue.message}`.replace("  ", " "),
+      `Invalid claims: ${v.getDotPath(issue) ?? ""} ${withoutReceived(issue.message)}`.replace(
+        "  ",
+        " ",
+      ),
     );
   }
   return parsed.output;

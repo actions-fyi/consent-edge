@@ -6,6 +6,7 @@
 import {
   computeAcceptance,
   DocumentSchema,
+  recordRefusal,
   EventContextSchema,
   HashSchema,
   LocaleSchema,
@@ -13,11 +14,13 @@ import {
   RegionSchema,
   REQUEST_KINDS,
   RequestIdSchema,
+  subjectApp,
   subjectKind,
+  SubjectSchema,
   timestampMs,
   toTimestamp,
 } from "@consentedge/schema";
-import type { Hash } from "@consentedge/schema";
+import type { Hash, SubjectId } from "@consentedge/schema";
 import { Hono, type Context } from "hono";
 import * as v from "valibot";
 import { bearerToken } from "../auth/app-token.ts";
@@ -32,7 +35,7 @@ import { jsonBody, parseInput } from "../http/validate.ts";
 import { loadSettings } from "../policy/settings.ts";
 import { fileRequest, refreshRequest, viewRequest } from "../requests/service.ts";
 import type { PolicyVersionRow, Store } from "../store/index.ts";
-import { choiceRefusal, loadChoices } from "../user/choices.ts";
+import { choiceRefusal, loadChoices, objectionRefusal } from "../user/choices.ts";
 import { currentVersions, versionSections } from "../user/versions.ts";
 
 /** Where the user API is mounted. */
@@ -56,6 +59,23 @@ const PolicyRefSchema = v.strictObject({
   context: v.exactOptional(EventContextSchema),
 });
 
+const ObjectionSchema = v.strictObject({
+  purpose: PurposeIdSchema,
+  /** The published version the user had in front of them, if any. */
+  policy: v.exactOptional(HashSchema),
+  context: v.exactOptional(EventContextSchema),
+});
+
+const AcceptanceSchema = v.strictObject({
+  policy: HashSchema,
+  /**
+   * Whom the acceptance is for. Absent: the session's subject. The session's organisation: the
+   * actor accepts on its behalf.
+   */
+  subject: v.exactOptional(SubjectSchema),
+  context: v.exactOptional(EventContextSchema),
+});
+
 const RequestSchema = v.strictObject({
   kind: v.picklist(REQUEST_KINDS),
   /** For an erasure: only the data stored for this purpose. */
@@ -70,6 +90,34 @@ function recordContext(c: Context<CoreEnv>): RecordContext {
     skewWindowMs: c.var.config.skewWindowMs,
     origin: c.var.config.origin,
   };
+}
+
+/** How many records one subject may cause in the user dashboard per hour. */
+export const USER_WRITES_PER_HOUR = 60;
+
+const HOUR_MS = 3_600_000;
+
+/**
+ * Counts a write against the subject's budget for the current hour and answers 429 when it is
+ * spent. The log is append-only and shared by all apps: without a bound, one signed-in user
+ * could fill it.
+ */
+async function spendWrite(c: Context<CoreEnv>): Promise<void> {
+  const { user, store } = c.var;
+  const now = c.var.deps.now();
+  const window = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const allowed = await store.spendWriteBudget(
+    `${user.app.id}:${user.claims.sbj}:${window}`,
+    USER_WRITES_PER_HOUR,
+    toTimestamp(window + HOUR_MS),
+  );
+  if (allowed) return;
+  const retryAfter = Math.max(1, Math.ceil((window + HOUR_MS - now) / 1000));
+  throw new HttpProblem(
+    "rate_limited",
+    { detail: "Too many changes in a short time. Try again later." },
+    { "retry-after": String(retryAfter) },
+  );
 }
 
 /** The actor and authority members of an event the session's actor causes. */
@@ -89,6 +137,32 @@ function assertActsForSubject(user: UserCaller): void {
   if (kind === "person" && user.claims.sbj !== user.claims.sub) {
     throw forbidden("not_the_data_subject", "A person acts for themselves only.");
   }
+}
+
+/**
+ * Whom an acceptance is recorded for. Without `requested` it is the session's subject, who must
+ * be the acting person or an organisation. With it, it must be that subject or the organisation
+ * the session's person acts within (`org` of the identity token): the app asserted with
+ * `terms.accept` that the person may accept for it (glossary: Authority), so the event's subject
+ * is the organisation and its actor the person.
+ */
+function acceptanceSubject(user: UserCaller, requested: SubjectId | undefined): SubjectId {
+  const { sbj, org } = user.claims;
+  if (requested === undefined || requested === sbj) {
+    assertActsForSubject(user);
+    return sbj;
+  }
+  if (
+    requested !== org ||
+    subjectKind(requested) !== "organisation" ||
+    subjectApp(requested) !== user.app.id
+  ) {
+    throw forbidden(
+      "not_the_organisation",
+      "An acceptance can be recorded for the session's subject or its organisation only.",
+    );
+  }
+  return requested;
 }
 
 /**
@@ -118,6 +192,17 @@ async function publishedVersion(c: Context<CoreEnv>, id: Hash): Promise<PolicyVe
     throw new HttpProblem("not_found", { detail: "No such published policy version." });
   }
   return row;
+}
+
+/** An organisation's acceptance of a document, as the documents list reports it. */
+function organisationAcceptance(
+  subject: SubjectId,
+  events: Parameters<typeof computeAcceptance>[0],
+  document: string,
+  currentRevision: number,
+) {
+  const acceptance = computeAcceptance(events, { document, currentRevision });
+  return { subject, acceptance: acceptance.state, acceptedRevision: acceptance.revision ?? null };
 }
 
 /** A published version as a user sees it. */
@@ -200,6 +285,7 @@ export function userRoutes(): Hono<CoreEnv> {
     }
     if (input.policy !== undefined) await publishedVersion(c, input.policy);
     const context = recordContext(c);
+    await spendWrite(c);
     if (input.granted) {
       // A consent given within the skew window after a withdrawal is set aside when the grant is
       // computed: the withdrawal wins (protocol section 6). Recording it would tell the user
@@ -235,6 +321,11 @@ export function userRoutes(): Hono<CoreEnv> {
     const published = await store.listPolicyVersions(user.app.id, { state: "published" });
     const states = documentStates(published);
     const events = await store.subjectDocumentEvents(user.app.id, user.claims.sbj);
+    // The organisation the session's person acts within accepts documents of its own.
+    const { org, sbj } = user.claims;
+    const organisation = org !== undefined && org !== sbj ? org : null;
+    const organisationEvents =
+      organisation === null ? [] : await store.subjectDocumentEvents(user.app.id, organisation);
     const documents = [];
     const current = currentVersions(published, variant, await loadSettings(store));
     for (const [document, row] of [...current].toSorted(([a], [b]) => a.localeCompare(b))) {
@@ -247,6 +338,11 @@ export function userRoutes(): Hono<CoreEnv> {
         // `accepted` at this revision, `outdated` (only an older one), or `none`.
         acceptance: acceptance.state,
         acceptedRevision: acceptance.revision ?? null,
+        // The same for the session's organisation; null without one.
+        organisation:
+          organisation === null
+            ? null
+            : organisationAcceptance(organisation, organisationEvents, document, revision),
         sections: await versionSections(store, row),
       });
     }
@@ -282,11 +378,21 @@ export function userRoutes(): Hono<CoreEnv> {
   });
 
   routes.post("/acceptances", async (c) => {
-    const input = parseInput(PolicyRefSchema, await jsonBody(c), "acceptance");
+    const input = parseInput(AcceptanceSchema, await jsonBody(c), "acceptance");
     const { user, store } = c.var;
     requireAuthority(user, "terms.accept");
-    assertActsForSubject(user);
+    const subject = acceptanceSubject(user, input.subject);
     const row = await publishedVersion(c, input.policy);
+    // A notice is shown, never agreed to (legal rule N2).
+    const notAcceptable = recordRefusal({
+      type: "accepted",
+      subject,
+      actor: user.claims.sub,
+      document: row.version.document,
+    });
+    if (notAcceptable !== null) {
+      throw forbidden(notAcceptable, "This document is not one to accept.");
+    }
     const published = await store.listPolicyVersions(user.app.id, {
       document: row.version.document,
       state: "published",
@@ -302,11 +408,20 @@ export function userRoutes(): Hono<CoreEnv> {
       });
     }
     const revision = documentStates(published).get(row.version.document)?.revision ?? row.revision;
+    // Accepting the same version again adds nothing: the first record stands.
+    const before = (await store.subjectDocumentEvents(user.app.id, subject)).find(
+      (event) =>
+        event.type === "accepted" && event.policy === row.id && event.revision === revision,
+    );
+    if (before) {
+      return c.json({ event: before.id, subject, document: row.version.document, revision });
+    }
     const context = recordContext(c);
+    await spendWrite(c);
     const event = await recordCoreEvent(context, user.app.id, {
       v: 0,
       type: "accepted",
-      subject: user.claims.sbj,
+      subject,
       ...actorOf(user),
       document: row.version.document,
       policy: row.id,
@@ -315,7 +430,37 @@ export function userRoutes(): Hono<CoreEnv> {
       origin: "core",
       ...(input.context === undefined ? {} : { context: input.context }),
     });
-    return c.json({ event: event.id, document: row.version.document, revision }, 201);
+    return c.json({ event: event.id, subject, document: row.version.document, revision }, 201);
+  });
+
+  // An objection ends a purpose that runs without consent (`legitimate_interest`,
+  // `source_terms`). It is always possible, like a withdrawal; the app then stops and deletes.
+  routes.post("/objections", async (c) => {
+    const input = parseInput(ObjectionSchema, await jsonBody(c), "objection");
+    const { user, store } = c.var;
+    const manifest = await store.getPublishedManifest(user.app.id);
+    const purpose = manifest?.manifest.purposes.find((p) => p.id === input.purpose);
+    if (!purpose) throw new HttpProblem("not_found", { detail: "No such purpose." });
+    const refusal = objectionRefusal(user, purpose);
+    if (refusal !== null) {
+      throw forbidden(refusal, "This session may not object to this purpose.");
+    }
+    if (input.policy !== undefined) await publishedVersion(c, input.policy);
+    const context = recordContext(c);
+    await spendWrite(c);
+    const event = await recordCoreEvent(context, user.app.id, {
+      v: 0,
+      type: "objected",
+      subject: user.claims.sbj,
+      ...actorOf(user),
+      purpose: purpose.id,
+      revision: purpose.revision,
+      ...(input.policy === undefined ? {} : { policy: input.policy }),
+      occurredAt: toTimestamp(context.now),
+      origin: "core",
+      ...(input.context === undefined ? {} : { context: input.context }),
+    });
+    return c.json({ event: event.id, purpose: purpose.id, objected: true }, 201);
   });
 
   routes.post("/notices", async (c) => {
@@ -323,7 +468,13 @@ export function userRoutes(): Hono<CoreEnv> {
     const { user } = c.var;
     assertActsForSubject(user);
     const row = await publishedVersion(c, input.policy);
+    // One record per subject and version: seeing it again adds nothing.
+    const before = (await c.var.store.subjectDocumentEvents(user.app.id, user.claims.sbj)).find(
+      (event) => event.type === "notice_shown" && event.policy === row.id,
+    );
+    if (before) return c.json({ event: before.id, document: row.version.document });
     const context = recordContext(c);
+    await spendWrite(c);
     const event = await recordCoreEvent(context, user.app.id, {
       v: 0,
       type: "notice_shown",
@@ -338,8 +489,12 @@ export function userRoutes(): Hono<CoreEnv> {
     return c.json({ event: event.id, document: row.version.document }, 201);
   });
 
+  // Reading requests needs what filing one needs: the status of a completed export carries the
+  // link to the subject's data.
   routes.get("/requests", async (c) => {
     const { user, store } = c.var;
+    requireAuthority(user, "data.request");
+    assertActsForSubject(user);
     const now = c.var.deps.now();
     const requests = await store.listRequests({ app: user.app.id, subject: user.claims.sbj });
     return c.json({ requests: requests.map((request) => viewRequest(request, now)) });
@@ -353,7 +508,28 @@ export function userRoutes(): Hono<CoreEnv> {
     if (input.kind === "export" && input.purpose !== undefined) {
       throw new HttpProblem("invalid_request", { detail: "An export has no purpose." });
     }
+    const { store } = c.var;
+    if (input.purpose !== undefined) {
+      // Only a purpose the app has in force: an erasure for anything else would erase nothing
+      // and still be reported as done.
+      const manifest = await store.getPublishedManifest(user.app.id);
+      if (!manifest?.manifest.purposes.some((purpose) => purpose.id === input.purpose)) {
+        throw new HttpProblem("not_found", { detail: "No such purpose." });
+      }
+    }
+    const open = (
+      await store.listRequests({ app: user.app.id, subject: user.claims.sbj, open: true })
+    ).find(
+      (request) => request.kind === input.kind && request.purpose === (input.purpose ?? null),
+    );
+    if (open) {
+      throw new HttpProblem("conflict", {
+        detail: "A request of this kind is already open.",
+        extensions: { code: "request_open", request: open.id },
+      });
+    }
     const context = recordContext(c);
+    await spendWrite(c);
     const request = await fileRequest(context, user, input.kind, input.purpose);
     return c.json({ request: viewRequest(request, context.now) }, 201);
   });
@@ -361,6 +537,8 @@ export function userRoutes(): Hono<CoreEnv> {
   routes.get("/requests/:id", async (c) => {
     const id = parseInput(RequestIdSchema, c.req.param("id"), "request ID");
     const { user, store } = c.var;
+    requireAuthority(user, "data.request");
+    assertActsForSubject(user);
     const request = await store.getRequest(id);
     if (!request || request.app !== user.app.id || request.subject !== user.claims.sbj) {
       throw new HttpProblem("not_found", { detail: "No such request." });
@@ -374,8 +552,12 @@ export function userRoutes(): Hono<CoreEnv> {
     return c.json({ request: view });
   });
 
+  // The subject's own records. No authority scope is about reading them, so the rule is the one
+  // for acting in person: a person reads their own, and an organisation's are read by whoever
+  // the app let act for it.
   routes.get("/records", async (c) => {
     const { user, store } = c.var;
+    assertActsForSubject(user);
     return c.json({
       subject: user.claims.sbj,
       events: await store.subjectEvents(user.app.id, user.claims.sbj),

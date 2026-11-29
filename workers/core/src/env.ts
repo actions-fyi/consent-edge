@@ -23,8 +23,10 @@ export interface AppCaller {
 
 /** An authenticated administrator (protocol §9, "Admin dashboard"). */
 export interface AdminCaller {
-  /** The `email` claim in lower case, or `sub` when the token has no email. */
+  /** The `email` claim in lower case, or `sub` when the token has no verified email. */
   identity: string;
+  /** Which claim the identity comes from. Identities of different kinds are never the same. */
+  kind: "email" | "sub";
 }
 
 /** An authenticated user of the user dashboard (protocol §9, identity token). */

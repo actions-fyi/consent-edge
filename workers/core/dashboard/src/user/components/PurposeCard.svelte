@@ -4,13 +4,14 @@
    * published text, the purpose and its legal basis, the data, how long it is kept and who
    * receives it (legal rule N3). The same switch grants and withdraws (legal rule C5).
    */
+  import Confirm from "../../shared/components/Confirm.svelte";
   import Markdown from "../../shared/components/Markdown.svelte";
   import Toggle from "../../shared/components/Toggle.svelte";
   import { date, label, locale, t } from "../../shared/i18n/locale.svelte.ts";
   import { isMessageKey } from "../../shared/i18n/translate.ts";
   import { formatDuration } from "../../shared/lib/duration.ts";
   import type { ChoiceView } from "../api.ts";
-  import { purposeText, switchView } from "../purpose-view.ts";
+  import { offersErasure, purposeText, switchView } from "../purpose-view.ts";
 
   interface Props {
     choice: ChoiceView;
@@ -20,8 +21,20 @@
     note?: string | undefined;
     /** Records the decision. Absent for purposes that are not decided here. */
     onchange?: ((granted: boolean) => Promise<void>) | undefined;
+    /**
+     * Records an objection. Offered for purposes that run on a legitimate interest or on the
+     * terms of a public source, when core says this session may object.
+     */
+    onobject?: (() => Promise<void>) | undefined;
+    /** Files an erasure request for the data of this purpose alone. Offered for optional ones. */
+    onerase?: (() => Promise<void>) | undefined;
   }
-  let { choice, prompted = false, note, onchange }: Props = $props();
+  let { choice, prompted = false, note, onchange, onobject, onerase }: Props = $props();
+
+  let objecting = $state(false);
+  let erasing = $state(false);
+  const canObject = $derived(choice.canObject && onobject !== undefined);
+  const canErase = $derived(onerase !== undefined && offersErasure(choice));
 
   const text = $derived(purposeText(choice));
   const view = $derived(switchView(choice));
@@ -52,6 +65,8 @@
         offText={t("user.choice.off")}
         {onchange}
       />
+    {:else if choice.grant?.state === "objected"}
+      <span class="badge warn" data-testid="objected">{t("user.choice.stopped")}</span>
     {:else}
       <span class="badge">{t("user.choice.always")}</span>
     {/if}
@@ -106,7 +121,13 @@
   <p id={`${id}-state`} class="small muted" data-testid="choice-state">
     {#if !consent}
       {t("user.choice.not_consent")}
-      {#if choice.instrument === "legitimate_interest"}{t("user.choice.object")}{/if}
+      {#if choice.grant?.state === "objected"}
+        {t("user.choice.objected_on", { when: date(choice.grant.occurredAt) })}
+      {:else if canObject}
+        {t("user.choice.object_here")}
+      {:else if choice.instrument === "legitimate_interest"}
+        {t("user.choice.object")}
+      {/if}
     {:else if view.outdated}
       {t("user.choice.outdated")}
     {:else if choice.grant?.state === "granted"}
@@ -123,4 +144,46 @@
   {#if note}
     <p class="notice warn" role="alert" data-testid="choice-note">{note}</p>
   {/if}
+  {#if canObject || canErase}
+    <div class="row">
+      {#if canObject}
+        <button
+          type="button"
+          class="button small"
+          data-testid="object"
+          onclick={() => (objecting = true)}>{t("user.choice.object_action")}</button
+        >
+      {/if}
+      {#if canErase}
+        <button
+          type="button"
+          class="button small quiet"
+          data-testid="erase-purpose"
+          onclick={() => (erasing = true)}>{t("user.choice.erase_action")}</button
+        >
+      {/if}
+    </div>
+  {/if}
 </article>
+
+{#if onobject}
+  <Confirm
+    bind:open={objecting}
+    title={t("user.choice.object_confirm_title")}
+    confirm={t("user.choice.object_action")}
+    onconfirm={onobject}
+  >
+    {t("user.choice.object_confirm_text")}
+  </Confirm>
+{/if}
+{#if onerase}
+  <Confirm
+    bind:open={erasing}
+    title={t("user.choice.erase_confirm_title")}
+    confirm={t("user.choice.erase_action")}
+    danger
+    onconfirm={onerase}
+  >
+    {t("user.choice.erase_confirm_text")}
+  </Confirm>
+{/if}

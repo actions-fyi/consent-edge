@@ -101,8 +101,10 @@ core's own requests get that far.
 ## Tables
 
 The SDK creates its tables in the app's database at first use (or on `migrate()`), under
-`tablePrefix` (default `consentedge_`). Migrations are idempotent and safe to run from several
-isolates at once. To change the schema, append to `MIGRATIONS`; never edit a released entry.
+`tablePrefix` (default `consentedge_`). Migrations are safe to run from several isolates at once:
+each runs in one batch with its version row, and a batch that fails because another isolate
+applied the migration first is not an error. To change the schema, append to `MIGRATIONS`; never
+edit a released entry.
 
 | Table        | Content                                                                                          |
 | ------------ | ------------------------------------------------------------------------------------------------ |
@@ -115,7 +117,7 @@ isolates at once. To change the schema, append to `MIGRATIONS`; never edit a rel
 | `meta`       | `installed_at`, `reconciled_at`, the published manifest, core's key set                          |
 | `documents`  | Published policy version and document revision per document, locale and region                   |
 | `deletions`  | Deletion orders after withdrawals, until the app's callback has succeeded                        |
-| `requests`   | Export and erasure requests and their state                                                      |
+| `requests`   | Export and erasure requests, their state, and the status last reported to core                   |
 | `seen`       | Signature IDs and webhook IDs already handled                                                    |
 | `announced`  | Optional purposes a subject has been told about                                                  |
 | `migrations` | Applied schema versions                                                                          |
@@ -138,7 +140,9 @@ change needs no rewrite: old grants simply read as `outdated`.
 event, the grant, a deletion order (if the purpose ended), the dirty mark and the outbox entry in
 one `db.batch`, which D1 runs as a transaction.
 
-**Sync.** A full run flushes the outbox, refreshes the manifest and core's key set, compares roots,
+**Sync.** A full run flushes the outbox, refreshes the manifest, the policy versions in force
+(`GET /v1/apps/{app}/policy-versions`: what a missed `policy.published` would have announced;
+`SyncResult.documentsChanged` counts them) and core's key set, compares roots,
 then differing buckets, then exchanges events for each differing subject in both directions.
 Events from core are accepted only if their ID is the hash of their content and their subject is
 the one asked for. A run that had to leave subjects over (`maxSubjectsPerSync`) is not complete.
@@ -157,7 +161,13 @@ granted again by then, the order is dropped.
 **Requests.** `/export` and `/erase` record the request under core's ID and fulfil it at once (after
 the response, when the handler is given the `ExecutionContext`). `request.created` only records
 it; the scheduled run fulfils it if core does not call `/export` or `/erase`. A failing request is
-retried up to `MAX_REQUEST_ATTEMPTS` times, then it is `failed`.
+retried up to `MAX_REQUEST_ATTEMPTS` times, then it is `failed`. A finished request is reported to
+core at once (`POST /v1/requests/{id}/status`); if core cannot be reached, the scheduled run
+sends the report later. Core also asks on its own, so the report only saves time.
+
+**Route guard.** A route is checked against the purposes that declare it in the published
+manifest or in the compiled-in one. Before the first sync, when nothing is known to be published,
+a declared route is therefore refused (`purpose_unknown`), not waved through.
 
 **Caching.** An instance reuses the manifest, document revisions and reconciliation time it read
 for `cacheTtlMs` (30 s), and core's key set for its lifetime. Writes through the same instance
@@ -172,9 +182,8 @@ Each can change while the protocol is at version 0.
 2. **Reconciliation limit:** seven days by default; `null` disables it. Before the first complete
    sync it counts from the creation of the tables. A poke's partial sync does not count. The
    decision reason `reconciliation_overdue` is the SDK's own; it is not a protocol reason.
-3. **Document revisions reach the app only through `policy.published`.** The protocol has no
-   endpoint to list published policy versions, so a missed webhook leaves `contract`,
-   `processor_agreement` and `confidentiality_terms` purposes off until the next one. The current
+3. **Document revisions** reach the app through `policy.published` and, as the recovery for a
+   missed webhook, through the list of versions in force that every full sync reads. The current
    revision of a document is the highest one announced for any locale and region.
 4. **Instrument to document:** `contract` → `terms`, `processor_agreement` →
    `processing_agreement`, `confidentiality_terms` → `data_use` (`instrumentDocuments`).
@@ -187,7 +196,9 @@ Each can change while the protocol is at version 0.
 7. **Events core rejects** stay in the app's table and stay effective locally; their outbox entry
    becomes `rejected` and they are not offered again. The subject's digests then differ for good,
    so every sync re-compares that subject. `status().outbox.rejected` shows the count.
-8. **`request_completed` is not sent by the app.** Core reads completion from `GET /requests/{id}`.
+8. **`request_completed` is recorded by core, not by the app.** The app reports the status of a
+   finished request (`POST /v1/requests/{id}/status`) and answers `GET /requests/{id}`; core
+   records the event.
 9. **Erasure does not delete consent records.** The SDK's own events about the subject are
    evidence and would return with the next sync anyway. An export includes them.
 10. **Deletion scope.** The callback is told which items are stored for the purpose alone; items
@@ -210,6 +221,10 @@ Each can change while the protocol is at version 0.
 16. **Core's key set** is fetched when none is cached, by every full sync, and at most once a
     minute per isolate when a signature fails with an unknown key.
 17. **`/export` and `/erase` answer `202`** with `{ id }`; the ID is core's request ID.
+18. **`status().manifestIsCompiled`** compares the published manifest with the compiled-in one by
+    canonical form and without the `commit`, so a module checked into the repository (placeholder
+    commit) matches the manifest CI pushed from the same declarations.
+19. **`dashboardUrl`** defaults to `/user/` under `coreUrl`, where core serves the user dashboard.
 
 ## Known gaps
 
@@ -222,6 +237,8 @@ Each can change while the protocol is at version 0.
   is the place for stronger guarantees.
 
 ## Tests
+
+The SDK against the real core Worker is covered by the end-to-end suite in `examples/app/e2e`.
 
 `pnpm --filter @consentedge/sdk test` runs in workerd through `@cloudflare/vitest-plugin` against
 a real local D1 database (`wrangler.jsonc` exists only for this). Each test gets its own table

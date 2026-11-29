@@ -1,8 +1,10 @@
 # Agent guide
 
-consentedge is a pnpm monorepo for Cloudflare Workers. The specification is in `docs/`; read
-`docs/04-protocol.md`, `docs/02-glossary.md` and `docs/implementation-notes.md` before changing
-behaviour. Status: pre-release, nothing deployed.
+consentedge is a pnpm monorepo for Cloudflare Workers. The specification (scope, glossary,
+protocol, architecture, implementation notes) is kept outside the repository. If you were given it
+as a local `docs/` directory, read the protocol, the glossary and the implementation notes before
+changing behaviour, and never link to it from code, comments or READMEs. Status: pre-release,
+nothing deployed.
 
 ## Commands
 
@@ -16,6 +18,10 @@ pnpm typecheck      # tsgo (@typescript/native-preview) in every package
 pnpm test           # vitest run in every package
 ```
 
+`pnpm test:e2e` runs the end-to-end suites (core's dashboards with Playwright, then
+`examples/app/e2e`: core and the example app under `wrangler dev`, driven by the real CLI). Run it
+after a change that crosses packages.
+
 One package: `pnpm --filter @consentedge/schema test` (or `typecheck`). One file:
 `pnpm --filter @consentedge/schema exec vitest run test/grant.test.ts`.
 
@@ -26,10 +32,10 @@ One package: `pnpm --filter @consentedge/schema test` (or `typecheck`). One file
 | `packages/schema`     | `@consentedge/schema`      | The protocol as types, Valibot schemas and pure functions |
 | `workers/core`        | `@consentedge/core`        | Core Worker (Hono, Drizzle on D1)                         |
 | `packages/sdk`        | `@consentedge/sdk`         | Integration kit runtime                                   |
-| `packages/cli`        | `@consentedge/cli`         | check, build, push                                        |
+| `packages/cli`        | `@consentedge/cli`         | init, check, build, push                                  |
 | `packages/plugin-api` | `@consentedge/plugin-api`  | Extension interfaces                                      |
 | `packages/flow`       | `@consentedge/flow`        | Flow framework prototype                                  |
-| `examples/app`        | `@consentedge/example-app` | Demo Worker                                               |
+| `examples/app`        | `@consentedge/example-app` | Demo Worker integrated with the SDK; end-to-end tests     |
 
 `workers/gate` is not built (implementation note Q1).
 

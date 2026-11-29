@@ -18,6 +18,7 @@ import { HttpProblem } from "../http/problem.ts";
 import { parseInput, withoutReceived } from "../http/validate.ts";
 import type { ManifestRecord, PolicyVersionRow, SectionInput, Store } from "../store/index.ts";
 import { assembleVersions } from "./assemble.ts";
+import { batchOf } from "./lifecycle.ts";
 import { loadSettings } from "./settings.ts";
 
 /** A policy version as the protocol reports it. */
@@ -40,7 +41,14 @@ export interface ChangeBase {
  */
 export async function changeBase(store: Store, app: string, now: number): Promise<ChangeBase> {
   // Sorted by effective date, then by when they were created: the last one is the newest change.
-  const approved = (await store.findPolicyVersions({ app, state: "approved" })).at(-1);
+  // Only a batch that is approved as a whole will come into force.
+  let approved: PolicyVersionRow | undefined;
+  for (const row of (await store.findPolicyVersions({ app, state: "approved" })).toReversed()) {
+    if ((await batchOf(store, row)).state === "approved") {
+      approved = row;
+      break;
+    }
+  }
   if (approved) {
     return {
       manifest: await store.getManifest(approved.version.manifest),
@@ -117,7 +125,9 @@ export async function submitManifest(
   const sections = await checkedSections(app, request.sections, at);
   const hash = await hashManifest(manifest);
   const base = await changeBase(store, app, now);
-  const tier = computeMinimumTier(base.manifest?.manifest ?? null, manifest);
+  const tier = computeMinimumTier(base.manifest?.manifest ?? null, manifest, {
+    history: await store.publishedRevisions(app),
+  });
   const response = (rows: readonly PolicyVersionRow[]): ManifestSubmitResponse => ({
     manifest: hash,
     tier: { declared: request.tier, minimum: tier.tier },

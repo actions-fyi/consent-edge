@@ -4,7 +4,7 @@
  */
 import * as v from "valibot";
 import { AuthError } from "./auth-error.ts";
-import { importPublicJwk, jwkAlgorithm, JwksSchema, type Jwks } from "./jwk.ts";
+import { importPublicJwk, jwkAlgorithm, JwksSchema, type Jwk, type Jwks } from "./jwk.ts";
 import {
   acceptedAlgorithm,
   checkJwt,
@@ -26,25 +26,53 @@ export type FetchLike = (
   ok: boolean;
   status: number;
   json(): Promise<unknown>;
+  /** The body as text. When present it is used, so that the size can be bounded before parsing. */
+  text?(): Promise<string>;
 }>;
+
+/** Largest key set document that is read, in characters. */
+export const MAX_JWKS_LENGTH = 65_536;
+/** Most keys a key set may hold. */
+export const MAX_JWKS_KEYS = 32;
+
+/** The public members of a key that verification uses; everything else is dropped. */
+function publicMembers(jwk: Jwk): Jwk {
+  const { kty, kid, alg, use, crv, x, n, e } = jwk;
+  const kept: Record<string, string> = { kty };
+  for (const [name, value] of Object.entries({ kid, alg, use, crv, x, n, e })) {
+    if (value !== undefined) kept[name] = value;
+  }
+  return kept as Jwk;
+}
 
 /**
  * Loads and validates a JWKS document with the given `fetch`. Throws {@link AuthError}
- * `jwks_unavailable` if the request fails or the document is not a key set. Does not cache;
- * callers cache as suits them.
+ * `jwks_unavailable` if the request fails, the document is not a key set, it is longer than
+ * {@link MAX_JWKS_LENGTH} or holds more than {@link MAX_JWKS_KEYS} keys: the document comes from
+ * another party and is parsed, cached and tried key by key. Only the public members verification
+ * uses are returned. Does not cache; callers cache as suits them.
  */
 export async function fetchJwks(url: string, fetchFn: FetchLike): Promise<Jwks> {
   let body: unknown;
   try {
     const response = await fetchFn(url, { headers: { accept: "application/json" } });
     if (!response.ok) throw new Error(`Status ${response.status}`);
-    body = await response.json();
+    if (response.text) {
+      const text = await response.text();
+      if (text.length > MAX_JWKS_LENGTH) throw new Error("The key set is too large");
+      body = JSON.parse(text);
+    } else {
+      body = await response.json();
+    }
   } catch (cause) {
     throw new AuthError("jwks_unavailable", "The key set could not be loaded", { cause });
   }
   const parsed = v.safeParse(JwksSchema, body);
   if (!parsed.success) throw new AuthError("jwks_unavailable", "The key set is malformed");
-  return parsed.output;
+  if (parsed.output.keys.length > MAX_JWKS_KEYS) {
+    throw new AuthError("jwks_unavailable", "The key set holds too many keys");
+  }
+  return { keys: parsed.output.keys.map(publicMembers) };
 }
 
 /** A {@link JwksSource} that loads the key set from a URL with the given `fetch` on each use. */

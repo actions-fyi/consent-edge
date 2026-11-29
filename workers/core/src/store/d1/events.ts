@@ -178,6 +178,14 @@ function toEntry(row: typeof events.$inferSelect): LogEntry {
     body: row.body,
     prev: row.prevHash as Hash,
     hash: row.entryHash as Hash,
+    columns: {
+      subject: row.subject,
+      type: row.type,
+      purpose: row.purpose,
+      document: row.document,
+      request: row.request,
+      occurredAt: row.occurredAt,
+    },
   };
 }
 

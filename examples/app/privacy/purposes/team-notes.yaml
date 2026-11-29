@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=../../node_modules/@consentedge/cli/schemas/purpose.schema.json
+# shop/team-notes: order notes a company's buyers share. The notes are the company's and
+# confidential; they are kept once the company has accepted the terms of data use.
+class: confidential
+owner: organisation
+instrument: confidentiality_terms
+optional: true
+revision: 1
+data:
+  team.notes: [collect, store, use]
+retention: P1Y
+routes:
+  - /team/notes
+section: sections/team-notes.md

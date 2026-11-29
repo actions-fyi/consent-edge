@@ -4,24 +4,31 @@
  */
 import {
   HashSchema,
+  ManifestCurrentResponseSchema,
   RequestIdSchema,
-  RequestStatusResponseSchema,
+  RequestStatusReportSchema,
   ROUTES,
+  toTimestamp,
 } from "@consentedge/schema";
-import type { ManifestCurrentResponse, PolicyVersionApproveResponse } from "@consentedge/schema";
+import type {
+  ManifestCurrentResponse,
+  PolicyVersionApproveResponse,
+  PublishedPolicyVersion,
+  PublishedPolicyVersionsResponse,
+  RequestStatusReportResponse,
+} from "@consentedge/schema";
 import { Hono } from "hono";
+import * as v from "valibot";
 import { requireAdmin } from "../auth/admin.ts";
 import { requireApp } from "../auth/app-token.ts";
 import { requireCi, requireCiOrApp } from "../auth/ci.ts";
+import { documentStates } from "../entitlements/documents.ts";
 import type { CoreEnv } from "../env.ts";
 import { HttpProblem } from "../http/problem.ts";
 import { jsonBody, parseInput } from "../http/validate.ts";
 import { approveVersion } from "../policy/lifecycle.ts";
 import { submitManifest, toRecord } from "../policy/submit.ts";
 import { applyStatus, viewRequest } from "../requests/service.ts";
-
-/** The path on which an app reports the status of a request it works on. */
-export const REQUEST_STATUS_PATH = "/v1/requests/:id/status";
 
 /** Manifest submission for CI, the published manifest, approval, and status reports of apps. */
 export function manifestRoutes(): Hono<CoreEnv> {
@@ -42,17 +49,56 @@ export function manifestRoutes(): Hono<CoreEnv> {
     if (!record?.publishedAt) {
       throw new HttpProblem("not_found", { detail: "The app has no published manifest." });
     }
+    const { store } = c.var;
+    const [enabled, revisions] = await Promise.all([
+      store.enabledPurposes(record.manifest.purposes.map((purpose) => purpose.id)),
+      store.publishedRevisions(record.app),
+    ]);
     const response: ManifestCurrentResponse = {
       manifest: record.manifest,
       hash: record.hash,
       publishedAt: record.publishedAt,
+      // What the app needs to decide as core does: the deployment's switches and skew window.
+      deployment: {
+        enabledPurposes: record.manifest.purposes
+          .map((purpose) => purpose.id)
+          .filter((id) => enabled.has(id)),
+        skewWindowSeconds: Math.round(c.var.config.skewWindowMs / 1000),
+      },
+      revisions: v.parse(ManifestCurrentResponseSchema.entries.revisions, revisions),
     };
+    return c.json(response);
+  });
+
+  // What the `policy.published` webhooks announced, for an app that missed one.
+  routes.get(ROUTES.policyVersions.path, requireCiOrApp(), async (c) => {
+    const published = await c.var.store.listPolicyVersions(c.req.param("app"), {
+      state: "published",
+    });
+    const documents = documentStates(published);
+    // Sorted by effective date: the last one per document, locale and region is in force.
+    const inForce = new Map<string, PublishedPolicyVersion>();
+    for (const row of published) {
+      const { document, locale, region, manifest, effectiveAt } = row.version;
+      inForce.set(`${document}\n${locale}\n${region}`, {
+        policy: row.id,
+        document,
+        locale,
+        region,
+        revision: row.revision,
+        manifest,
+        effectiveAt,
+        tier: row.tier,
+        noticeFrom: documents.get(document)?.noticeFrom ?? effectiveAt,
+      });
+    }
+    const response: PublishedPolicyVersionsResponse = { policyVersions: [...inForce.values()] };
     return c.json(response);
   });
 
   routes.post(ROUTES.policyVersionApprove.path, requireAdmin(), async (c) => {
     const id = parseInput(HashSchema, c.req.param("id"), "policy version ID");
-    const row = await approveVersion(c.var.store, id, c.var.admin.identity, c.var.deps.now());
+    const row = await approveVersion(c.var.store, id, c.var.admin, c.var.deps.now());
     const response: PolicyVersionApproveResponse = {
       ...toRecord(row),
       approvedAt: row.approvedAt ?? "",
@@ -60,15 +106,24 @@ export function manifestRoutes(): Hono<CoreEnv> {
     return c.json(response);
   });
 
-  routes.post(REQUEST_STATUS_PATH, requireApp(), async (c) => {
+  routes.post(ROUTES.requestStatus.path, requireApp(), async (c) => {
     const id = parseInput(RequestIdSchema, c.req.param("id"), "request ID");
-    const report = parseInput(RequestStatusResponseSchema, await jsonBody(c), "status report");
+    const report = parseInput(RequestStatusReportSchema, await jsonBody(c), "status report");
     const request = await c.var.store.getRequest(id);
     // Another app's request is as unknown to the caller as one that does not exist.
     if (!request || request.app !== c.var.caller.app.id) {
       throw new HttpProblem("not_found", { detail: "No such request." });
     }
     const now = c.var.deps.now();
+    // The report names the ID under which the app tracks the request. Core keeps it if the
+    // hand-over has not stored one yet, so that it can ask the app later (for a download link).
+    const known =
+      request.appRequestId === null
+        ? ((await c.var.store.updateRequest(id, {
+            appRequestId: report.id,
+            updatedAt: toTimestamp(now),
+          })) ?? request)
+        : request;
     const updated = await applyStatus(
       {
         store: c.var.store,
@@ -77,11 +132,18 @@ export function manifestRoutes(): Hono<CoreEnv> {
         skewWindowMs: c.var.config.skewWindowMs,
         origin: c.var.config.origin,
       },
-      request,
+      known,
       report,
     );
-    const { id: requestId, kind, status, deadline, completedAt } = viewRequest(updated, now);
-    return c.json({ id: requestId, kind, status, deadline, completedAt });
+    const view = viewRequest(updated, now);
+    const response: RequestStatusReportResponse = {
+      id: view.id,
+      kind: view.kind,
+      status: view.status,
+      deadline: view.deadline,
+      completedAt: view.completedAt,
+    };
+    return c.json(response);
   });
 
   return routes;

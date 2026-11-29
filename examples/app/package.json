@@ -7,17 +7,23 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "types": "wrangler types",
-    "typecheck": "wrangler types && tsgo --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "types": "wrangler types --strict-vars false",
+    "privacy:build": "consentedge build",
+    "privacy:check": "consentedge build --check && consentedge check",
+    "typecheck": "wrangler types --strict-vars false && tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p tsconfig.node.json",
+    "test": "vitest run && vitest run --config vitest.node.config.ts",
+    "test:e2e": "vitest run --config e2e/vitest.config.ts"
   },
   "dependencies": {
     "@consentedge/schema": "workspace:*",
     "@consentedge/sdk": "workspace:*",
-    "hono": "catalog:"
+    "hono": "catalog:",
+    "valibot": "catalog:"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
+    "@consentedge/cli": "workspace:*",
+    "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",

@@ -5,6 +5,7 @@
 import {
   CiTokenClaimsSchema,
   isAppSlug,
+  matchesCiRepository,
   matchesCiTrust,
   unverifiedIssuer,
 } from "@consentedge/schema";
@@ -26,8 +27,19 @@ async function appOfPath(c: Context<CoreEnv>): Promise<AppRecord> {
   return app;
 }
 
-/** Verifies a CI token and checks it against the trust rules of the app in the path. */
-async function verifyCi(c: Context<CoreEnv>, token: string): Promise<CiTokenClaims> {
+/**
+ * Verifies a CI token and checks it against the trust rules of the app in the path.
+ *
+ * `access` is what the route does. To `submit`, a rule must match in full: repository, ref and,
+ * if the rule names one, environment. To `read` what is published, the repository of a rule is
+ * enough: a pull request's check runs on another ref (`refs/pull/…`) than the one that may
+ * submit, and has to compare its change with the published manifest.
+ */
+async function verifyCi(
+  c: Context<CoreEnv>,
+  token: string,
+  access: "submit" | "read",
+): Promise<CiTokenClaims> {
   const { deps, config } = c.var;
   const raw = await verified(() =>
     verifyOidcToken(token, config.ci, {
@@ -42,7 +54,11 @@ async function verifyCi(c: Context<CoreEnv>, token: string): Promise<CiTokenClai
     throw unauthorized("invalid_claims", "The token lacks the claims repository and ref.");
   }
   const app = await appOfPath(c);
-  if (!app.ciTrust.some((rule) => matchesCiTrust(claims.output, rule))) {
+  const trusted =
+    access === "read"
+      ? app.ciTrust.some((rule) => matchesCiRepository(claims.output, rule))
+      : app.ciTrust.some((rule) => matchesCiTrust(claims.output, rule));
+  if (!trusted) {
     throw forbidden(
       "untrusted_workflow",
       "The token's repository, ref or environment is not trusted for this app.",
@@ -59,14 +75,15 @@ export function requireCi(): MiddlewareHandler<CoreEnv> {
   return async (c, next) => {
     const token = bearerToken(c);
     if (!token) throw unauthorized("missing_token", "A CI token is required.");
-    await verifyCi(c, token);
+    await verifyCi(c, token, "submit");
     await next();
   };
 }
 
 /**
- * Requires either a CI token trusted for the app in the path, or an app token of that app. Which
- * one a token is follows from its issuer: an app token's issuer is an app slug.
+ * Requires either a CI token from a repository trusted for the app in the path, or an app token
+ * of that app. Which one a token is follows from its issuer: an app token's issuer is an app
+ * slug. Use on routes that read what is published.
  */
 export function requireCiOrApp(): MiddlewareHandler<CoreEnv> {
   return async (c, next) => {
@@ -79,7 +96,7 @@ export function requireCiOrApp(): MiddlewareHandler<CoreEnv> {
         throw forbidden("foreign_app", "The token belongs to another app.");
       }
     } else {
-      await verifyCi(c, token);
+      await verifyCi(c, token, "read");
     }
     await next();
   };

@@ -8,6 +8,7 @@ import type { LogAnchor } from "../log/chain.ts";
 import type { LogEntry } from "../log/chain.ts";
 import type {
   ArchiveSegment,
+  BatchPublication,
   EventPage,
   EventSearch,
   PlacementRecord,
@@ -45,6 +46,11 @@ export interface AppStore {
   putApp(app: AppInput, now: string): Promise<AppRecord>;
   /** Removes the app's registration. Its records stay. False if there was no such app. */
   deleteApp(id: string): Promise<boolean>;
+  /**
+   * True when the store holds anything recorded under the app's slug: events, requests, or a
+   * manifest. Whoever registers the slug next would read it.
+   */
+  appHasRecords(id: string): Promise<boolean>;
 }
 
 /** Manifests, sections and policy versions (protocol §3, §5, §10). */
@@ -64,8 +70,30 @@ export interface PolicyStore {
   putSections(sections: readonly SectionInput[]): Promise<void>;
   /** The stored sections among the given hashes. */
   getSections(hashes: readonly Hash[]): Promise<SectionRecord[]>;
-  /** Stores a policy version, or replaces its lifecycle fields if the ID is already stored. */
-  putPolicyVersion(row: PolicyVersionRow): Promise<void>;
+  /**
+   * Stores a new policy version. A version whose ID is already stored is left exactly as it is
+   * ("A published version never changes"; its lifecycle moves through
+   * {@link transitionPolicyVersion} only). False if it was already stored.
+   */
+  createPolicyVersion(row: PolicyVersionRow): Promise<boolean>;
+  /**
+   * Publishes a batch in one transaction: its versions become `published` (each only if it is
+   * still `approved`), its manifest comes into force, and purposes without a setting get one.
+   * Returns the IDs of the versions that were moved.
+   */
+  publishBatch(publication: BatchPublication): Promise<Hash[]>;
+  /**
+   * Records that a published version was announced, only if it was not before (compare and set).
+   * False if it already was.
+   */
+  markAnnounced(id: Hash, at: string): Promise<boolean>;
+  /** Takes the announcement mark back, after enqueuing the webhook failed. */
+  clearAnnounced(id: Hash): Promise<void>;
+  /**
+   * The highest revision each purpose of the app ever had in a manifest that came into force,
+   * including purposes no manifest declares any more.
+   */
+  publishedRevisions(app: string): Promise<Record<string, number>>;
   /** The policy version with this ID, or null. */
   getPolicyVersion(id: Hash): Promise<PolicyVersionRow | null>;
   /** The app's policy versions, sorted by effective date and ID. */
@@ -161,6 +189,13 @@ export interface TokenStore {
   rememberToken(key: string, expiresAt: string): Promise<boolean>;
   /** Forgets the token IDs that expired before `now`. Returns how many. */
   forgetExpiredTokens(now: string): Promise<number>;
+  /**
+   * Counts one write against a budget of `limit` writes that lasts until `expiresAt`. False when
+   * the budget is spent; nothing is counted then.
+   */
+  spendWriteBudget(key: string, limit: number, expiresAt: string): Promise<boolean>;
+  /** Forgets the budgets that expired before `now`. Returns how many. */
+  forgetExpiredBudgets(now: string): Promise<number>;
 }
 
 /** The archive index (architecture: "R2: archive of old events"). */

@@ -65,9 +65,8 @@ export async function publish(store: Store, manifest: Manifest, when = at(-60_00
   return hash;
 }
 
-/** Stores a published policy version of a document. Returns its row. */
-export async function publishDocument(
-  store: Store,
+/** A published policy version of a document, as a row that is not stored yet. */
+export async function documentRow(
   app: string,
   document: string,
   options: { revision?: number; tier?: Tier; effectiveAt?: string; locale?: string } = {},
@@ -82,7 +81,7 @@ export async function publishDocument(
     manifest: h("7"),
     effectiveAt,
   });
-  const row: PolicyVersionRow = {
+  return {
     id: await policyVersionId(version),
     app,
     version,
@@ -95,8 +94,20 @@ export async function publishDocument(
     publishedAt: effectiveAt,
     rejectedAt: null,
     rejectedBy: null,
+    // Announced already: the scheduled job has nothing to tell the app about a fixture.
+    announcedAt: effectiveAt,
   };
-  await store.putPolicyVersion(row);
+}
+
+/** Stores a published policy version of a document. Returns its row. */
+export async function publishDocument(
+  store: Store,
+  app: string,
+  document: string,
+  options: { revision?: number; tier?: Tier; effectiveAt?: string; locale?: string } = {},
+): Promise<PolicyVersionRow> {
+  const row = await documentRow(app, document, options);
+  await store.createPolicyVersion(row);
   return row;
 }
 

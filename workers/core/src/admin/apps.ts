@@ -38,6 +38,9 @@ export const AppSchema = v.strictObject({
             v.regex(/^refs\/\S+$/, "Expected a full ref, e.g. refs/heads/main"),
           ),
           environment: v.exactOptional(v.pipe(v.string(), v.minLength(1), v.maxLength(255))),
+          // GitHub's numeric IDs: a name can be registered again by someone else, an ID cannot.
+          repositoryId: v.exactOptional(v.pipe(v.string(), v.regex(/^\d{1,20}$/, "Expected an ID"))),
+          ownerId: v.exactOptional(v.pipe(v.string(), v.regex(/^\d{1,20}$/, "Expected an ID"))),
         }),
       ),
       v.maxLength(20),
@@ -51,6 +54,8 @@ type TrustRuleInput = NonNullable<v.InferOutput<typeof AppSchema>["ciTrust"]>[nu
 function toTrustRule(rule: TrustRuleInput): CiTrustRule {
   const trust: CiTrustRule = { repository: rule.repository, ref: rule.ref };
   if (rule.environment !== undefined) trust.environment = rule.environment;
+  if (rule.repositoryId !== undefined) trust.repositoryId = rule.repositoryId;
+  if (rule.ownerId !== undefined) trust.ownerId = rule.ownerId;
   return trust;
 }
 
@@ -118,8 +123,17 @@ export function appAdminRoutes(): Hono<CoreEnv> {
     return c.json({ app }, existed ? 200 : 201);
   });
 
+  // An app with records keeps its registration: whoever registered the slug again, with another
+  // key set, would read the earlier app's subjects and events.
   routes.delete("/apps/:app", async (c) => {
-    if (!(await c.var.store.deleteApp(c.req.param("app")))) {
+    const id = c.req.param("app");
+    if ((await c.var.store.getApp(id)) !== null && (await c.var.store.appHasRecords(id))) {
+      throw new HttpProblem("conflict", {
+        detail: "The app has records. Its registration is kept, so that its slug is not reused.",
+        extensions: { code: "app_has_records" },
+      });
+    }
+    if (!(await c.var.store.deleteApp(id))) {
       throw new HttpProblem("not_found", { detail: "No such app." });
     }
     return c.body(null, 204);

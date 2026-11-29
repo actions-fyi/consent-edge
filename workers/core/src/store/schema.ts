@@ -137,6 +137,8 @@ export const policyVersions = sqliteTable(
     rejectedAt: text("rejected_at"),
     /** Identity of who rejected the version, or `superseded` when a newer submission replaced it. */
     rejectedBy: text("rejected_by"),
+    /** When the `policy.published` webhook for the version was enqueued; null until then. */
+    announcedAt: text("announced_at"),
   },
   (table) => [
     index("policy_versions_app_document").on(table.app, table.document, table.state),
@@ -287,6 +289,21 @@ export const seenTokens = sqliteTable(
     expiresAt: text("expires_at").notNull(),
   },
   (table) => [index("seen_tokens_expires").on(table.expiresAt)],
+);
+
+/**
+ * How many records a subject caused in the user dashboard within one window of time, to bound
+ * what one signed-in user can append to the log. A row is deleted after its window ended.
+ */
+export const writeBudgets = sqliteTable(
+  "write_budgets",
+  {
+    /** `<app>:<subject>:<window start>`. */
+    key: text("key").primaryKey(),
+    count: integer("count").notNull(),
+    expiresAt: text("expires_at").notNull(),
+  },
+  (table) => [index("write_budgets_expires").on(table.expiresAt)],
 );
 
 /**

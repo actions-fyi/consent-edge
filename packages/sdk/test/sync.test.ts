@@ -123,6 +123,7 @@ test("sync converges in both directions", async () => {
   expect(again).toMatchObject({ ok: true, complete: true, sent: 0, received: 0, subjects: 0 });
   expect(h.core.calls.slice(calls)).toEqual([
     `GET /v1/apps/${APP}/manifests/current`,
+    `GET /v1/apps/${APP}/policy-versions`,
     "GET /.well-known/jwks.json",
     "GET /v1/sync/root",
   ]);

@@ -4,8 +4,10 @@
 import * as v from "valibot";
 import { PolicyVersionStateSchema, TierSchema } from "../enums.ts";
 import { HashSchema } from "../hash.ts";
+import { PurposeIdSchema } from "../identifiers.ts";
 import { ManifestSchema, NameSchema } from "../manifest.ts";
-import { PolicyVersionSchema } from "../policy-version.ts";
+import { LocaleSchema, RegionSchema } from "../locale.ts";
+import { DocumentSchema, PolicyVersionSchema } from "../policy-version.ts";
 import { TimestampSchema } from "../time.ts";
 
 /** Valibot schema for a section's text with its hash (`hashSection` of the text). */
@@ -56,11 +58,32 @@ export const ManifestSubmitResponseSchema = v.object({
 /** Response body of `POST /v1/apps/{app}/manifests`. */
 export type ManifestSubmitResponse = v.InferOutput<typeof ManifestSubmitResponseSchema>;
 
+/**
+ * Valibot schema for what the deployment decides about an app's purposes and state, which both
+ * sides must agree on to compute the same entitlements (protocol §6, §8).
+ */
+export const DeploymentStateSchema = v.object({
+  /** The purposes of the published manifest the deployment has enabled (protocol §8). */
+  enabledPurposes: v.array(PurposeIdSchema),
+  /** The deployment's skew window for grant state (protocol §6), in seconds. */
+  skewWindowSeconds: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+});
+/** The deployment's settings an app evaluates with. */
+export type DeploymentState = v.InferOutput<typeof DeploymentStateSchema>;
+
 /** Valibot schema for the response of `GET /v1/apps/{app}/manifests/current`. */
 export const ManifestCurrentResponseSchema = v.object({
   manifest: ManifestSchema,
   hash: HashSchema,
   publishedAt: TimestampSchema,
+  /** What the deployment has switched on, and its skew window. */
+  deployment: DeploymentStateSchema,
+  /**
+   * The highest revision ever published for each purpose of the app, including purposes the
+   * published manifest no longer declares. A check passes it to `computeMinimumTier` as
+   * `history`.
+   */
+  revisions: v.record(PurposeIdSchema, v.pipe(v.number(), v.safeInteger(), v.minValue(1))),
 });
 /** Response body of `GET /v1/apps/{app}/manifests/current`. */
 export type ManifestCurrentResponse = v.InferOutput<typeof ManifestCurrentResponseSchema>;
@@ -80,3 +103,40 @@ export const PolicyVersionApproveResponseSchema = v.object({
 });
 /** Response body of `POST /v1/policy-versions/{id}/approve`. */
 export type PolicyVersionApproveResponse = v.InferOutput<typeof PolicyVersionApproveResponseSchema>;
+
+/**
+ * Valibot schema for a policy version in force, with the members the `policy.published` webhook
+ * announces it with: an app that reads this list learns what the webhooks would have told it.
+ */
+export const PublishedPolicyVersionSchema = v.object({
+  policy: HashSchema,
+  document: DocumentSchema,
+  locale: LocaleSchema,
+  region: RegionSchema,
+  /** The document revision the version carries. */
+  revision: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+  manifest: HashSchema,
+  effectiveAt: TimestampSchema,
+  /** Tier of the change that created the version (protocol §4). */
+  tier: TierSchema,
+  /**
+   * Subjects who have seen no version of the document that took effect at or after this moment
+   * are due a notice: the effective date of the document's last version that was not an
+   * editorial change, or of its first version.
+   */
+  noticeFrom: TimestampSchema,
+});
+/** A policy version in force, as `GET /v1/apps/{app}/policy-versions` lists it. */
+export type PublishedPolicyVersion = v.InferOutput<typeof PublishedPolicyVersionSchema>;
+
+/**
+ * Valibot schema for the response of `GET /v1/apps/{app}/policy-versions`: for every document,
+ * locale and region the version that came into force last. Empty while nothing is published.
+ */
+export const PublishedPolicyVersionsResponseSchema = v.object({
+  policyVersions: v.array(PublishedPolicyVersionSchema),
+});
+/** Response body of `GET /v1/apps/{app}/policy-versions`. */
+export type PublishedPolicyVersionsResponse = v.InferOutput<
+  typeof PublishedPolicyVersionsResponseSchema
+>;

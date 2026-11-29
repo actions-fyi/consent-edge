@@ -3,8 +3,8 @@
  * `seen_tokens`, `archive_segments`).
  */
 import type { Hash, RequestKind, RequestStatus } from "@consentedge/schema";
-import { and, asc, eq, inArray, lt, ne } from "drizzle-orm";
-import { archiveSegments, requests, seenTokens } from "../schema.ts";
+import { and, asc, eq, inArray, lt, ne, sql } from "drizzle-orm";
+import { archiveSegments, requests, seenTokens, writeBudgets } from "../schema.ts";
 import type { ArchiveStore, RequestStore, TokenStore } from "../store.ts";
 import type { ArchiveSegment, RequestRecord } from "../types.ts";
 import type { Db } from "./db.ts";
@@ -100,6 +100,25 @@ export function tokenStore(db: Db): TokenStore {
         .delete(seenTokens)
         .where(lt(seenTokens.expiresAt, now))
         .returning({ key: seenTokens.key })
+        .all();
+      return removed.length;
+    },
+
+    async spendWriteBudget(key, limit, expiresAt) {
+      if (limit < 1) return false;
+      // One statement: the count rises only while it is below the limit.
+      const rows = await db.all<{ count: number }>(sql`
+        INSERT INTO write_budgets (key, count, expires_at) VALUES (${key}, 1, ${expiresAt})
+        ON CONFLICT (key) DO UPDATE SET count = count + 1 WHERE count < ${limit}
+        RETURNING count`);
+      return rows.length > 0;
+    },
+
+    async forgetExpiredBudgets(now) {
+      const removed = await db
+        .delete(writeBudgets)
+        .where(lt(writeBudgets.expiresAt, now))
+        .returning({ key: writeBudgets.key })
         .all();
       return removed.length;
     },

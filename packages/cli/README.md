@@ -120,8 +120,8 @@ directory). `consentedge --help` prints all options.
 ### `init`
 
 Writes the scaffold: `privacy/` with a commented example purpose and section,
-`.github/workflows/consentedge.yml` (check on pull requests; push on `main` with
-`id-token: write`), and `.github/CODEOWNERS` with a commented line for `privacy/` if the
+`.github/workflows/consentedge.yml` (check on pull requests; push on `main`; both jobs with
+`id-token: write`, because core answers only CI it trusts), and `.github/CODEOWNERS` with a commented line for `privacy/` if the
 repository has no CODEOWNERS file. Existing files are kept unless `--force` is given. An existing
 CODEOWNERS file is never changed; the line to add is printed.
 
@@ -129,8 +129,9 @@ CODEOWNERS file is never changed; the line to add is printed.
 
 1. Compiles the declarations and validates the manifest (`validateManifest`).
 2. Gets the last published manifest: from core (`GET /v1/apps/:app/manifests/current`; a 404
-   means nothing is published), from `--base <file>` (a manifest, or that endpoint's answer),
-   from `--base-ref <ref>` (compiles `privacy/` at that git ref), or none with `--no-base`.
+   means nothing is published; core wants a token, see "Authentication" below), from
+   `--base <file>` (a manifest, or that endpoint's answer), from `--base-ref <ref>` (compiles
+   `privacy/` at that git ref), or none with `--no-base`.
 3. Computes the minimum tier (`computeMinimumTier`) and compares it with the declared tier.
 
 The check fails when no tier is declared, when the declared tier is below the minimum, or when a
@@ -170,6 +171,21 @@ prints the body and sends nothing.
 The bearer token is `--token`, else `CONSENTEDGE_TOKEN`, else a GitHub Actions OIDC token
 requested from `ACTIONS_ID_TOKEN_REQUEST_URL` with core's URL as audience (`--audience`
 overrides). No secret is stored anywhere. Tokens are never printed.
+
+### Authentication
+
+Core answers both calls only to CI it trusts for the app (the app's trust rules: repository, ref
+and optionally environment), with the token as `Authorization: Bearer`:
+
+| Call                         | Core accepts                                                      |
+| ---------------------------- | ----------------------------------------------------------------- |
+| `check` (published manifest) | a CI token from a trusted repository, on any ref; or an app token |
+| `push` (submit the manifest) | a CI token that matches a trust rule in full                      |
+
+So the pull request job needs `permissions: id-token: write` too, and a pull request from a fork,
+which gets no token, is checked with `--base-ref origin/main`. A token core does not accept gives
+exit code 4. `test/` covers the CLI against local stand-ins; the run against the real core Worker
+is the end-to-end suite in `examples/app/e2e`.
 
 ### Exit codes
 
@@ -261,9 +277,9 @@ Everything below is this package's choice and can change while the protocol is a
 8. **The commit.** `check` and `push` stamp the manifest with `--commit`, else `GITHUB_SHA`, else
    `HEAD`; `check` outside a git repository uses the placeholder. `build` uses `--commit`, else
    the placeholder `0000000`: a file that is checked in cannot name the commit that contains it.
-   So the checked-in module's manifest differs from the pushed one in `commit` (and in hash), and
-   the SDK's `manifestIsCompiled` status is false for it. An app that wants them identical builds
-   at deploy time with `build --commit "$GITHUB_SHA"` and does not check the module in.
+   So the checked-in module's manifest differs from the pushed one in `commit` (and in hash).
+   The SDK's `manifestIsCompiled` status compares the declarations without the commit, so it is
+   true for a checked-in module once core has published the same declarations.
 9. **Declared tier.** In `consentedge.yaml` (`tier`), overridden by `--tier`. It is not reset
    after a merge; the author sets it in each pull request that changes `privacy/`. No declared
    tier fails `check` and is a usage error for `push`.
@@ -272,8 +288,11 @@ Everything below is this package's choice and can change while the protocol is a
     A ref without `privacy/consentedge.yaml` counts as "nothing published". The result is what
     was declared at the ref, which is not necessarily what core has published.
 12. **The published manifest endpoint** is called without a token unless one is given or the job
-    can request an OIDC token. Whether core protects it is core's decision.
-13. **OIDC audience:** the `core` URL without trailing slashes.
+    can request an OIDC token. Core does protect it (see "Authentication"), so a check without
+    a token ends with exit code 4 and the advice to use `--base-ref` or `--base`.
+13. **OIDC audience:** the `core` URL without trailing slashes. Core expects its own origin
+    unless the deployment sets `CI_OIDC_AUDIENCE`; for a `core` URL with a path, pass
+    `--audience` or set that variable.
 14. **Exit codes** as listed above.
 15. **`privacy/.generated/`** gets a `.gitignore` containing `*` the first time `build` runs.
     Remove its content to check the manifest in.

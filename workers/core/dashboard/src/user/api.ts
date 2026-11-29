@@ -43,6 +43,12 @@ export interface VersionText extends VersionSummary {
 export interface DocumentInForce extends VersionText {
   acceptance: "accepted" | "outdated" | "none";
   acceptedRevision: number | null;
+  /** The same for the organisation the session's person acts within; null without one. */
+  organisation: {
+    subject: string;
+    acceptance: "accepted" | "outdated" | "none";
+    acceptedRevision: number | null;
+  } | null;
 }
 
 /** The locale and region the texts are asked for. */
@@ -55,10 +61,13 @@ export interface Variant {
 export interface UserApi {
   choices(variant: Variant): Promise<ChoicesView>;
   choose(purpose: string, granted: boolean, policy?: string): Promise<void>;
+  /** Records an objection to a purpose that runs without consent. */
+  object(purpose: string, policy?: string): Promise<void>;
   documents(variant: Variant): Promise<DocumentInForce[]>;
   versions(document: string, variant: Variant): Promise<VersionSummary[]>;
   version(id: string): Promise<VersionText>;
-  accept(policy: string): Promise<void>;
+  /** Accepts a version: for the session's subject, or for `subject` (the organisation). */
+  accept(policy: string, subject?: string): Promise<void>;
   noticeShown(policy: string): Promise<void>;
   requests(): Promise<RequestView[]>;
   request(id: string): Promise<RequestView>;
@@ -100,8 +109,11 @@ export function userApi(client: Client): UserApi {
     version: async (version) =>
       (await client.get<{ policyVersion: VersionText }>(`/policy-versions/${id(version)}`))
         .policyVersion,
-    accept: async (policy) => {
-      await client.post("/acceptances", { policy });
+    object: async (purpose, policy) => {
+      await client.post("/objections", { purpose, ...(policy === undefined ? {} : { policy }) });
+    },
+    accept: async (policy, subject) => {
+      await client.post("/acceptances", { policy, ...(subject === undefined ? {} : { subject }) });
     },
     noticeShown: async (policy) => {
       await client.post("/notices", { policy });

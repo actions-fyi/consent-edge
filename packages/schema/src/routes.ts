@@ -29,6 +29,16 @@ export const ROUTES = {
   manifestCurrent: { method: "GET", path: "/v1/apps/:app/manifests/current" },
   /** Approval by the privacy contact (protocol §10). */
   policyVersionApprove: { method: "POST", path: "/v1/policy-versions/:id/approve" },
+  /**
+   * The policy versions in force for the app: one per document, locale and region. An app reads
+   * it during sync to catch up on a `policy.published` webhook it missed (protocol §10).
+   */
+  policyVersions: { method: "GET", path: "/v1/apps/:app/policy-versions" },
+  /**
+   * The app reports the status of a data-subject request it works on; `:id` is core's request ID
+   * (protocol §10). Core also asks the app (`GET /requests/{id}`), so a lost report is caught up.
+   */
+  requestStatus: { method: "POST", path: "/v1/requests/:id/status" },
   /** Core's public keys (protocol §1). */
   jwks: { method: "GET", path: "/.well-known/jwks.json" },
 } as const satisfies Record<string, Route>;

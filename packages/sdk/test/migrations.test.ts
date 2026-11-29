@@ -43,7 +43,23 @@ test("the SDK creates its own tables, once, under its prefix", async () => {
   const versions = await h.db
     .prepare(`SELECT version FROM ${h.prefix}migrations`)
     .all<{ version: number }>();
-  expect(versions.results).toEqual([{ version: SCHEMA_VERSION }]);
+  expect(versions.results.map((row) => row.version)).toEqual(
+    Array.from({ length: SCHEMA_VERSION }, (_, index) => index + 1),
+  );
+});
+
+test("isolates that migrate a fresh database at the same time all end up ready", async () => {
+  const h = await harness();
+  const instances = Array.from({ length: 6 }, () => h.another());
+  await Promise.all(instances.map((instance) => instance.migrate()));
+  const versions = await h.db
+    .prepare(`SELECT version FROM ${h.prefix}migrations ORDER BY version`)
+    .all<{ version: number }>();
+  expect(versions.results.at(-1)).toEqual({ version: SCHEMA_VERSION });
+  const columns = await h.db
+    .prepare(`SELECT name FROM pragma_table_info('${h.prefix}requests')`)
+    .all<{ name: string }>();
+  expect(columns.results.filter((column) => column.name === "reported_status")).toHaveLength(1);
 });
 
 test("tables are created at first use without an explicit migrate", async () => {

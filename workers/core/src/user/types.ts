@@ -25,6 +25,16 @@ export type ChoiceRefusal =
   | "organisation_required"
   | null;
 
+/** Why a session may not object to a purpose; null when it may. */
+export type ObjectionRefusal =
+  | "not_objectable"
+  | "missing_authority"
+  | "device_subject"
+  | "not_the_data_subject"
+  | "organisation_required"
+  | "already_objected"
+  | null;
+
 /** One purpose as the user dashboard shows it. */
 export interface ChoiceView {
   purpose: string;
@@ -38,11 +48,21 @@ export interface ChoiceView {
   /** The entitlement decision for the session's subject. */
   entitled: boolean;
   reason: PurposeDecision["reason"];
+  /** Whose condition failed when the purpose is not entitled; null otherwise. */
+  party: "subject" | "organisation" | null;
+  /** The document the purpose's instrument rests on (`terms` for a contract); null if none. */
+  document: string | null;
   /** The subject's grant: its state, the revision it was given for, and when. Null if none. */
   grant: { state: string; revision: number; occurredAt: string } | null;
   /** Whether this session may grant or withdraw, and if not, why. */
   canChange: boolean;
   refusal: ChoiceRefusal;
+  /**
+   * Whether this session may object to the purpose (`legitimate_interest` and `source_terms`
+   * only), and if not, why.
+   */
+  canObject: boolean;
+  objectionRefusal: ObjectionRefusal;
   /** What the purpose does: data items with operations, recipients, retention. */
   data: Record<string, string[]>;
   recipients: string[];

@@ -50,9 +50,24 @@ export const RequestAcceptedResponseSchema = v.object({ id: RequestIdSchema });
 /** Response body of `POST /export` and `POST /erase`. */
 export type RequestAcceptedResponse = v.InferOutput<typeof RequestAcceptedResponseSchema>;
 
+/** True for a URL a download link may have: `https:`, or `http:` on the local machine. */
+export function isDownloadUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol === "https:") return true;
+  return (
+    url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+  );
+}
+
 /**
  * Valibot schema for the response of `GET /requests/{id}`: status, and for completed exports a
- * download link.
+ * download link. The link is an `https:` URL (`http:` only on the local machine, for
+ * development): core hands it to the user's browser.
  */
 export const RequestStatusResponseSchema = v.object({
   id: RequestIdSchema,
@@ -60,8 +75,39 @@ export const RequestStatusResponseSchema = v.object({
   status: v.picklist(REQUEST_STATUSES),
   completedAt: v.exactOptional(TimestampSchema),
   download: v.exactOptional(
-    v.object({ url: v.pipe(v.string(), v.url()), expiresAt: TimestampSchema }),
+    v.object({
+      url: v.pipe(
+        v.string(),
+        v.maxLength(2048),
+        v.url(),
+        v.check(isDownloadUrl, "Expected an https URL"),
+      ),
+      expiresAt: TimestampSchema,
+    }),
   ),
 });
 /** Response body of `GET /requests/{id}`. */
 export type RequestStatusResponse = v.InferOutput<typeof RequestStatusResponseSchema>;
+
+/**
+ * Valibot schema for the request of `POST /v1/requests/{id}/status`, which the app sends to core:
+ * the document the app would answer `GET /requests/{id}` with. Its `id` is the ID under which the
+ * app tracks the request; the path names core's.
+ */
+export const RequestStatusReportSchema = RequestStatusResponseSchema;
+/** Request body of `POST /v1/requests/{id}/status`. */
+export type RequestStatusReport = v.InferOutput<typeof RequestStatusReportSchema>;
+
+/**
+ * Valibot schema for the response of `POST /v1/requests/{id}/status`: the request as core now
+ * holds it. `completedAt` is `null` until core has recorded the completion.
+ */
+export const RequestStatusReportResponseSchema = v.object({
+  id: RequestIdSchema,
+  kind: v.picklist(REQUEST_KINDS),
+  status: v.picklist(REQUEST_STATUSES),
+  deadline: TimestampSchema,
+  completedAt: v.nullable(TimestampSchema),
+});
+/** Response body of `POST /v1/requests/{id}/status`. */
+export type RequestStatusReportResponse = v.InferOutput<typeof RequestStatusReportResponseSchema>;

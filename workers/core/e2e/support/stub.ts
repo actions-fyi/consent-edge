@@ -145,6 +145,7 @@ export async function startStub(port: number): Promise<Server> {
     return signIdentityToken(
       {
         iss: id,
+        aud: CORE_ORIGIN,
         sub: person,
         sbj: typeof body["subject"] === "string" ? body["subject"] : person,
         auth: (body["authority"] as AuthorityScope[] | undefined) ?? [

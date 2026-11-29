@@ -3,7 +3,7 @@ import type { Hash } from "@consentedge/schema";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, test } from "vitest";
 import type { Store } from "../src/store/index.ts";
-import { at, h, manifestOf, publishDocument, purpose } from "./support/fixtures.ts";
+import { at, documentRow, h, manifestOf, publishDocument, purpose } from "./support/fixtures.ts";
 import { clearRecords, testStore } from "./support/harness.ts";
 
 let store: Store;
@@ -171,7 +171,7 @@ test("policy versions keep their content and move through their lifecycle", asyn
   expect(await store.getPolicyVersion(published.id)).toEqual(published);
 
   const pending = {
-    ...(await publishDocument(store, "example", "privacy_notice", {
+    ...(await documentRow("example", "privacy_notice", {
       effectiveAt: "2026-12-15T00:00:00.000Z",
       tier: "breaking",
       revision: 3,
@@ -179,8 +179,9 @@ test("policy versions keep their content and move through their lifecycle", asyn
     state: "pending" as const,
     approvedAt: null,
     publishedAt: null,
+    announcedAt: null,
   };
-  await store.putPolicyVersion(pending);
+  expect(await store.createPolicyVersion(pending)).toBe(true);
   expect(await store.getPolicyVersion(pending.id)).toEqual(pending);
 
   const approved = {
@@ -189,8 +190,19 @@ test("policy versions keep their content and move through their lifecycle", asyn
     approvedAt: "2026-12-01T09:00:00.000Z",
     approvedBy: "privacy@deployer.example",
   };
-  await store.putPolicyVersion(approved);
+  // Storing a version again never changes it: the lifecycle moves by transition only.
+  expect(await store.createPolicyVersion(approved)).toBe(false);
+  expect(await store.getPolicyVersion(pending.id)).toEqual(pending);
+  expect(
+    await store.transitionPolicyVersion(pending.id, "pending", {
+      state: "approved",
+      approvedAt: approved.approvedAt,
+      approvedBy: approved.approvedBy,
+    }),
+  ).toBe(true);
   expect(await store.getPolicyVersion(pending.id)).toEqual(approved);
+  expect(await store.createPolicyVersion({ ...published, state: "pending" })).toBe(false);
+  expect(await store.getPolicyVersion(published.id)).toEqual(published);
 
   expect((await store.listPolicyVersions("example")).map((row) => row.id)).toEqual([
     published.id,

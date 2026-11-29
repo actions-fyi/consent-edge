@@ -45,6 +45,7 @@ const EXPECTED_TABLES = [
   "sections",
   "seen_tokens",
   "settings",
+  "write_budgets",
 ];
 
 beforeEach(wipeDatabase);

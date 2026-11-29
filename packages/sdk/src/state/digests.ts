@@ -23,10 +23,19 @@ export interface SubjectDigestRow {
   digest: Hash;
 }
 
-/** The event IDs the app holds for a subject. */
+/**
+ * The event IDs of a subject that the app shares with core: all it holds, except events core
+ * refused for good. Those can never be on both sides, so a digest that covered them would differ
+ * from core's for ever.
+ */
 export async function subjectEventIds(ctx: Context, subject: SubjectId): Promise<Hash[]> {
   const { results } = await ctx.db
-    .prepare(`SELECT id FROM ${ctx.t.events} WHERE subject = ?`)
+    .prepare(
+      `SELECT e.id AS id FROM ${ctx.t.events} e
+       WHERE e.subject = ? AND NOT EXISTS (
+         SELECT 1 FROM ${ctx.t.outbox} o WHERE o.id = e.id AND o.status = 'rejected'
+       )`,
+    )
     .bind(subject)
     .all<{ id: string }>();
   return results.map((row) => asHash(row.id));

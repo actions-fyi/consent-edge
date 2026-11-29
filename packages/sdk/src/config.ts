@@ -154,7 +154,7 @@ export interface ConsentedgeOptions {
   instrumentDocuments?: Partial<Record<Instrument, string>>;
   /** Documents that are shown, not accepted. Defaults to `["privacy_notice"]`. */
   noticeDocuments?: readonly string[];
-  /** URL of the user dashboard. Defaults to `coreUrl`. */
+  /** URL of the user dashboard. Defaults to `/user/` under `coreUrl`, where core serves it. */
   dashboardUrl?: string;
   /** Issuer expected in core's request signatures. Defaults to the origin of `coreUrl`. */
   coreIssuer?: string;

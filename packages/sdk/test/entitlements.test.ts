@@ -211,6 +211,20 @@ test("the plain guard returns a 403 problem, or null", async () => {
   });
 });
 
+test("a declared route is refused while nothing is known to be published", async () => {
+  // Before the first sync the app knows no published manifest. The build still knows which
+  // purposes its routes serve, so the route guard refuses instead of waving the request through.
+  const h = await harness();
+  expect(await h.ce.check(ALICE, { route: "/api/newsletter/subscribe" })).toMatchObject({
+    entitled: false,
+    refused: { purpose: NEWSLETTER, reason: "purpose_unknown" },
+  });
+  expect(await h.ce.check(ALICE, { route: "/undeclared" })).toEqual({
+    entitled: true,
+    decisions: [],
+  });
+});
+
 test("the Hono middleware guards routes from local state", async () => {
   const h = await harness();
   await h.ce.sync();

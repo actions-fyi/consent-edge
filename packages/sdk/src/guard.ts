@@ -30,8 +30,10 @@ export interface GuardResult {
 
 /**
  * Checks a guard target for a subject from local state. A feature the published manifest does not
- * have is refused. A route that no purpose declares is not refused: the manifest says nothing
- * about it.
+ * have is refused. A route is checked against the purposes that declare it in the published
+ * manifest or in the compiled-in one, so before the first sync, when nothing is known to be
+ * published, a declared route is refused. A route that no purpose declares is not refused: the
+ * manifests say nothing about it.
  */
 export async function check(
   ctx: Context,
@@ -59,7 +61,15 @@ export async function check(
     }
     purposes = feature.purposes;
   } else {
-    purposes = purposesForRoute(snapshot.manifest, target.route).map((purpose) => purpose.id);
+    // The published manifest and the one this build was compiled with: a route the build serves
+    // for a purpose that is not published (yet, or any more) is refused, not waved through.
+    purposes = [
+      ...new Set(
+        [snapshot.manifest, ctx.generated.manifest].flatMap((manifest) =>
+          purposesForRoute(manifest, target.route).map((purpose) => purpose.id),
+        ),
+      ),
+    ];
   }
   const decisions = purposes.map((purpose) => evaluate(ctx, snapshot, parties, purpose));
   const refused = decisions.find((decision) => !decision.entitled);

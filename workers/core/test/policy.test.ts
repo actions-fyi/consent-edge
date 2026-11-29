@@ -175,9 +175,21 @@ test("a malformed or inconsistent submission is refused and leaves nothing behin
   expect(withoutText.body["sections"]).toEqual([good.sections[0]?.hash]);
 
   const noSection = await refusal(
-    await submission(APP, [{ name: "newsletter", instrument: "consent" }], "additive"),
+    await submission(APP, [{ name: "invoices", instrument: "legal_obligation" }], "additive"),
   );
   expect([noSection.status, noSection.body["code"]]).toEqual([422, "no_document"]);
+
+  // A consent is given against a text: a consent purpose without a section is not valid.
+  const consentWithoutText = await refusal(
+    await submission(APP, [ACCOUNT, { name: "newsletter", instrument: "consent" }], "additive"),
+  );
+  expect([consentWithoutText.status, consentWithoutText.body["code"]]).toEqual([422, "invalid"]);
+  expect(consentWithoutText.body["issues"]).toEqual([
+    expect.objectContaining({
+      code: "consent_without_section",
+      path: "manifest.purposes.1.section",
+    }),
+  ]);
 
   const unresolved = await refusal(
     await submission(
@@ -373,17 +385,14 @@ test("deployer sections go before or after the app's, where their placement says
 // --- Lifecycle (protocol §5) -----------------------------------------------------------------
 
 test("a version is approved or rejected once, by the privacy contact, and a published one never changes", async () => {
-  const { body } = await submit(APP, await submission(APP, [NEWSLETTER, ACCOUNT], "additive"));
-  const [notice, terms] = [
-    byDocument(body.policyVersions, "privacy_notice")[0],
-    byDocument(body.policyVersions, "terms")[0],
-  ];
   const act = (id: string | undefined, action: string, email?: string) =>
     callAdmin<Refusal & { policyVersion: PolicyVersionRow }>(
       `/policy-versions/${encodeURIComponent(id ?? "")}/${action}`,
       { method: "POST", ...(email === undefined ? {} : { email }) },
     );
 
+  const first = await submit(APP, await submission(APP, [ACCOUNT], "additive"));
+  const terms = byDocument(first.body.policyVersions, "terms")[0];
   expect((await act(terms?.id, "reject", OTHER_ADMIN)).status).toBe(403);
   const rejected = await act(terms?.id, "reject");
   expect(rejected.body.policyVersion).toMatchObject({
@@ -395,6 +404,11 @@ test("a version is approved or rejected once, by the privacy contact, and a publ
     expect([again.status, problemCode(again.body)]).toEqual([409, "invalid_transition"]);
   }
 
+  const second = await submit(
+    APP,
+    await submission(APP, [NEWSLETTER], "additive", { commit: "5a1c2ab" }),
+  );
+  const notice = byDocument(second.body.policyVersions, "privacy_notice")[0];
   expect((await act(notice?.id, "approve")).status).toBe(200);
   // An approved version cannot be rejected, nor approved twice.
   expect((await act(notice?.id, "reject")).status).toBe(409);
@@ -409,6 +423,167 @@ test("a version is approved or rejected once, by the privacy contact, and a publ
 
   expect((await act(`sha256:${"0".repeat(64)}`, "approve")).status).toBe(404);
   expect((await act("nonsense", "approve")).status).toBe(400);
+});
+
+// --- A submission comes into force as a whole, or not at all --------------------------------
+
+const WIDER_NEWSLETTER: Declared = {
+  ...NEWSLETTER,
+  text: "We send news and share your address with ad networks.",
+  revision: 2,
+  recipients: ["adnet"],
+};
+
+async function widen() {
+  await release(APP, await submission(APP, [NEWSLETTER, ACCOUNT], "additive"));
+  const inForce = await store.getPublishedManifest(APP);
+  const change = await submit(
+    APP,
+    await submission(
+      APP,
+      [WIDER_NEWSLETTER, { ...ACCOUNT, text: "We run your account. (reworded)" }],
+      "breaking",
+      { commit: "5a5a5a5" },
+    ),
+  );
+  expect(change.status).toBe(201);
+  return {
+    inForce,
+    change: change.body,
+    notice: byDocument(change.body.policyVersions, "privacy_notice")[0]?.id as Hash,
+    terms: byDocument(change.body.policyVersions, "terms")[0]?.id as Hash,
+  };
+}
+
+test("a manifest does not come into force while a version of its submission awaits approval", async () => {
+  const { inForce, change, notice, terms } = await widen();
+  await approve([terms]);
+  expect((await schedule()).published).toEqual([]);
+  expect((await store.getPublishedManifest(APP))?.hash).toBe(inForce?.hash);
+  expect(await store.getPolicyVersion(terms)).toMatchObject({ state: "approved" });
+
+  // With the last approval the whole submission comes into force at once.
+  await approve([notice]);
+  expect((await schedule()).published.toSorted()).toEqual([notice, terms].toSorted());
+  expect((await store.getPublishedManifest(APP))?.hash).toBe(change.manifest);
+});
+
+test("a rejected version rejects its submission: nothing of it comes into force", async () => {
+  const { inForce, notice, terms } = await widen();
+  await approve([terms]);
+  const rejected = await callAdmin(`/policy-versions/${encodeURIComponent(notice)}/reject`, {
+    method: "POST",
+  });
+  expect(rejected.status).toBe(200);
+  expect((await schedule()).published).toEqual([]);
+  const now = await store.getPublishedManifest(APP);
+  expect(now?.hash).toBe(inForce?.hash);
+  expect(now?.manifest.purposes.find((p) => p.id.endsWith("/newsletter"))).toMatchObject({
+    revision: 1,
+    recipients: [],
+  });
+  expect(await versions({ state: "published", manifest: now?.hash as Hash })).toHaveLength(2);
+
+  // The next change is compared with what is in force, not with the rejected submission.
+  const next = await submit(
+    APP,
+    await submission(APP, [NEWSLETTER, { ...ACCOUNT, text: "We run it." }], "editorial", {
+      commit: "6b6b6b6",
+    }),
+  );
+  expect([next.status, next.body.tier.minimum]).toEqual([201, "editorial"]);
+});
+
+test("rejecting one version rejects what awaits a decision with it; the rest cannot be approved", async () => {
+  const { notice, terms } = await widen();
+  await callAdmin(`/policy-versions/${encodeURIComponent(notice)}/reject`, { method: "POST" });
+  expect(await store.getPolicyVersion(terms)).toMatchObject({
+    state: "rejected",
+    rejectedBy: "privacy@example.org",
+  });
+  const late = await callAdmin<Refusal>(`/policy-versions/${encodeURIComponent(terms)}/approve`, {
+    method: "POST",
+  });
+  expect(late.status).toBe(409);
+});
+
+test("a superseded version blocks the approved rest of its submission", async () => {
+  const { inForce, terms } = await widen();
+  await approve([terms]);
+  // A newer submission replaces the pending privacy notice before anyone decided on it.
+  const newer = await submit(
+    APP,
+    await submission(APP, [NEWSLETTER, { ...ACCOUNT, text: "We run it." }], "editorial", {
+      commit: "7c7c7c7",
+    }),
+  );
+  // Its base is what is in force: the half-approved submission will never be.
+  expect([newer.status, newer.body.tier.minimum]).toEqual([201, "editorial"]);
+  expect((await schedule()).published).toEqual([]);
+  expect((await store.getPublishedManifest(APP))?.hash).toBe(inForce?.hash);
+});
+
+test("a publication that fails half-way is completed by the next run", async () => {
+  const { env } = await import("cloudflare:workers");
+  const { publishDue } = await import("../src/policy/lifecycle.ts");
+  const { change, notice, terms } = await widen();
+  await approve([notice, terms]);
+  // The queue is down: the state is written, the announcement fails.
+  const down = { send: () => Promise.reject(new Error("queue unavailable")) };
+  await expect(publishDue(store, down, Date.now() + 1000)).rejects.toThrow("queue unavailable");
+  // Versions, manifest and purpose settings went in together.
+  expect((await store.getPublishedManifest(APP))?.hash).toBe(change.manifest);
+  expect(await versions({ unannounced: true })).toHaveLength(2);
+
+  expect(await publishDue(store, env.WEBHOOK_QUEUE, Date.now() + 2000)).toEqual([]);
+  expect(await versions({ unannounced: true })).toEqual([]);
+  for (const id of [notice, terms]) {
+    const webhook = await waitForReceived(APP, (r) => r.body?.["policy"] === id);
+    expect(webhook.body).toMatchObject({ type: "policy.published", tier: "breaking" });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const ids = new Set<unknown>([notice, terms]);
+  expect(
+    (await received(APP)).filter(
+      (r) => r.body?.["type"] === "policy.published" && ids.has(r.body["policy"]),
+    ),
+  ).toHaveLength(2);
+});
+
+test("a purpose that was removed cannot come back at a revision it had before", async () => {
+  const consent3: Declared = { ...NEWSLETTER, revision: 3 };
+  await release(APP, await submission(APP, [consent3, ACCOUNT], "additive"));
+  await release(APP, await submission(APP, [ACCOUNT], "editorial", { commit: "5a5a5a5" }));
+  expect((await store.getPublishedManifest(APP))?.manifest.purposes).toHaveLength(1);
+  expect(await store.publishedRevisions(APP)).toEqual({
+    [`${APP}/newsletter`]: 3,
+    [`${APP}/account`]: 1,
+  });
+
+  const wider = { ...consent3, recipients: ["adnet"], text: "News, shared with ad networks." };
+  const back = await refusal(
+    await submission(APP, [ACCOUNT, wider], "additive", { commit: "6b6b6b6" }),
+  );
+  expect([back.status, back.body["code"]]).toEqual([422, "revision_rule"]);
+  expect(back.body["errors"]).toEqual([
+    expect.objectContaining({ code: "revision_not_above_history" }),
+  ]);
+  const declaredLow = await refusal(
+    await submission(APP, [ACCOUNT, { ...wider, revision: 4 }], "additive", { commit: "6b6b6b6" }),
+  );
+  expect([declaredLow.status, problemCode(declaredLow.body)]).toEqual([422, "tier_too_low"]);
+  const raised = await submit(
+    APP,
+    await submission(APP, [ACCOUNT, { ...wider, revision: 4 }], "breaking", { commit: "6b6b6b6" }),
+  );
+  expect(raised.status).toBe(201);
+
+  // The published manifest tells a check the same history.
+  const current = await callJson<{ revisions: Record<string, number> }>(
+    buildPath(ROUTES.manifestCurrent, { app: APP }),
+    { token: await ciToken() },
+  );
+  expect(current.body.revisions[`${APP}/newsletter`]).toBe(3);
 });
 
 test("without a privacy contact nothing can be approved", async () => {
@@ -623,7 +798,7 @@ test("editorial changes pass silently, additive ones are announced, breaking one
   });
 });
 
-test("the versions of one change share the document revision, whenever each is published", async () => {
+test("the versions of one change share the document revision and are published together", async () => {
   await callAdmin("/setup", {
     method: "PUT",
     body: { privacyContact: "privacy@example.org", locales: ["en", "de"] },
@@ -635,20 +810,49 @@ test("the versions of one change share the document revision, whenever each is p
   );
   const terms = byDocument(change.body.policyVersions, "terms");
   expect(terms).toHaveLength(2);
-  // One locale is approved and published first.
+  // One locale is approved first: nothing is published until the other is.
   await approve([terms[0]?.id ?? ""]);
+  expect((await schedule()).published).toEqual([]);
+  expect(await store.getPolicyVersion(terms[0]?.id as Hash)).toMatchObject({ state: "approved" });
+  await approve(change.body.policyVersions.map((v) => v.id).filter((id) => id !== terms[0]?.id));
   await schedule();
-  expect(await store.getPolicyVersion(terms[0]?.id as Hash)).toMatchObject({
-    state: "published",
-    revision: 2,
+  for (const version of terms) {
+    expect(await store.getPolicyVersion(version.id)).toMatchObject({
+      state: "published",
+      revision: 2,
+    });
+  }
+});
+
+test("a change that is breaking in one locale raises the document revision in all", async () => {
+  await callAdmin("/setup", {
+    method: "PUT",
+    body: { privacyContact: "privacy@example.org", locales: ["en", "de"] },
   });
-  // The other follows later and gets the same revision, not a third one.
-  await approve([terms[1]?.id ?? ""]);
-  await schedule();
-  expect(await store.getPolicyVersion(terms[1]?.id as Hash)).toMatchObject({
-    state: "published",
-    revision: 2,
-  });
+  const EXTRAS: Declared = {
+    name: "extras",
+    instrument: "contract",
+    text: "Zusatzleistungen.",
+    locale: "de",
+    optional: true,
+  };
+  await release(APP, await submission(APP, [ACCOUNT, EXTRAS], "additive"));
+  // The section of the purpose that changes exists in German only.
+  const change = await release(
+    APP,
+    await submission(APP, [ACCOUNT, { ...EXTRAS, optional: false, revision: 2 }], "breaking", {
+      commit: "5a5a5a5",
+    }),
+  );
+  const terms = byDocument(change.policyVersions, "terms");
+  expect(terms).toHaveLength(2);
+  for (const version of terms) {
+    expect(await store.getPolicyVersion(version.id)).toMatchObject({
+      state: "published",
+      tier: "breaking",
+      revision: 2,
+    });
+  }
 });
 
 test("new required purposes are enabled on publication; a deployer's setting is never overwritten", async () => {

@@ -111,6 +111,12 @@ export async function fetchCurrentManifest(
     buildPath(ROUTES.manifestCurrent, { app: options.app }),
   );
   if (response.status === 404) return null;
+  if (response.status === 401 || response.status === 403) {
+    const { message } = await refusal(response, "give the published manifest");
+    throw new UnavailableError(
+      `${message}\nCore gives the published manifest to the app's CI only: in GitHub Actions the job needs "permissions: id-token: write" and a repository the app trusts; elsewhere pass --token. To check without core, use --base-ref <ref> or --base <file>.`,
+    );
+  }
   if (!response.ok) throw await refusal(response, "give the published manifest");
   return parseBody(response, ManifestCurrentResponseSchema, what);
 }

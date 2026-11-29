@@ -240,13 +240,13 @@ export function policyAdminRoutes(): Hono<CoreEnv> {
 
   routes.post("/policy-versions/:id/approve", async (c) => {
     const id = parseInput(HashSchema, c.req.param("id"), "policy version ID");
-    const row = await approveVersion(c.var.store, id, c.var.admin.identity, c.var.deps.now());
+    const row = await approveVersion(c.var.store, id, c.var.admin, c.var.deps.now());
     return c.json({ policyVersion: row });
   });
 
   routes.post("/policy-versions/:id/reject", async (c) => {
     const id = parseInput(HashSchema, c.req.param("id"), "policy version ID");
-    const row = await rejectVersion(c.var.store, id, c.var.admin.identity, c.var.deps.now());
+    const row = await rejectVersion(c.var.store, id, c.var.admin, c.var.deps.now());
     return c.json({ policyVersion: row });
   });
 

@@ -20,6 +20,9 @@ import {
   PolicyVersionApproveResponseSchema,
   RequestAcceptedResponseSchema,
   RequestCreatedWebhookSchema,
+  PublishedPolicyVersionsResponseSchema,
+  RequestStatusReportResponseSchema,
+  RequestStatusReportSchema,
   RequestStatusResponseSchema,
   ROUTES,
   SubjectEventsResponseSchema,
@@ -59,6 +62,8 @@ describe("route map (§7, §8, §10)", () => {
       manifestSubmit: { method: "POST", path: "/v1/apps/:app/manifests" },
       manifestCurrent: { method: "GET", path: "/v1/apps/:app/manifests/current" },
       policyVersionApprove: { method: "POST", path: "/v1/policy-versions/:id/approve" },
+      policyVersions: { method: "GET", path: "/v1/apps/:app/policy-versions" },
+      requestStatus: { method: "POST", path: "/v1/requests/:id/status" },
       jwks: { method: "GET", path: "/.well-known/jwks.json" },
     });
     expect(APP_ROUTES).toEqual({
@@ -83,6 +88,10 @@ describe("route map (§7, §8, §10)", () => {
       `/v1/policy-versions/sha256%3A${"a".repeat(64)}/approve`,
     );
     expect(buildPath(APP_ROUTES.request, { id: "req_1" })).toBe("/requests/req_1");
+    expect(buildPath(ROUTES.policyVersions, { app: "example" })).toBe(
+      "/v1/apps/example/policy-versions",
+    );
+    expect(buildPath(ROUTES.requestStatus, { id: "req_1" })).toBe("/v1/requests/req_1/status");
   });
 
   test("buildPath appends a query and skips undefined values", () => {
@@ -289,7 +298,13 @@ describe("manifest endpoints (§10)", () => {
   });
 
   test("current manifest: the manifest and its hash", () => {
-    const response = { manifest: exampleManifest(), hash: h("7"), publishedAt: at };
+    const response = {
+      manifest: exampleManifest(),
+      hash: h("7"),
+      publishedAt: at,
+      deployment: { enabledPurposes: ["example/ai-summaries"], skewWindowSeconds: 300 },
+      revisions: { "example/ai-summaries": 2, "example/retired": 1 },
+    };
     expect(v.is(ManifestCurrentResponseSchema, response)).toBe(true);
     expect(v.is(ManifestCurrentResponseSchema, { ...response, hash: "77e0" })).toBe(false);
   });
@@ -346,6 +361,41 @@ describe("endpoints the app implements (§10)", () => {
       }),
     ).toBe(false);
   });
+
+  test("POST /v1/requests/{id}/status: the app's report and core's answer", () => {
+    expect(RequestStatusReportSchema).toBe(RequestStatusResponseSchema);
+    const answer = { id: "r1", kind: "export", status: "completed", deadline: at };
+    expect(v.is(RequestStatusReportResponseSchema, { ...answer, completedAt: at })).toBe(true);
+    expect(
+      v.is(RequestStatusReportResponseSchema, {
+        ...answer,
+        status: "in_progress",
+        completedAt: null,
+      }),
+    ).toBe(true);
+    expect(v.is(RequestStatusReportResponseSchema, answer)).toBe(false);
+  });
+
+  test("GET /v1/apps/{app}/policy-versions: the versions in force", () => {
+    const version = {
+      policy: h("a"),
+      document: "terms",
+      locale: "en",
+      region: "EU",
+      revision: 2,
+      manifest: h("b"),
+      effectiveAt: at,
+      tier: "breaking",
+      noticeFrom: at,
+    };
+    expect(v.is(PublishedPolicyVersionsResponseSchema, { policyVersions: [] })).toBe(true);
+    expect(v.is(PublishedPolicyVersionsResponseSchema, { policyVersions: [version] })).toBe(true);
+    expect(
+      v.is(PublishedPolicyVersionsResponseSchema, {
+        policyVersions: [{ ...version, revision: 0 }],
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("webhooks from core to the app (§10)", () => {
@@ -361,6 +411,8 @@ describe("webhooks from core to the app (§10)", () => {
     revision: 2,
     manifest: h("7"),
     effectiveAt: at,
+    tier: "additive",
+    noticeFrom: at,
   };
   const created = {
     ...envelope,

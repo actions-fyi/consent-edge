@@ -240,10 +240,12 @@ export const de: Catalogue = {
   "reason.purpose_removed": "Zweck entfernt",
   "reason.feature_removed": "Funktion entfernt",
   "reason.recipient_added": "Empfänger hinzugefügt",
+  "reason.stored_item_added": "Gespeichertes Datum hinzugefügt",
   "reason.data_item_added": "Datum hinzugefügt",
   "reason.operation_added": "Verarbeitungsschritt hinzugefügt",
   "reason.cookie_added": "Cookie hinzugefügt",
   "reason.purpose_added": "Zweck hinzugefügt",
+  "reason.purpose_readded": "Zweck nach Entfernen erneut deklariert",
   "reason.feature_added": "Funktion hinzugefügt",
   "reason.feature_extended": "Funktion braucht weitere Zwecke",
   "reason.instrument_changed": "Rechtsgrundlage geändert",
@@ -436,6 +438,7 @@ export const de: Catalogue = {
   "log.fault.broken_link": "der Eintrag schließt nicht an den vorherigen an",
   "log.fault.event_id_mismatch": "der gespeicherte Nachweis wurde verändert",
   "log.fault.entry_hash_mismatch": "der Eintrag wurde verändert",
+  "log.fault.column_mismatch": "eine indizierte Spalte passt nicht zum Ereignis",
   "log.archive": "Archiv",
   "log.archive_empty": "Es ist noch nichts archiviert.",
   "log.archive_ok": "Das Archivverzeichnis stimmt mit dem Protokoll überein.",
@@ -485,6 +488,7 @@ export const de: Catalogue = {
   "user.choice.on": "An",
   "user.choice.off": "Aus",
   "user.choice.always": "Immer aktiv",
+  "user.choice.stopped": "Beendet: Sie haben widersprochen",
   "user.choice.prompted": "Wartet auf Ihre Entscheidung",
   "user.choice.no_text": "Zu diesem Zweck ist noch keine Beschreibung veröffentlicht.",
   "user.choice.purpose": "Zweck",
@@ -496,6 +500,19 @@ export const de: Catalogue = {
   "user.choice.not_consent": "Dieser Zweck beruht nicht auf Ihrer Einwilligung.",
   "user.choice.object":
     " Sie haben das Recht, dem zu widersprechen; wenden Sie sich dazu an den Dienst.",
+  "user.choice.object_here":
+    " Sie haben das Recht, dem zu widersprechen, mit der Schaltfläche unten.",
+  "user.choice.object_action": "Dem widersprechen",
+  "user.choice.object_confirm_title": "Dieser Nutzung Ihrer Daten widersprechen?",
+  "user.choice.object_confirm_text":
+    "Ihr Widerspruch wird festgehalten und an den Dienst weitergegeben. Er nutzt Ihre Daten dann nicht mehr für diesen Zweck und löscht, was er nur dafür aufbewahrt hat.",
+  "user.choice.objected_saved": "Gespeichert: Ihr Widerspruch ist festgehalten.",
+  "user.choice.erase_action": "Daten dieses Zwecks löschen",
+  "user.choice.erase_confirm_title": "Die für diesen Zweck aufbewahrten Daten löschen?",
+  "user.choice.erase_confirm_text":
+    "Der Dienst löscht, was er über Sie nur für diesen Zweck aufbewahrt. Daten, die er auch für einen anderen Zweck braucht, bleiben. Das lässt sich nicht rückgängig machen.",
+  "user.choice.erase_filed":
+    "Ihre Anfrage ist gestellt. Sie muss bis {deadline} beantwortet sein. Sie finden sie unter „Ihre Daten“.",
   "user.choice.undecided":
     "Sie haben noch nicht entschieden. Es bleibt aus, bis Sie es einschalten.",
   "user.choice.granted_on": "Sie haben das am {when} eingeschaltet.",
@@ -544,6 +561,14 @@ export const de: Catalogue = {
   "user.documents.accept_no_authority":
     "Die App hat dieser Anmeldung nicht das Recht gegeben, Dokumente anzunehmen.",
   "user.documents.accepted_revision": "Sie haben dieses Dokument angenommen (Revision {revision}).",
+  "user.documents.org_needs_acceptance": "Wartet auf die Annahme durch Ihre Organisation",
+  "user.documents.org_accept_text":
+    "Die Organisation {org} hat diese Fassung nicht angenommen. Sie gilt für die Organisation erst, wenn jemand, der dazu berechtigt ist, sie in ihrem Namen annimmt; Lesen oder Nichtstun ist keine Annahme.",
+  "user.documents.org_accept": "Für die Organisation annehmen",
+  "user.documents.org_accept_no_authority":
+    "Mit dieser Anmeldung können keine Dokumente für die Organisation angenommen werden. Wenden Sie sich an eine Person, die sie verwaltet.",
+  "user.documents.org_accepted_revision":
+    "Die Organisation {org} hat dieses Dokument angenommen (Revision {revision}).",
   "user.documents.earlier":
     "Sie lesen eine frühere Fassung, gültig ab {when}. Sie gilt nicht mehr.",
   "user.documents.to_current": "Aktuelle Fassung lesen",
@@ -571,6 +596,7 @@ export const de: Catalogue = {
   "user.requests.yours": "Ihre Anfragen",
   "user.requests.none": "Sie haben noch keine Anfragen gestellt.",
   "user.requests.answer_by": "Zu beantworten bis",
+  "user.requests.only_purpose": "Nur die Daten von",
   "user.requests.completed": "Abgeschlossen",
   "user.requests.overdue": "Frist überschritten",
   "user.requests.download": "Ihre Daten herunterladen",

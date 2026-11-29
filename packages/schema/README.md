@@ -1,6 +1,6 @@
 # @consentedge/schema
 
-The consentedge protocol ([docs/04-protocol.md](../../docs/04-protocol.md), version 0) as types,
+The consentedge protocol (version 0) as types,
 Valibot schemas and pure functions. Core, the SDK and the CLI take every protocol type, route,
 header name, hash and digest from here.
 
@@ -242,3 +242,12 @@ can be changed while the protocol is at version 0; the ones marked **hash** chan
     `{ v, id, sentAt, type, … }`.
 44. **Route parameters** use `:name`; `buildPath` percent-encodes values (subjects contain `:` and
     `/`). `/.well-known/jwks.json` is in both route maps.
+45. **`GET /v1/apps/{app}/policy-versions`** (not in the draft) lists, for every document, locale
+    and region of the app, the policy version that came into force last, with the members of the
+    `policy.published` webhook: `policy`, `document`, `locale`, `region`, `revision`, `manifest`,
+    `effectiveAt`. An app reads it during sync, so a webhook it missed is caught up. Core accepts
+    the app's own token or a trusted CI token, as for the published manifest.
+46. **`POST /v1/requests/{id}/status`** (not in the draft) lets the app report the status of a
+    data-subject request to core instead of waiting to be asked. `{id}` is core's request ID; the
+    body is the document of `GET /requests/{id}`. The answer is the request as core holds it:
+    `id`, `kind`, `status`, `deadline`, `completedAt` (`null` until completion is recorded).

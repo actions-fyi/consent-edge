@@ -97,7 +97,7 @@ test("the dashboard URL carries the token in the fragment", async () => {
     actor: ALICE,
     authority: ["consent.manage"],
   });
-  expect(defaultUrl.startsWith(`${CORE_ORIGIN}/#token=`)).toBe(true);
+  expect(defaultUrl.startsWith(`${CORE_ORIGIN}/user/#token=`)).toBe(true);
 });
 
 test("the signing key may be given as a JSON string, and bad options are refused", async () => {

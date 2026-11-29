@@ -108,3 +108,12 @@ export function problem(code: ProblemCode, options: ProblemOptions = {}): Proble
 export function isProblem(value: unknown): value is Problem {
   return v.is(ProblemSchema, value);
 }
+
+/**
+ * A Valibot message without the value it quotes. The default messages end in "but received
+ * <value>" or ": Received <value>"; that part is cut off, so that an error never repeats what was
+ * sent (no free text or personal data in errors).
+ */
+export function withoutReceived(message: string): string {
+  return message.replace(/(?: but received|: Received) [\s\S]*$/, "");
+}

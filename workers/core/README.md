@@ -8,7 +8,7 @@ Built: storage and runtime migration; authentication of app servers, CI, adminis
 users; event intake, sync, entitlements; manifest submission, policy versions with approval and
 scheduled publication; the admin API and the user API (JSON; the dashboards are separate);
 data-subject requests; webhook delivery through the queue; a verified copy of old log entries in
-R2; plugin registration; the deploy step. Not built: the dashboards' pages, the gate, detection,
+R2; plugin registration; the deploy step; the two dashboards. Not built: the gate, detection,
 rate limits. See "Limits" at the end.
 
 ## Commands
@@ -80,6 +80,7 @@ be absent (browsers), but a value other than `0` is refused with `unsupported_pr
 | `GET /v1/entitlements/token?…`         | app token                   | `EntitlementTokenResponse`: the entitled purposes as a JWT signed by core                         |
 | `POST /v1/apps/:app/manifests`         | CI token                    | `ManifestSubmitResponse`; 201 when versions were created, 200 for a repeat. See "Policy versions" |
 | `GET /v1/apps/:app/manifests/current`  | CI token or the app's token | `ManifestCurrentResponse`; 404 while nothing is published                                         |
+| `GET /v1/apps/:app/policy-versions`    | CI token or the app's token | `PublishedPolicyVersionsResponse`: the version in force per document, locale and region           |
 | `POST /v1/policy-versions/:id/approve` | admin                       | `PolicyVersionApproveResponse`. Only the privacy contact                                          |
 | `POST /v1/requests/:id/status`         | app token                   | The app reports the status of a request. See "Data-subject requests"                              |
 | `/admin/api/*`                         | admin                       | The admin API. See below                                                                          |
@@ -123,7 +124,10 @@ the same event, may be stored by two apps, and neither sees the other's.
 **CI** (`POST /v1/apps/:app/manifests`) sends a GitHub Actions OIDC token as a bearer token:
 RS256, verified against the issuer's key set (cached like an app's), `iss` the configured issuer,
 `aud` core's origin (or `CI_OIDC_AUDIENCE`). Its `repository` (compared without case), `ref` and,
-if the rule names one, `environment` must match one of the app's trust rules. Refusals: 401 with
+if the rule names one, `environment` must match one of the app's trust rules. The two read-only
+routes (`manifests/current`, `policy-versions`) ask less: a token from the repository of one of
+the app's rules is enough, on any ref, because a pull request's check runs on `refs/pull/…` and
+has to compare its change with what is published (`verifyCi` in `src/auth/ci.ts`). Refusals: 401 with
 `code` (`missing_token`, `wrong_issuer`, `wrong_audience`, `expired`, `bad_signature`,
 `invalid_claims`, …), 403 `untrusted_workflow`, 404 for an unknown app. In a workflow:
 `permissions: id-token: write`, and request the token with core's origin as audience.
@@ -294,7 +298,8 @@ first endpoint take the session token.
 | `GET /documents?locale=&region=`                    | The version in force of each document: `id`, `document`, `locale`, `region`, `revision`, `tier`, `effectiveAt`, `publishedAt`, `acceptance` (`accepted`, `outdated`, `none`), `acceptedRevision`, `sections: [{ hash, text }]`                                                                                                                                 |
 | `GET /documents/:document/versions?locale=&region=` | The document's published versions, newest first                                                                                                                                                                                                                                                                                                                |
 | `GET /policy-versions/:id`                          | One published version of the session's app with its text                                                                                                                                                                                                                                                                                                       |
-| `POST /acceptances`                                 | `{ policy, context? }`: records `accepted` at the document's revision. Authority `terms.accept`; 409 `superseded` if a newer version is in force                                                                                                                                                                                                               |
+| `POST /acceptances`                                 | `{ policy, subject?, context? }`: records `accepted` at the document's revision, for the session's subject or, with `subject`, for the session's organisation (see the rules). Authority `terms.accept`; 409 `superseded` if a newer version is in force                                                                                                       |
+| `POST /objections`                                  | `{ purpose, policy?, context? }`: records `objected` for a `legitimate_interest` or `source_terms` purpose (201 `{ event, purpose, objected }`). Authority `privacy.manage`                                                                                                                                                                                    |
 | `POST /notices`                                     | `{ policy, context? }`: records `notice_shown`                                                                                                                                                                                                                                                                                                                 |
 | `GET /requests`, `GET /requests/:id`                | The subject's requests. Reading one asks the app for its status and passes on a download link, which core does not store                                                                                                                                                                                                                                       |
 | `POST /requests`                                    | `{ kind: "export" \| "erasure", purpose? }` (purpose for erasure only). Authority `data.request`                                                                                                                                                                                                                                                               |
@@ -309,6 +314,22 @@ Rules:
   `code`: `not_the_data_subject`, `organisation_required`, `missing_authority`, `not_consent`,
   `device_subject`. `GET /choices` reports the same as `canChange` and `refusal`, and leaves out
   consent prompts the session cannot answer.
+- **Who may object** (`objectionRefusal` in `src/user/choices.ts`). Only purposes whose
+  instrument is `legitimate_interest` or `source_terms` can be objected to; the authority is
+  `privacy.manage`; who speaks for whom follows the rules of consent. Refusals are 403 with
+  `code`: `not_objectable`, `missing_authority`, `device_subject`, `not_the_data_subject`,
+  `organisation_required`. `GET /choices` reports `canObject` and `objectionRefusal` per purpose
+  (`already_objected` once it happened). An objection is not undone in the user API.
+- **Acceptance for an organisation.** A session whose identity token names an organisation
+  (`org`) and carries `terms.accept` may send `subject: <that organisation>` to
+  `POST /acceptances`. The event's subject is then the organisation and its actor the person:
+  the app vouched that the person may accept for it (protocol section 9: core does not verify
+  memberships). Any other `subject` is refused with 403 `not_the_organisation`. An app must
+  therefore not assert `terms.accept` together with `org` for a member who may not bind the
+  organisation. `GET /documents` reports the organisation's state per document as
+  `organisation: { subject, acceptance, acceptedRevision } | null`, and `GET /choices` names per
+  purpose the `document` its instrument rests on and the `party` (`subject` or `organisation`)
+  whose condition failed.
 - **Withdrawing is always possible**; granting needs the purpose to be enabled (409
   `purpose_disabled`). A consent within the skew window after the subject's own withdrawal or
   objection is refused with 409 `withdrawn_recently` and `retryAt`: by protocol section 6 the
@@ -358,7 +379,10 @@ front end.
      `GET /requests/{id}` to the app.
    - **Report.** The app calls `POST /v1/requests/:id/status` (`:id` is core's request ID) with
      its app token and the document it would answer a poll with:
-     `{ id, kind, status, completedAt?, download? }`.
+     `{ id, kind, status, completedAt?, download? }` (`ROUTES.requestStatus`,
+     `RequestStatusReportSchema`). Core keeps the report's `id` as the ID under which the app
+     tracks the request if the hand-over has not stored one, so that it can still ask the app
+     for the download link. The SDK reports every finished request this way.
 4. `completed` records `request_completed` (origin `core`, no actor) and is final. `failed` shows
    in the admin API, where the request can be handed over again. `completedAt` from the app is
    used only if it lies between the request's creation and now.
@@ -622,8 +646,8 @@ main view. Chromium must be installed for the Playwright version in the catalog.
 - **Enqueueing is not transactional with the database write.** If the queue refuses a message
   after the write, a webhook is missing; apps find the change at their next scheduled sync. A
   hand-over that was not enqueued leaves the request `pending`, visible in the admin API.
-- **No objection endpoint** in the user API (`objected` events come from apps only), no joining
-  of device events to persons, no rate limits.
+- **An objection cannot be taken back** in the user API. No joining of device events to
+  persons, no rate limits.
 - **Notifier, consent sync, detection, storage adapter and dashboard panel plugins are not
   called.** Only evidence exports are.
 - **The dead-letter queue has no consumer and no view** in the admin API.

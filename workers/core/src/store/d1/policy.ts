@@ -3,7 +3,7 @@
  * `policy_versions`; plus `purposes`, the index of every purpose an app declared).
  */
 import type { Hash, Manifest, PolicyVersion, PolicyVersionState, Tier } from "@consentedge/schema";
-import { and, asc, desc, eq, isNotNull, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import { manifests, policyVersions, purposes, sectionPlacements, sections } from "../schema.ts";
 import type { PolicyStore } from "../store.ts";
 import type {
@@ -68,6 +68,7 @@ function toPolicyVersion(row: typeof policyVersions.$inferSelect): PolicyVersion
     publishedAt: row.publishedAt,
     rejectedAt: row.rejectedAt,
     rejectedBy: row.rejectedBy,
+    announcedAt: row.announcedAt,
   };
 }
 
@@ -150,18 +151,8 @@ export function policyStore(db: Db): PolicyStore {
       return rows.map(toSection);
     },
 
-    async putPolicyVersion(row) {
-      const lifecycle = {
-        state: row.state,
-        tier: row.tier,
-        revision: row.revision,
-        approvedAt: row.approvedAt,
-        approvedBy: row.approvedBy,
-        publishedAt: row.publishedAt,
-        rejectedAt: row.rejectedAt,
-        rejectedBy: row.rejectedBy ?? null,
-      };
-      await db
+    async createPolicyVersion(row) {
+      const created = await db
         .insert(policyVersions)
         .values({
           id: row.id,
@@ -173,10 +164,89 @@ export function policyStore(db: Db): PolicyStore {
           body: JSON.stringify(row.version),
           effectiveAt: row.version.effectiveAt,
           createdAt: row.createdAt,
-          ...lifecycle,
+          state: row.state,
+          tier: row.tier,
+          revision: row.revision,
+          approvedAt: row.approvedAt,
+          approvedBy: row.approvedBy,
+          publishedAt: row.publishedAt,
+          rejectedAt: row.rejectedAt,
+          rejectedBy: row.rejectedBy ?? null,
+          announcedAt: row.announcedAt ?? null,
         })
-        .onConflictDoUpdate({ target: policyVersions.id, set: lifecycle })
+        .onConflictDoNothing({ target: policyVersions.id })
+        .returning({ id: policyVersions.id })
+        .all();
+      return created.length > 0;
+    },
+
+    async publishBatch(publication) {
+      const moves = publication.versions.map((version) =>
+        statement(
+          db,
+          `UPDATE policy_versions SET state = 'published', published_at = ?, revision = ?
+           WHERE id = ? AND app = ? AND state = 'approved' RETURNING id`,
+          publication.publishedAt,
+          version.revision,
+          version.id,
+          publication.app,
+        ),
+      );
+      const more: D1PreparedStatement[] = [];
+      if (publication.manifest) {
+        more.push(
+          statement(
+            db,
+            `UPDATE manifests SET published_at = ? WHERE hash = ? AND app = ?`,
+            publication.manifest.at,
+            publication.manifest.hash,
+            publication.app,
+          ),
+        );
+      }
+      if (publication.purposeSettings.length > 0) {
+        more.push(
+          statement(
+            db,
+            `INSERT INTO purpose_settings (purpose, enabled, updated_at)
+             SELECT value ->> 'purpose', value ->> 'enabled', ? FROM json_each(?) WHERE true
+             ON CONFLICT (purpose) DO NOTHING`,
+            publication.manifest?.at ?? publication.publishedAt,
+            JSON.stringify(publication.purposeSettings),
+          ),
+        );
+      }
+      const results = await db.$client.batch<{ id: string }>([...moves, ...more]);
+      return results
+        .slice(0, moves.length)
+        .flatMap((result) => result.results.map((row) => row.id as Hash));
+    },
+
+    async markAnnounced(id, at) {
+      const updated = await db
+        .update(policyVersions)
+        .set({ announcedAt: at })
+        .where(and(eq(policyVersions.id, id), isNull(policyVersions.announcedAt)))
+        .returning({ id: policyVersions.id })
+        .all();
+      return updated.length > 0;
+    },
+
+    async clearAnnounced(id) {
+      await db
+        .update(policyVersions)
+        .set({ announcedAt: null })
+        .where(eq(policyVersions.id, id))
         .run();
+    },
+
+    async publishedRevisions(app) {
+      const rows = await db.all<{ purpose: string; revision: number }>(sql`
+        SELECT purpose.value ->> 'id' AS purpose, MAX(purpose.value ->> 'revision') AS revision
+        FROM manifests, json_each(manifests.body, '$.purposes') AS purpose
+        WHERE manifests.app = ${app} AND manifests.published_at IS NOT NULL
+        GROUP BY 1`);
+      return Object.fromEntries(rows.map((row) => [row.purpose, Number(row.revision)]));
     },
 
     async getPolicyVersion(id) {
@@ -219,6 +289,9 @@ export function policyStore(db: Db): PolicyStore {
             filter.effectiveUntil === undefined
               ? undefined
               : lte(policyVersions.effectiveAt, filter.effectiveUntil),
+            filter.unannounced === true
+              ? and(eq(policyVersions.state, "published"), isNull(policyVersions.announcedAt))
+              : undefined,
           ),
         )
         .orderBy(

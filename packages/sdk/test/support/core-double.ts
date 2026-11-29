@@ -33,6 +33,8 @@ import {
   type Jwks,
   type Manifest,
   type ProblemCode,
+  type PublishedPolicyVersion,
+  type RequestStatusReport,
   type StoredEvent,
   type SyncState,
 } from "@consentedge/schema";
@@ -74,6 +76,12 @@ export class CoreDouble {
   readonly refusedPurposes = new Set<string>();
   /** The events core holds, by ID. */
   readonly events = new Map<string, StoredEvent>();
+  /** The policy versions in force, as `GET …/policy-versions` lists them. */
+  readonly policyVersions: PublishedPolicyVersion[] = [];
+  /** The status reports received on `POST /v1/requests/{id}/status`, by core's request ID. */
+  readonly statusReports = new Map<string, RequestStatusReport[]>();
+  /** Requests core does not know: a report on them is answered 404. */
+  readonly unknownRequests = new Set<string>();
   /** The published manifest, if any. */
   published: { manifest: Manifest; hash: Hash; publishedAt: string } | null = null;
 
@@ -226,6 +234,23 @@ export class CoreDouble {
     }
     if (method === "GET" && path === buildPath(ROUTES.manifestCurrent, { app: this.options.app })) {
       return this.published ? json(this.published) : fail("not_found");
+    }
+    if (method === "GET" && path === buildPath(ROUTES.policyVersions, { app: this.options.app })) {
+      return json({ policyVersions: this.policyVersions });
+    }
+    const status = /^\/v1\/requests\/([^/]+)\/status$/.exec(path);
+    if (method === "POST" && status) {
+      const id = decodeURIComponent(status[1] ?? "");
+      if (this.unknownRequests.has(id)) return fail("not_found");
+      const report = JSON.parse(String(init.body)) as RequestStatusReport;
+      this.statusReports.set(id, [...(this.statusReports.get(id) ?? []), report]);
+      return json({
+        id,
+        kind: report.kind,
+        status: report.status,
+        deadline: toTimestamp(this.options.now()),
+        completedAt: report.completedAt ?? null,
+      });
     }
     return fail("not_found");
   };

@@ -20,6 +20,7 @@ export type TierReasonCode =
   | "data_item_added"
   | "operation_added"
   | "cookie_added"
+  | "stored_item_added"
   // additive
   | "purpose_added"
   | "feature_added"
@@ -30,7 +31,8 @@ export type TierReasonCode =
   | "retention_lengthened"
   | "revision_raised"
   | "class_changed"
-  | "owner_changed";
+  | "owner_changed"
+  | "purpose_readded";
 
 /** One detected change and the minimum tier it demands. */
 export interface TierReason {
@@ -49,7 +51,8 @@ export type TierErrorCode =
   | "app_mismatch"
   | "breaking_without_revision"
   | "revision_raised_without_breaking_change"
-  | "revision_decreased";
+  | "revision_decreased"
+  | "revision_not_above_history";
 
 /** A violation of the revision rules (protocol §4; glossary: Revision). */
 export interface TierError {
@@ -110,7 +113,41 @@ function retentionSeconds(purpose: Purpose): number {
   return purpose.retention === undefined ? Infinity : durationSeconds(purpose.retention);
 }
 
-function diffPurpose(previous: Purpose, next: Purpose): TierReason[] {
+/**
+ * The data items stores keep for each purpose: `purpose -> items`. A store item that names a
+ * purpose widens what is kept for it exactly as a `store` operation in the purpose's `data` does.
+ */
+function storedItems(manifest: Manifest | null): Map<string, Set<string>> {
+  const items = new Map<string, Set<string>>();
+  for (const store of manifest?.stores ?? []) {
+    for (const [item, purposes] of Object.entries(store.items)) {
+      for (const purpose of purposes) {
+        const known = items.get(purpose) ?? new Set<string>();
+        known.add(item);
+        items.set(purpose, known);
+      }
+    }
+  }
+  return items;
+}
+
+/** What the comparison knows beyond the two manifests. */
+export interface TierOptions {
+  /**
+   * The highest revision ever published for each purpose of the app, including purposes that no
+   * manifest declares any more. A purpose that is declared again must start above it: grants are
+   * valid for one revision (glossary: Revision), and a consent given for an earlier scope must
+   * not come back to life.
+   */
+  history?: Readonly<Record<string, number>> | undefined;
+}
+
+function diffPurpose(
+  previous: Purpose,
+  next: Purpose,
+  storedBefore: ReadonlySet<string>,
+  storedAfter: ReadonlySet<string>,
+): TierReason[] {
   const reasons: TierReason[] = [];
   const purpose = next.id;
   const push = (tier: Tier, code: TierReasonCode, subject?: string): void => {
@@ -143,6 +180,11 @@ function diffPurpose(previous: Purpose, next: Purpose): TierReason[] {
   }
   for (const cookie of added(previous.cookies, next.cookies))
     push(widening, "cookie_added", cookie);
+  // An item a store newly keeps for the purpose, unless the purpose already declared storing it.
+  for (const item of storedAfter) {
+    if (storedBefore.has(item) || previous.data[item]?.includes("store")) continue;
+    push(widening, "stored_item_added", item);
+  }
 
   if (previous.section?.hash !== next.section?.hash) push("editorial", "section_text_changed");
 
@@ -207,8 +249,20 @@ function revisionErrors(previous: Purpose, next: Purpose, reasons: TierReason[])
  * breaking change must raise the revision"; glossary: a revision is "raised only by a breaking
  * change"); and the lowering processors to review ("A new lowering processor is always flagged
  * for review").
+ *
+ * Two things the table does not spell out are treated as the widening they are:
+ * - A store item that newly names a purpose counts like a new data item on that purpose
+ *   (`stored_item_added`): additive, or breaking on a `consent` purpose.
+ * - A purpose that was published before, removed and is declared again (`options.history`) is a
+ *   breaking change (`purpose_readded`) and must start above the highest revision it ever had
+ *   (`revision_not_above_history`). Otherwise removing and re-adding a purpose would revive old
+ *   grants for a new scope.
  */
-export function computeMinimumTier(previous: Manifest | null, next: Manifest): TierResult {
+export function computeMinimumTier(
+  previous: Manifest | null,
+  next: Manifest,
+  options: TierOptions = {},
+): TierResult {
   const reasons: TierReason[] = [];
   const purposes: PurposeTier[] = [];
   const errors: TierError[] = [];
@@ -222,13 +276,35 @@ export function computeMinimumTier(previous: Manifest | null, next: Manifest): T
 
   const before = new Map((previous?.purposes ?? []).map((purpose) => [purpose.id, purpose]));
   const after = new Set(next.purposes.map((purpose) => purpose.id));
+  const storedBefore = storedItems(previous);
+  const storedAfter = storedItems(next);
+  const none: ReadonlySet<string> = new Set();
+  const history = options.history ?? {};
 
   for (const purpose of next.purposes) {
     const old = before.get(purpose.id);
-    const purposeReasons: TierReason[] = old
-      ? diffPurpose(old, purpose)
-      : [{ tier: "additive", code: "purpose_added", purpose: purpose.id }];
-    if (old) errors.push(...revisionErrors(old, purpose, purposeReasons));
+    const highest = Object.hasOwn(history, purpose.id) ? history[purpose.id] : undefined;
+    let purposeReasons: TierReason[];
+    if (old) {
+      purposeReasons = diffPurpose(
+        old,
+        purpose,
+        storedBefore.get(purpose.id) ?? none,
+        storedAfter.get(purpose.id) ?? none,
+      );
+      errors.push(...revisionErrors(old, purpose, purposeReasons));
+    } else if (highest === undefined) {
+      purposeReasons = [{ tier: "additive", code: "purpose_added", purpose: purpose.id }];
+    } else {
+      purposeReasons = [{ tier: "breaking", code: "purpose_readded", purpose: purpose.id }];
+      if (purpose.revision <= highest) {
+        errors.push({
+          code: "revision_not_above_history",
+          purpose: purpose.id,
+          message: `${purpose.id} was published before at revision ${highest}; declared again, its revision must be above ${highest}`,
+        });
+      }
+    }
     if (purposeReasons.length > 0) {
       purposes.push({
         purpose: purpose.id,

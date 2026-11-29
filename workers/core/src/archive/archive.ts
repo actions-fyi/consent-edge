@@ -53,7 +53,8 @@ export function segmentKey(fromSeq: number, toSeq: number): string {
 
 /** A segment's object body: one log entry per line, as JSON. */
 export function segmentBody(entries: readonly LogEntry[]): string {
-  return entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+  // The indexed columns repeat what the body says; the archive keeps the entry itself.
+  return entries.map((entry) => `${JSON.stringify({ ...entry, columns: undefined })}\n`).join("");
 }
 
 /** Reads a segment's object body back into entries. */

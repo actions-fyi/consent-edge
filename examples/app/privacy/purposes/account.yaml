@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=../../node_modules/@consentedge/cli/schemas/purpose.schema.json
+# shop/account: the customer account. Required; permitted by the contract with the customer, so
+# it runs once the customer has accepted the terms.
+class: personal
+owner: person
+instrument: contract
+optional: false
+revision: 1
+data:
+  account.name: [collect, store, use]
+  contact.email: [collect, store, use]
+retention: P3Y
+routes:
+  - /account
+  - /account/*
+section: sections/account.md

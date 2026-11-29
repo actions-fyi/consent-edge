@@ -14,6 +14,7 @@ const REASONS: Readonly<Record<TierReason["code"], string>> = {
   data_item_added: "new data item",
   operation_added: "new operation",
   cookie_added: "new cookie",
+  stored_item_added: "new stored item",
   purpose_added: "new purpose",
   feature_added: "new feature",
   feature_extended: "feature needs a further purpose",
@@ -23,6 +24,7 @@ const REASONS: Readonly<Record<TierReason["code"], string>> = {
   revision_raised: "revision raised",
   class_changed: "data class changed",
   owner_changed: "data owner changed",
+  purpose_readded: "purpose declared again after it was removed",
 };
 
 /** One detected change in words, e.g. `new recipient: mailer`. */

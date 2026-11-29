@@ -29,10 +29,24 @@ export async function loadSettings(store: SettingsStore): Promise<Settings> {
   };
 }
 
-/** True when `identity` is the deployment's privacy contact. Identities compare without case. */
-export function isPrivacyContact(settings: Settings, identity: string): boolean {
-  return (
-    settings.privacyContact !== null &&
-    settings.privacyContact.toLowerCase() === identity.toLowerCase()
-  );
+/** How a privacy contact that is a token subject, not an email address, is written. */
+export const SUBJECT_PREFIX = "sub:";
+
+/**
+ * True when the administrator is the deployment's privacy contact. Like is compared with like:
+ * a contact written as an email address matches an identity from a verified `email` claim,
+ * without regard to case; a contact written `sub:<subject>` matches an identity from the `sub`
+ * claim exactly. So nobody becomes the privacy contact by choosing a subject that reads like the
+ * contact's address.
+ */
+export function isPrivacyContact(
+  settings: Settings,
+  admin: { identity: string; kind: "email" | "sub" },
+): boolean {
+  const contact = settings.privacyContact;
+  if (contact === null) return false;
+  if (contact.startsWith(SUBJECT_PREFIX)) {
+    return admin.kind === "sub" && contact.slice(SUBJECT_PREFIX.length) === admin.identity;
+  }
+  return admin.kind === "email" && contact.toLowerCase() === admin.identity.toLowerCase();
 }

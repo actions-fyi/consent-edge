@@ -20,6 +20,8 @@ const NAMES = [
   "requests",
   "seen",
   "announced",
+  "versions",
+  "policies",
 ] as const;
 
 /** The SDK's table names, with the configured prefix applied. */

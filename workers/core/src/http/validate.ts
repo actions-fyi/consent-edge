@@ -1,6 +1,7 @@
 /**
  * Reading and validating request input with Valibot.
  */
+import { withoutReceived } from "@consentedge/schema";
 import type { Context } from "hono";
 import * as v from "valibot";
 import type { CoreEnv } from "../env.ts";
@@ -13,13 +14,7 @@ export interface InputIssue {
   message: string;
 }
 
-/**
- * A Valibot message without the value it quotes. The default messages end in "but received
- * <value>" or ": Received <value>"; that part is cut off.
- */
-export function withoutReceived(message: string): string {
-  return message.replace(/(?: but received|: Received) [\s\S]*$/, "");
-}
+export { withoutReceived };
 
 /**
  * Valibot issues as path and message, without what was received, so a response never repeats
