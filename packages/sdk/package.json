@@ -12,15 +12,28 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsgo --noEmit -p tsconfig.json",
+    "types": "wrangler types",
+    "typecheck": "wrangler types && tsgo --noEmit -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
-    "@consentedge/schema": "workspace:*"
+    "@consentedge/schema": "workspace:*",
+    "valibot": "catalog:"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "hono": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
+  },
+  "peerDependencies": {
+    "hono": "catalog:"
+  },
+  "peerDependenciesMeta": {
+    "hono": {
+      "optional": true
+    }
   }
 }
