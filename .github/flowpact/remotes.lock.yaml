@@ -39,6 +39,18 @@ remotes:
         issues: write
         id-token: write
         actions: read
+  actions-fyi/shared-workflows/.github/workflows/_cloudflare.yml@v4.2.0:
+    sha: 2c5a48607eee785221c47dd7dee9e462ba93d0cd
+    kind: workflow
+    inputs:
+      working-directory:
+        type: string
+        default: .
+    jobPermissions:
+      config:
+        contents: read
+      dry-run:
+        contents: read
   actions-fyi/shared-workflows/.github/workflows/_codeql.yml@v4.4.0:
     sha: 4223dbd6c8d9b4f7d899e5ab12f6ac2f742804d5
     kind: workflow
@@ -126,6 +138,12 @@ remotes:
       labels:
         contents: read
         issues: write
+  actions-fyi/shared-workflows/.github/workflows/_oxfmt.yml@v4.2.0:
+    sha: 2c5a48607eee785221c47dd7dee9e462ba93d0cd
+    kind: workflow
+    jobPermissions:
+      oxfmt:
+        contents: read
   actions-fyi/shared-workflows/.github/workflows/_pr-metadata.yml@v4.4.0:
     sha: 4223dbd6c8d9b4f7d899e5ab12f6ac2f742804d5
     kind: workflow
@@ -204,6 +222,27 @@ remotes:
       apply:
         contents: read
         issues: write
+  actions-fyi/shared-workflows/.github/workflows/_typescript.yml@v4.2.0:
+    sha: 2c5a48607eee785221c47dd7dee9e462ba93d0cd
+    kind: workflow
+    inputs:
+      scripts:
+        type: string
+        default: typecheck lint format:check build test
+      working-directory:
+        type: string
+        default: .
+      coverage-file:
+        type: string
+        default: coverage/cobertura-coverage.xml
+      coverage-language:
+        type: string
+        default: typescript
+    jobPermissions:
+      project:
+        contents: read
+      check:
+        contents: read
   actions-fyi/shared-workflows/.github/workflows/_zizmor.yml@v4.4.0:
     sha: 4223dbd6c8d9b4f7d899e5ab12f6ac2f742804d5
     kind: workflow
