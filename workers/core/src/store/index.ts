@@ -1,23 +1,37 @@
 /**
- * The store layer. The only place in core that may import Drizzle or touch the D1 binding.
- * Placeholder: opens the database and answers a liveness query.
+ * The store layer. The only place in core that may import Drizzle or touch the D1 binding
+ * (`pnpm lint` checks it). Everything else uses the {@link Store} interface.
  */
 import { sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
+import { appStore } from "./d1/apps.ts";
+import { openDb } from "./d1/db.ts";
+import { eventStore } from "./d1/events.ts";
+import { policyStore } from "./d1/policy.ts";
+import { archiveStore, requestStore, tokenStore } from "./d1/requests.ts";
+import { settingsStore } from "./d1/settings.ts";
+import type { Store } from "./store.ts";
 
-/** A handle on the deployment's store. */
-export interface Store {
-  /** Resolves to true when the database answers. */
-  ping(): Promise<boolean>;
-}
+export type * from "./store.ts";
+export type * from "./types.ts";
+export { PLACEMENT_POSITIONS, SECTION_OWNERS, StoreBusyError } from "./types.ts";
+export { ensureSchema, forgetSchema, MIGRATIONS } from "./migrate.ts";
+export type { Migration, MigrationEnv, SchemaReport } from "./migrate.ts";
+export { MigrationLock } from "./migration-lock.ts";
 
-/** Opens the store for the given Worker environment. */
+/** Opens the store for the given Worker environment. The schema must be current: see `ensureSchema`. */
 export function openStore(env: Pick<Env, "DB">): Store {
-  const db = drizzle(env.DB);
+  const db = openDb(env.DB);
   return {
     async ping() {
       const row = await db.get<{ ok: number }>(sql`select 1 as ok`);
       return row?.ok === 1;
     },
+    ...appStore(db),
+    ...policyStore(db),
+    ...eventStore(db),
+    ...settingsStore(db),
+    ...requestStore(db),
+    ...tokenStore(db),
+    ...archiveStore(db),
   };
 }

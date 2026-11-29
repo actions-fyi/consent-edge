@@ -3,5 +3,15 @@
   "compilerOptions": {
     "types": ["./worker-configuration.d.ts", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src", "test", "vitest.config.ts", "worker-configuration.d.ts"]
+  "include": [
+    "src",
+    "test",
+    "bench",
+    "scripts",
+    "drizzle.config.ts",
+    "vitest.config.ts",
+    "vitest.bench.config.ts",
+    "vitest.shared.ts",
+    "worker-configuration.d.ts"
+  ]
 }

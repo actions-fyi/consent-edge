@@ -1,9 +1,8 @@
-import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { coreTestPlugin } from "./vitest.shared.ts";
 
-// Tests run inside workerd against real local bindings. No fakes for bindings.
 export default defineConfig({
-  plugins: [cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" } })],
+  plugins: [coreTestPlugin()],
   test: {
     include: ["test/**/*.test.ts"],
   },

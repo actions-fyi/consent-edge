@@ -6,12 +6,22 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "types": "wrangler types",
-    "typecheck": "wrangler types && tsgo --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "dev": "pnpm run build && wrangler dev",
+    "types": "wrangler types --strict-vars false",
+    "db:generate": "drizzle-kit generate && node scripts/bundle-migrations.mjs && oxfmt src/store/migrations.generated.json",
+    "db:bundle": "node scripts/bundle-migrations.mjs && oxfmt src/store/migrations.generated.json",
+    "db:check": "node scripts/bundle-migrations.mjs --check",
+    "typecheck": "wrangler types --strict-vars false && tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p e2e/tsconfig.json && svelte-check --workspace dashboard --tsconfig tsconfig.json --threshold warning --fail-on-warnings",
+    "test": "node scripts/bundle-migrations.mjs --check && pnpm run build && vitest run && vitest run --config dashboard/vitest.config.ts",
+    "bench": "vitest run --config vitest.bench.config.ts",
+    "plugins:generate": "node scripts/generate-plugins.mjs",
+    "deploy": "pnpm run build && node scripts/deploy.mjs",
+    "build": "vite build --mode admin && vite build --mode user",
+    "build:watch": "vite build --mode admin --watch & vite build --mode user --watch",
+    "test:e2e": "pnpm run build && playwright test --trace off"
   },
   "dependencies": {
+    "@consentedge/plugin-api": "workspace:*",
     "@consentedge/schema": "workspace:*",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",
@@ -19,9 +29,17 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
+    "@internationalized/date": "catalog:",
+    "@playwright/test": "catalog:",
+    "@sveltejs/vite-plugin-svelte": "catalog:",
+    "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "bits-ui": "catalog:",
     "drizzle-kit": "catalog:",
+    "svelte": "catalog:",
+    "svelte-check": "catalog:",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"
   }

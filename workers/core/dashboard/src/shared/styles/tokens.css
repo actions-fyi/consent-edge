@@ -1,0 +1,88 @@
+/*
+ * The token set of both dashboards. Light is the default; dark follows the system setting.
+ * Text and control colours keep a contrast of at least 4.5:1 on their backgrounds in both schemes.
+ */
+:root {
+  color-scheme: light dark;
+
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --text-s: 0.8125rem;
+  --text-m: 0.9375rem;
+  --text-l: 1.125rem;
+  --text-xl: 1.5rem;
+  --line: 1.5;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+
+  --radius: 6px;
+  --radius-l: 10px;
+  --measure: 68ch;
+  --page: 72rem;
+
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --surface-2: #f0f0ec;
+  --border: #d5d5cf;
+  --border-strong: #8c8c84;
+  --text: #1c1d1a;
+  --text-muted: #55574f;
+  --accent: #1f5f4b;
+  --accent-text: #ffffff;
+  --accent-soft: #e2efe9;
+  --focus: #0b57d0;
+
+  --ok: #1a6b3c;
+  --ok-soft: #e1f2e6;
+  --warn: #7a4b00;
+  --warn-soft: #fbefcf;
+  --danger: #a3261d;
+  --danger-soft: #fbe4e1;
+  --info: #1d4f91;
+  --info-soft: #e3edfa;
+
+  --added: #dff3e2;
+  --added-strong: #a9dcb3;
+  --removed: #fbe1de;
+  --removed-strong: #f0aaa3;
+
+  --shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 4px 16px rgb(0 0 0 / 8%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151614;
+    --surface: #1e201d;
+    --surface-2: #272a26;
+    --border: #3b3e38;
+    --border-strong: #7d8178;
+    --text: #ecede8;
+    --text-muted: #b1b4aa;
+    --accent: #7fd1b3;
+    --accent-text: #0d1f18;
+    --accent-soft: #1f342c;
+    --focus: #9ec3ff;
+
+    --ok: #8fd9a8;
+    --ok-soft: #1c3324;
+    --warn: #f0c36a;
+    --warn-soft: #3a2e12;
+    --danger: #ff9d94;
+    --danger-soft: #40201d;
+    --info: #9ec3ff;
+    --info-soft: #1c2c44;
+
+    --added: #1c3324;
+    --added-strong: #2f5a3c;
+    --removed: #40201d;
+    --removed-strong: #713a34;
+
+    --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 4px 16px rgb(0 0 0 / 50%);
+  }
+}

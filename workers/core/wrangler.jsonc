@@ -1,22 +1,110 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Generic configuration. Deployment values come from CONSENTEDGE_* build variables.
+  // Generic configuration. Deployment values come from CONSENTEDGE_* build variables: the IDs
+  // below are placeholders for local development and tests, and the deploy step replaces them.
   "name": "consentedge-core",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    // The two dashboards, built by `pnpm build` into dist/client/admin and dist/client/user.
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    // The Worker answers every request and reads the files through the binding
+    // (src/routes/dashboards.ts): the admin tree is bound to ADMIN_HOSTNAME there, and both trees
+    // get their security headers.
+    "run_worker_first": true,
+    "not_found_handling": "none",
+  },
   "observability": {
     // Consent tooling must not collect IP addresses by accident.
     "logs": { "enabled": true, "invocation_logs": false },
+  },
+  "vars": {
+    // Core's own origin: the `aud` of app tokens and the `iss` of what core signs. Empty means
+    // "the origin of the request", which is right for a single hostname.
+    "CORE_ORIGIN": "",
+    // Skew window of protocol section 6, in seconds.
+    "SKEW_WINDOW_SECONDS": "300",
+    // Lifetime of entitlement tokens, in seconds.
+    "ENTITLEMENT_TOKEN_TTL_SECONDS": "60",
+    // How long an app's key set is cached, in seconds (60 or more: the KV minimum).
+    "JWKS_CACHE_TTL_SECONDS": "300",
+    // Retired public keys of core that are still published, as a JWKS document. Empty for none.
+    "RETIRED_PUBLIC_KEYS": "",
+    // Lifetime of the session core issues to a user for an identity token, in seconds.
+    "USER_SESSION_TTL_SECONDS": "900",
+    // Admin API: a Cloudflare Access JWT or an OIDC ID token. All three must be set, or the
+    // admin API refuses every request. For Access: the team domain
+    // (https://<team>.cloudflareaccess.com), the application's AUD tag, and
+    // https://<team>.cloudflareaccess.com/cdn-cgi/access/certs.
+    "ADMIN_JWT_ISSUER": "",
+    "ADMIN_JWT_AUDIENCE": "",
+    "ADMIN_JWKS_URL": "",
+    // If set, the admin API answers on this hostname only, so that Access covers it completely.
+    "ADMIN_HOSTNAME": "",
+    // CI tokens for manifest submission. Empty means GitHub Actions
+    // (https://token.actions.githubusercontent.com); the audience defaults to core's origin.
+    "CI_OIDC_ISSUER": "",
+    "CI_OIDC_JWKS_URL": "",
+    "CI_OIDC_AUDIENCE": "",
+    // Events older than this many days are written to the archive bucket. Empty or 0: off.
+    "ARCHIVE_AFTER_DAYS": "",
+  },
+  "triggers": {
+    // Publishes due policy versions, polls open requests, archives, forgets expired token IDs.
+    "crons": ["*/5 * * * *"],
+  },
+  "secrets": {
+    // SIGNING_KEY: core's Ed25519 private key as a JWK (JSON). Its public half is published at
+    // /.well-known/jwks.json.
+    "required": ["SIGNING_KEY"],
   },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "consentedge",
-      // Placeholder for local development and tests. A deployment sets its own ID, because a
-      // database created automatically has no jurisdiction.
+      // A deployment sets its own ID, because a database created automatically has no
+      // jurisdiction.
       "database_id": "00000000-0000-0000-0000-000000000000",
+      // Core applies these itself at runtime (see src/store/migrate.ts); the setting only keeps
+      // `wrangler d1 migrations` pointed at the same files.
       "migrations_dir": "drizzle",
     },
+  ],
+  "durable_objects": {
+    "bindings": [
+      // Serialises schema migration across isolates.
+      { "name": "MIGRATION_LOCK", "class_name": "MigrationLock" },
+      // Serialises the publication of policy versions.
+      { "name": "PUBLISH_LOCK", "class_name": "PublishLock" },
+    ],
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["MigrationLock"] },
+    { "tag": "v2", "new_sqlite_classes": ["PublishLock"] },
+  ],
+  "kv_namespaces": [
+    // Caches only (app key sets). Nothing in it is a record.
+    { "binding": "CACHE", "id": "00000000000000000000000000000000" },
+  ],
+  "queues": {
+    "producers": [
+      { "binding": "WEBHOOK_QUEUE", "queue": "consentedge-webhooks" },
+      { "binding": "WEBHOOK_DLQ", "queue": "consentedge-webhooks-dlq" },
+    ],
+    "consumers": [
+      {
+        "queue": "consentedge-webhooks",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 8,
+        "dead_letter_queue": "consentedge-webhooks-dlq",
+      },
+    ],
+  },
+  "r2_buckets": [
+    // Archive of old events, and exports.
+    { "binding": "ARCHIVE", "bucket_name": "consentedge-archive" },
   ],
 }

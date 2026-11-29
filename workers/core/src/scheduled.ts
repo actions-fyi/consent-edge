@@ -1,0 +1,85 @@
+/**
+ * The scheduled work of core (protocol §5: "`published` at `effectiveAt`"; legal rule R1;
+ * architecture: "R2: archive of old events").
+ */
+import { toTimestamp } from "@consentedge/schema";
+import { archiveOldEvents } from "./archive/archive.ts";
+import { readConfig } from "./config.ts";
+import { defaultDeps } from "./deps.ts";
+import type { Deps } from "./env.ts";
+import { publishBehindLock } from "./policy/publish-lock.ts";
+import { pollOpenRequests } from "./requests/service.ts";
+import { ensureSchema, openStore } from "./store/index.ts";
+
+/** What one scheduled run did. */
+export interface ScheduledReport {
+  /** IDs of the policy versions published. */
+  published: string[];
+  /** Requests whose status changed after asking their app. Null if core has no origin to sign with. */
+  requestsChanged: number | null;
+  /** Log segments written to the archive. */
+  archived: number;
+  /** Expired token IDs forgotten. */
+  tokensForgotten: number;
+}
+
+/** Runs a job; a job that throws yields `fallback`, and the next run tries again. */
+async function quietly<T>(job: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await job();
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Runs the scheduled jobs once, each on its own: a failing job does not stop the others, and the
+ * next run tries again.
+ *
+ * 1. Publishes the approved policy versions that are due, behind the publish lock.
+ * 2. Asks the apps about the requests they are working on.
+ * 3. Writes old stretches of the log to the archive, if `ARCHIVE_AFTER_DAYS` is set.
+ * 4. Forgets the IDs of identity tokens that have expired.
+ */
+export async function runScheduled(
+  env: Env,
+  now: number = Date.now(),
+  deps: Deps = defaultDeps(),
+): Promise<ScheduledReport> {
+  await ensureSchema(env);
+  const store = openStore(env);
+  // There is no request to take an origin from: `CORE_ORIGIN` must name it.
+  const origin = (env.CORE_ORIGIN ?? "").trim().replace(/\/+$/, "");
+  const config = readConfig(env, origin === "" ? "https://core.invalid" : origin);
+  const published = await quietly(() => publishBehindLock(env, now), []);
+  const requestsChanged =
+    origin === ""
+      ? null
+      : await quietly(
+          () =>
+            pollOpenRequests({
+              store,
+              queue: env.WEBHOOK_QUEUE,
+              now,
+              skewWindowMs: config.skewWindowMs,
+              env,
+              deps: { ...deps, now: () => now },
+              origin,
+            }),
+          0,
+        );
+  const archived = await quietly(
+    async () =>
+      (
+        await archiveOldEvents({
+          store,
+          bucket: env.ARCHIVE,
+          now,
+          afterDays: config.archiveAfterDays,
+        })
+      ).length,
+    0,
+  );
+  const tokensForgotten = await quietly(() => store.forgetExpiredTokens(toTimestamp(now)), 0);
+  return { published, requestsChanged, archived, tokensForgotten };
+}

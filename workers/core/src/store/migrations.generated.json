@@ -1,0 +1,44 @@
+[
+  {
+    "tag": "0000_initial",
+    "when": 1795954751471,
+    "hash": "b521d8ba7afd5c3e945337d5b8bac2f0586f3debfe4678b8e45939ec42a0d7c9",
+    "statements": [
+      "CREATE TABLE `apps` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`jwks_url` text NOT NULL,\n\t`base_url` text,\n\t`ci_trust` text DEFAULT '[]' NOT NULL,\n\t`created_at` text NOT NULL,\n\t`updated_at` text NOT NULL\n);",
+      "CREATE TABLE `digest_buckets` (\n\t`app` text NOT NULL,\n\t`bucket` integer NOT NULL,\n\t`digest` text NOT NULL,\n\t`subjects` integer NOT NULL,\n\t`updated_at` text NOT NULL,\n\tPRIMARY KEY(`app`, `bucket`)\n);",
+      "CREATE TABLE `digests` (\n\t`app` text NOT NULL,\n\t`bucket` integer NOT NULL,\n\t`subject` text NOT NULL,\n\t`digest` text NOT NULL,\n\t`events` integer NOT NULL,\n\t`updated_at` text NOT NULL,\n\tPRIMARY KEY(`app`, `bucket`, `subject`)\n);",
+      "CREATE TABLE `events` (\n\t`seq` integer PRIMARY KEY NOT NULL,\n\t`id` text NOT NULL,\n\t`app` text NOT NULL,\n\t`subject` text NOT NULL,\n\t`type` text NOT NULL,\n\t`purpose` text,\n\t`document` text,\n\t`request` text,\n\t`occurred_at` text NOT NULL,\n\t`received_at` text NOT NULL,\n\t`body` text NOT NULL,\n\t`prev_hash` text NOT NULL,\n\t`entry_hash` text NOT NULL\n);",
+      "CREATE UNIQUE INDEX `events_app_id` ON `events` (`app`,`id`);",
+      "CREATE INDEX `events_app_subject` ON `events` (`app`,`subject`,`occurred_at`,`id`);",
+      "CREATE TABLE `grants` (\n\t`app` text NOT NULL,\n\t`subject` text NOT NULL,\n\t`purpose` text NOT NULL,\n\t`state` text NOT NULL,\n\t`revision` integer NOT NULL,\n\t`event` text NOT NULL,\n\t`occurred_at` text NOT NULL,\n\t`updated_at` text NOT NULL,\n\tPRIMARY KEY(`app`, `subject`, `purpose`)\n);",
+      "CREATE TABLE `manifests` (\n\t`hash` text PRIMARY KEY NOT NULL,\n\t`app` text NOT NULL,\n\t`commit` text NOT NULL,\n\t`body` text NOT NULL,\n\t`tier` text,\n\t`minimum_tier` text,\n\t`submitted_at` text NOT NULL,\n\t`published_at` text\n);",
+      "CREATE INDEX `manifests_app_published` ON `manifests` (`app`,`published_at`);",
+      "CREATE TABLE `policy_versions` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`app` text NOT NULL,\n\t`document` text NOT NULL,\n\t`locale` text NOT NULL,\n\t`region` text NOT NULL,\n\t`manifest` text NOT NULL,\n\t`body` text NOT NULL,\n\t`state` text NOT NULL,\n\t`tier` text NOT NULL,\n\t`revision` integer NOT NULL,\n\t`effective_at` text NOT NULL,\n\t`created_at` text NOT NULL,\n\t`approved_at` text,\n\t`approved_by` text,\n\t`published_at` text,\n\t`rejected_at` text\n);",
+      "CREATE INDEX `policy_versions_app_document` ON `policy_versions` (`app`,`document`,`state`);",
+      "CREATE INDEX `policy_versions_state_effective` ON `policy_versions` (`state`,`effective_at`);",
+      "CREATE TABLE `purpose_settings` (\n\t`purpose` text PRIMARY KEY NOT NULL,\n\t`enabled` integer NOT NULL,\n\t`updated_at` text NOT NULL\n);",
+      "CREATE TABLE `purposes` (\n\t`app` text NOT NULL,\n\t`purpose` text NOT NULL,\n\t`first_manifest` text NOT NULL,\n\t`created_at` text NOT NULL,\n\tPRIMARY KEY(`app`, `purpose`)\n);",
+      "CREATE TABLE `requests` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`app` text NOT NULL,\n\t`subject` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`purpose` text,\n\t`status` text NOT NULL,\n\t`deadline` text NOT NULL,\n\t`app_request_id` text,\n\t`event` text,\n\t`completion_event` text,\n\t`created_at` text NOT NULL,\n\t`updated_at` text NOT NULL,\n\t`completed_at` text\n);",
+      "CREATE INDEX `requests_app_subject` ON `requests` (`app`,`subject`);",
+      "CREATE INDEX `requests_status_deadline` ON `requests` (`status`,`deadline`);",
+      "CREATE TABLE `sections` (\n\t`hash` text PRIMARY KEY NOT NULL,\n\t`text` text NOT NULL,\n\t`owner` text NOT NULL,\n\t`app` text,\n\t`created_at` text NOT NULL\n);",
+      "CREATE TABLE `settings` (\n\t`key` text PRIMARY KEY NOT NULL,\n\t`value` text NOT NULL,\n\t`updated_at` text NOT NULL\n);"
+    ]
+  },
+  {
+    "tag": "0001_policy_requests",
+    "when": 1795957203030,
+    "hash": "c908c10f94b751b7a3c2cb7dd857067c7056e5c9740a5269e5932f38eeecbb33",
+    "statements": [
+      "CREATE TABLE `archive_segments` (\n\t`from_seq` integer PRIMARY KEY NOT NULL,\n\t`to_seq` integer NOT NULL,\n\t`prev_hash` text NOT NULL,\n\t`head_hash` text NOT NULL,\n\t`object_key` text NOT NULL,\n\t`object_hash` text NOT NULL,\n\t`archived_at` text NOT NULL\n);",
+      "CREATE TABLE `section_placements` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`owner` text NOT NULL,\n\t`app` text,\n\t`document` text NOT NULL,\n\t`locale` text,\n\t`regions` text,\n\t`position` text NOT NULL,\n\t`sort` integer NOT NULL,\n\t`hash` text NOT NULL,\n\t`created_at` text NOT NULL,\n\t`updated_at` text NOT NULL\n);",
+      "CREATE INDEX `section_placements_document` ON `section_placements` (`document`);",
+      "CREATE TABLE `seen_tokens` (\n\t`key` text PRIMARY KEY NOT NULL,\n\t`expires_at` text NOT NULL\n);",
+      "CREATE INDEX `seen_tokens_expires` ON `seen_tokens` (`expires_at`);",
+      "ALTER TABLE `policy_versions` ADD `rejected_by` text;",
+      "ALTER TABLE `sections` ADD `source` text;",
+      "CREATE INDEX `events_subject` ON `events` (`subject`,`seq`);",
+      "CREATE INDEX `events_received` ON `events` (`received_at`);"
+    ]
+  }
+]
