@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "privacy/stores.yaml: every place data rests",
+  "type": "object",
+  "properties": {
+    "stores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*:[A-Za-z0-9._/-]+$",
+            "maxLength": 128
+          },
+          "subjectKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "items": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)*$",
+              "maxLength": 128
+            },
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "derivedFrom": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]*:[A-Za-z0-9._/-]+$",
+              "maxLength": 128
+            },
+            "minItems": 1
+          }
+        },
+        "required": ["id", "items"],
+        "additionalProperties": false
+      },
+      "description": "Stores, each with the data items it holds and the purposes of every item."
+    }
+  },
+  "required": ["stores"],
+  "additionalProperties": false
+}

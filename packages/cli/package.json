@@ -1,26 +1,42 @@
 {
   "name": "@consentedge/cli",
   "version": "0.0.0",
-  "description": "Repo tooling: check, build and push declarations",
+  "description": "Repo tooling: init, check, build and push declarations",
   "license": "Apache-2.0",
+  "bin": {
+    "consentedge": "./bin/consentedge.js"
+  },
   "files": [
+    "bin",
+    "dist",
+    "schemas",
     "src"
   ],
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./schemas/*": "./schemas/*"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "schemas": "node scripts/generate-schemas.ts",
     "typecheck": "tsgo --noEmit -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
-    "@consentedge/schema": "workspace:*"
+    "@consentedge/schema": "workspace:*",
+    "valibot": "catalog:",
+    "yaml": "catalog:"
   },
   "devDependencies": {
+    "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "@valibot/to-json-schema": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.18"
   }
 }

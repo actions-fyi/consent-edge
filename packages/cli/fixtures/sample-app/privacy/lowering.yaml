@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=../../../schemas/lowering.schema.json
+# Processors whose output carries a weaker label than their input. Each new one is flagged for
+# review.
+lowering:
+  - processor: stats.count-users
+    to: aggregate
+    reason: Count only, no identifiers

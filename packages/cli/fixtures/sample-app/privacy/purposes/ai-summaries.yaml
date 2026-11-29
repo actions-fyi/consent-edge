@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=../../../../schemas/purpose.schema.json
+# example/ai-summaries: summaries of an organisation's commits, written by a language model.
+# The data is the organisation's and confidential; the organisation accepts the terms.
+class: confidential
+owner: organisation
+instrument: confidentiality_terms
+optional: true
+revision: 2
+data:
+  repo.commit_titles: [use, share]
+  repo.summary: [store]
+recipients: [anthropic]
+retention: P90D
+routes:
+  - /api/summaries/*
+section: sections/ai-summaries.md
