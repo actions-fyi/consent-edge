@@ -98,6 +98,39 @@ export class GraphBuilder {
     return handle;
   }
 
+  /**
+   * Says that the analysis loses the data at a node: it keeps no label from then on, so that it
+   * is reported.
+   */
+  lose(handle: string, note: string): void {
+    const pending = this.#nodes.get(handle);
+    if (pending) pending.opaque ??= note;
+  }
+
+  /**
+   * The nodes that data reaches which their own declaration does not cover: a declaration's
+   * code, store or host that takes data labelled with a declaration it does not depend on.
+   * `reach` gives a declaration and everything it depends on.
+   */
+  outsideReach(
+    reach: (declaration: string) => readonly string[],
+  ): { site: ts.Node; own: string[]; label: string }[] {
+    const labels = this.#labels();
+    const found: { site: ts.Node; own: string[]; label: string }[] = [];
+    for (const [handle, pending] of this.#nodes) {
+      if (pending.spec.kind === "input" || pending.opaque !== undefined) continue;
+      if (pending.labels.size === 0) continue;
+      const allowed = new Set(pending.labels);
+      for (const own of pending.labels) for (const label of reach(own)) allowed.add(label);
+      for (const label of [...(labels.get(handle) ?? [])].toSorted()) {
+        if (!allowed.has(label)) {
+          found.push({ site: pending.site, own: [...pending.labels].toSorted(), label });
+        }
+      }
+    }
+    return found;
+  }
+
   /** Adds edges from every node of `from` to `to`. */
   edges(from: Iterable<string>, to: string): void {
     for (const source of from) {

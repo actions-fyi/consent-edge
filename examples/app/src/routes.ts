@@ -110,7 +110,8 @@ app.post("/session/end", async (c) => {
   return seeOther("/", sessionEndCookie(isSecure(c.req.url)));
 });
 
-// Who is signed in, and which features may run. No personal data, so no consent is needed.
+// Who is signed in, and which features may run. The customer number is data of `account` (the
+// `identity` option). That declaration is required, so no consent is needed.
 app.get("/api/me", async () => {
   const who = signedIn();
   return respond({

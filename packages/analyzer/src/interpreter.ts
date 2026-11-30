@@ -25,7 +25,6 @@ import {
 } from "./sdk-api.ts";
 import { literal, memberName, readStore } from "./stores.ts";
 import {
-  dataOf,
   EMPTY,
   fingerprint,
   ofNodes,
@@ -72,7 +71,9 @@ export interface AnalyzerProblem {
     /** A function that calls the SDK or reads around it, and that no entry was seen to reach. */
     | "unreached_code"
     /** A route whose handler is no function the analysis can follow. */
-    | "route_without_handler";
+    | "route_without_handler"
+    /** Data reaches a declaration's code or store that the declaration does not depend on. */
+    | "label_outside_reach";
   /** Path relative to the project root, with forward slashes. */
   file: string;
   line: number;
@@ -112,6 +113,8 @@ interface Frame {
   env: Map<ts.Node, Value>;
   step: Step | undefined;
   returns: Value;
+  /** What the code threw and did not catch: it goes to the frame that called it. */
+  thrown: Value;
   effects: Effects;
   /**
    * Set while the app's session callback is followed: the declaration the app keeps identities
@@ -131,6 +134,8 @@ const MAX_CALLEE = 64;
 /** A loop is read twice, so that what a later statement binds reaches an earlier one. */
 const LOOP_PASSES = 2;
 
+/** The members of a router's context that build the response from what they are given. */
+const CONTEXT_RESPONSES = new Set(["json", "text", "html", "body", "newResponse"]);
 const REQUEST_BODY = new Set(["json", "text", "formData", "arrayBuffer", "blob", "bytes", "body"]);
 const ROUTER_REQUEST: Readonly<Record<string, InputSource>> = {
   json: "body",
@@ -229,7 +234,16 @@ export class Interpreter {
   readonly #moduleDone = new Set<ts.Node>();
   readonly #escaped = new Map<ts.Node, Value>();
   readonly #returns = new Map<Fn, Value>();
-  readonly #cache = new Map<string, { returns: Value; effects: Effects }>();
+  readonly #cache = new Map<string, { returns: Value; thrown: Value; effects: Effects }>();
+  /**
+   * What was written into objects after they were made, per object (`Value.objs`): by member
+   * name, and `rest` for a write without a known name (`list.push(x)`, `map.set(k, x)`).
+   */
+  readonly #heap = new Map<ts.Node, { props: Map<string, Value>; rest: Value }>();
+  /** What handlers keep in a router's context (`c.set`), for the handlers that read it. */
+  #context: Value = EMPTY;
+  /** Counts the writes that added something to {@link #heap} or {@link #context}. */
+  #written = 0;
   /** The `identity` option of the app's `withConsentedge`, once it was read. */
   #identity: string | undefined;
   /** Every function whose body was followed at least once. */
@@ -268,7 +282,142 @@ export class Interpreter {
     frame.identity = options.identity;
     for (const fn of handler.fns) this.#invoke(fn, args, fill);
     this.#stack.pop();
+    // A value thrown out of the entry leaves the code the analysis follows.
+    for (const handle of frame.thrown.nodes) {
+      this.builder.lose(
+        handle,
+        "The value is thrown out of its handler: where it goes is not in the graph",
+      );
+    }
     return frame.effects;
+  }
+
+  /**
+   * How much was written into objects so far. While a pass over all entries raises it, an entry
+   * followed earlier may have read an object before another wrote into it: follow them again.
+   */
+  get written(): number {
+    return this.#written;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Objects: what is written into them after they were made
+  // ---------------------------------------------------------------------------------------------
+
+  /** What was written into the objects a value may be: into the member `name`, or anywhere. */
+  #held(target: Value, name?: string): Value {
+    let out = EMPTY;
+    for (const obj of target.objs) {
+      const cell = this.#heap.get(obj);
+      if (!cell) continue;
+      const named =
+        name === undefined ? union(...cell.props.values()) : (cell.props.get(name) ?? EMPTY);
+      out = union(out, cell.rest, named);
+    }
+    return out;
+  }
+
+  /**
+   * Only the data of a value: its nodes, those of its members, and those of everything that
+   * was written into the objects it may be, however deep.
+   */
+  #data(input: Value): Value {
+    if (input.objs.length === 0 && !input.props) {
+      return input.nodes.size === 0 ? EMPTY : value({ nodes: input.nodes });
+    }
+    const nodes = new Set<string>();
+    const seen = new Set<ts.Node>();
+    const visit = (part: Value): void => {
+      for (const node of part.nodes) nodes.add(node);
+      for (const member of part.props?.values() ?? []) visit(member);
+      for (const obj of part.objs) {
+        if (seen.has(obj)) continue;
+        seen.add(obj);
+        const cell = this.#heap.get(obj);
+        if (!cell) continue;
+        visit(cell.rest);
+        for (const member of cell.props.values()) visit(member);
+      }
+    };
+    visit(input);
+    return nodes.size === 0 ? EMPTY : value({ nodes });
+  }
+
+  /** Writes a value into the objects `target` may be: into the member `name`, or without one. */
+  #put(target: Value, name: string | undefined, added: Value): void {
+    if (added === EMPTY) return;
+    for (const obj of target.objs) {
+      const cell = this.#heap.get(obj) ?? { props: new Map<string, Value>(), rest: EMPTY };
+      this.#heap.set(obj, cell);
+      const before = name === undefined ? cell.rest : (cell.props.get(name) ?? EMPTY);
+      const after = union(before, added);
+      if (fingerprint(after) === fingerprint(before)) continue;
+      if (name === undefined) cell.rest = after;
+      else cell.props.set(name, after);
+      this.#written++;
+    }
+  }
+
+  /**
+   * A write into what `receiver` is: `holder.v = x`, `list.push(x)`. When the analysis saw the
+   * object being made, the object keeps the value, whatever variable it is reached through.
+   * Otherwise the variable at the root of `target` carries the data from now on.
+   */
+  #write(target: ts.Expression, receiver: Value, name: string | undefined, added: Value): void {
+    if (receiver.objs.length > 0) {
+      this.#put(receiver, name, added);
+      return;
+    }
+    const data = this.#data(added);
+    if (data === EMPTY) return;
+    let root = skip(target);
+    while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) {
+      root = skip(root.expression);
+    }
+    if (ts.isIdentifier(root)) this.#assignName(root, data);
+  }
+
+  /** The object `this` is where it is written: the class, or the object literal of the method. */
+  #self(node: ts.Node): Value {
+    for (let current = node.parent; current; current = current.parent) {
+      if (ts.isClassLike(current)) return value({ objs: [current] });
+      if (ts.isFunctionLike(current) && !ts.isArrowFunction(current)) {
+        const owner = current.parent;
+        return ts.isClassLike(owner) || ts.isObjectLiteralExpression(owner)
+          ? value({ objs: [owner] })
+          : EMPTY;
+      }
+    }
+    return EMPTY;
+  }
+
+  /** A class of the project and the classes of the project it extends. */
+  #classes(declared: ts.ClassLikeDeclaration): ts.Node[] {
+    const found: ts.Node[] = [];
+    let current: ts.ClassLikeDeclaration | undefined = declared;
+    while (current && !found.includes(current)) {
+      found.push(current);
+      const base: ts.Expression | undefined = current.heritageClauses?.find(
+        (clause) => clause.token === ts.SyntaxKind.ExtendsKeyword,
+      )?.types[0]?.expression;
+      const next: ts.Declaration | undefined =
+        base && ts.isIdentifier(base) ? this.#declarationOf(base) : undefined;
+      current = next && ts.isClassLike(next) ? next : undefined;
+    }
+    return found;
+  }
+
+  /** An output `response` for what is put into a response the code builds by itself. */
+  #response(site: ts.Node, sent: readonly Value[]): void {
+    const data = this.#data(union(...sent));
+    if (data === EMPTY) return;
+    const handle = this.#node(site, {
+      kind: "output",
+      key: "response",
+      labels: [],
+      sink: "response",
+    });
+    this.builder.edges(data.nodes, handle);
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -282,6 +431,7 @@ export class Interpreter {
       env,
       step,
       returns: EMPTY,
+      thrown: EMPTY,
       effects: noEffects(),
     };
     this.#stack.push(frame);
@@ -441,6 +591,7 @@ export class Interpreter {
           const member = bound.props?.get(text);
           inner = union(
             member ?? value({ nodes: bound.nodes, external: bound.external }),
+            this.#held(bound, text),
             bound.raw.size > 0 ? this.#rawMember(bound.raw, text, element) : EMPTY,
           );
         }
@@ -452,7 +603,64 @@ export class Interpreter {
 
   #assign(target: ts.Expression, assigned: Value): void {
     const left = skip(target);
-    if (!ts.isIdentifier(left)) return;
+    if (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) {
+      // A member of an object: `holder.v = x`, `list[0] = x`.
+      const receiver = this.#eval(left.expression);
+      let name: string | undefined;
+      if (ts.isPropertyAccessExpression(left)) {
+        name = left.name.text;
+      } else {
+        name = literal(left.argumentExpression);
+        if (name === undefined) this.#eval(left.argumentExpression);
+      }
+      this.#write(left.expression, receiver, name, assigned);
+      return;
+    }
+    if (ts.isBinaryExpression(left) && left.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      // A default inside a destructuring assignment: `[a = 1] = list`.
+      this.#assign(left.left, union(assigned, this.#eval(left.right)));
+      return;
+    }
+    if (ts.isArrayLiteralExpression(left)) {
+      // `[a, b] = list`: each target may be any element.
+      const each = union(
+        value({ nodes: assigned.nodes, objs: assigned.objs, external: assigned.external }),
+        this.#held(assigned),
+      );
+      for (const element of left.elements) {
+        if (ts.isOmittedExpression(element)) continue;
+        this.#assign(ts.isSpreadElement(element) ? element.expression : element, each);
+      }
+      return;
+    }
+    if (ts.isObjectLiteralExpression(left)) {
+      // `({ a, b: c } = object)`: each target is the member of that name.
+      const member = (name: string | undefined): Value =>
+        name === undefined
+          ? assigned
+          : union(
+              assigned.props?.get(name) ??
+                value({ nodes: assigned.nodes, external: assigned.external }),
+              this.#held(assigned, name),
+            );
+      for (const property of left.properties) {
+        if (ts.isShorthandPropertyAssignment(property)) {
+          const picked = member(property.name.text);
+          const initial = property.objectAssignmentInitializer;
+          this.#assignName(property.name, initial ? union(picked, this.#eval(initial)) : picked);
+        } else if (ts.isPropertyAssignment(property)) {
+          this.#assign(property.initializer, member(memberName(property.name)));
+        } else if (ts.isSpreadAssignment(property)) {
+          this.#assign(property.expression, assigned);
+        }
+      }
+      return;
+    }
+    if (ts.isIdentifier(left)) this.#assignName(left, assigned);
+  }
+
+  /** Adds a value to what a variable or parameter is bound to. */
+  #assignName(left: ts.Identifier, assigned: Value): void {
     const declaration = this.#declarationOf(left);
     if (
       !declaration ||
@@ -510,6 +718,33 @@ export class Interpreter {
       this.#eval(node.expression);
       return;
     }
+    if (ts.isThrowStatement(node)) {
+      // A thrown value goes to the `catch` around it, in this function or in one that called it.
+      const thrown = this.#eval(node.expression);
+      const data = this.#data(thrown);
+      if (data !== EMPTY) {
+        const handle = this.#node(node, { kind: "step", key: "throw", labels: [] });
+        this.builder.edges(data.nodes, handle);
+        frame.thrown = union(frame.thrown, ofNodes(handle));
+      }
+      return;
+    }
+    if (ts.isTryStatement(node)) {
+      const outer = frame.thrown;
+      frame.thrown = EMPTY;
+      this.#walk(node.tryBlock);
+      const caught = frame.thrown;
+      frame.thrown = outer;
+      if (node.catchClause) {
+        const variable = node.catchClause.variableDeclaration;
+        if (variable) this.#bind(variable.name, caught, frame.env);
+        this.#walk(node.catchClause.block);
+      } else {
+        frame.thrown = union(outer, caught);
+      }
+      if (node.finallyBlock) this.#walk(node.finallyBlock);
+      return;
+    }
     if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
       const iterated = this.#eval(node.expression);
       if (ts.isVariableDeclarationList(node.initializer)) {
@@ -535,6 +770,7 @@ export class Interpreter {
       return value({ fns: [{ node }] });
     }
     if (ts.isClassExpression(node)) return EMPTY;
+    if (node.kind === ts.SyntaxKind.ThisKeyword) return this.#self(node);
     if (ts.isCallExpression(node)) return this.#call(node);
     if (ts.isNewExpression(node)) return this.#construct(node);
     if (ts.isPropertyAccessExpression(node)) {
@@ -553,10 +789,19 @@ export class Interpreter {
       return union(
         receiver.raw.has("env") ? this.#rawMember(new Set(["env"]), "*", node) : EMPTY,
         value({ nodes: receiver.nodes, raw: receiver.raw, external: receiver.external }),
+        this.#held(receiver),
         element,
       );
     }
     if (ts.isObjectLiteralExpression(node)) return this.#object(node);
+    if (ts.isArrayLiteralExpression(node)) {
+      // A list is an object: what is pushed into it later is found through every name it has.
+      let list = value({ objs: [node] });
+      this.#children(node, (child) => {
+        list = union(list, this.#eval(child));
+      });
+      return list;
+    }
     if (ts.isStringLiteralLike(node)) {
       // A media type of HTML, as in "text/html; charset=utf-8"; not "text/plain".
       if (/^text\/html\b/i.test(node.text)) this.#frame().effects.page = true;
@@ -613,7 +858,7 @@ export class Interpreter {
       if (name !== undefined) props.set(name, entry);
       all = union(all, entry);
     }
-    return { ...value({ nodes: all.nodes }), props };
+    return { ...value({ nodes: all.nodes, objs: [node] }), props };
   }
 
   /** A function of the project, with its marker when a decorator ties it to a declaration. */
@@ -632,7 +877,11 @@ export class Interpreter {
   }
 
   #member(receiver: Value, name: string, site: ts.Node, nameNode: ts.Node): Value {
-    const raw = receiver.raw.size > 0 ? this.#rawMember(receiver.raw, name, site) : EMPTY;
+    const raw = union(
+      receiver.raw.size > 0 ? this.#rawMember(receiver.raw, name, site) : EMPTY,
+      // What was assigned to the member after the object was made.
+      this.#held(receiver, name),
+    );
     const known = receiver.props?.get(name);
     if (known) return union(raw, known);
     const declaration = isName(nameNode) ? this.#declarationOf(nameNode) : undefined;
@@ -725,7 +974,7 @@ export class Interpreter {
     const args = this.#args(node);
     const host = hostOf(literal(node.arguments[0]));
     const input = this.#rawInput(node, "external", host);
-    const data = union(...args.map(dataOf));
+    const data = this.#data(union(...args));
     if (data.nodes.size > 0) {
       const output = this.#node(node, {
         kind: "output",
@@ -796,7 +1045,7 @@ export class Interpreter {
         const args = this.#args(node);
         if (name === "bind") return value({ fns: receiver.fns });
         const passed = name === "call" ? args.slice(1) : [];
-        const fill = name === "apply" ? union(...args.slice(1).map(dataOf)) : EMPTY;
+        const fill = name === "apply" ? this.#data(union(...args.slice(1))) : EMPTY;
         return union(...receiver.fns.map((fn) => this.#invoke(fn, passed, fill)));
       }
       const member = this.#member(receiver, name, callee, nameNode);
@@ -805,7 +1054,19 @@ export class Interpreter {
         return union(...member.fns.map((fn) => this.#invoke(fn, args)));
       }
       if (member.benign) return EMPTY;
-      if (receiver.raw.size > 0) return union(member, ...args.map(dataOf));
+      if (receiver.raw.size > 0) {
+        if (receiver.raw.has("context")) {
+          // A router's context answers (`c.json(x)`) and carries values between handlers.
+          if (CONTEXT_RESPONSES.has(name)) this.#response(node, args);
+          if (name === "set" && args[1] && args[1] !== EMPTY) {
+            const kept = union(this.#context, args[1]);
+            if (fingerprint(kept) !== fingerprint(this.#context)) this.#written++;
+            this.#context = kept;
+          }
+          if (name === "get") return union(member, this.#context);
+        }
+        return union(member, this.#data(union(...args)));
+      }
       if (!receiver.external && isName(nameNode) && this.#declarationOf(nameNode)) {
         return this.#dynamic(
           node,
@@ -813,6 +1074,16 @@ export class Interpreter {
           "The member called is not a known function",
         );
       }
+      const global = ts.isIdentifier(object) && !this.#declarationOf(object) ? object.text : "";
+      if (global === "Response") this.#response(node, args);
+      if (global === "Object" && name === "assign" && node.arguments[0] && args[0]) {
+        // Object.assign(target, ...sources) writes the sources into the target.
+        this.#write(node.arguments[0], args[0], undefined, union(...args.slice(1)));
+        return union(args[0], this.#external(receiver, node, args));
+      }
+      // A method of a library called on an object may keep what it is given: `list.push(x)`,
+      // `map.set(key, x)`. The object carries it from now on.
+      if (global === "") this.#write(callee.expression, receiver, undefined, union(...args));
       return this.#external(receiver, node, args);
     }
 
@@ -829,16 +1100,22 @@ export class Interpreter {
 
   #construct(node: ts.NewExpression): Value {
     const args = this.#args(node);
+    const callee = skip(node.expression);
+    if (ts.isIdentifier(callee) && callee.text === "Response" && !this.#declarationOf(callee)) {
+      this.#response(node, args);
+    }
     if (this.#imported(node.expression)?.module === ROUTER_MODULE) {
       const router: Router = { id: this.routers.length + 1, base: "", routes: [], mounts: [] };
       this.routers.push(router);
       return value({ routers: [router] });
     }
     // A class of the project: `new` runs its constructor.
-    const declared = ts.isIdentifier(skip(node.expression))
-      ? this.#declarationOf(skip(node.expression))
-      : undefined;
+    const declared = ts.isIdentifier(callee) ? this.#declarationOf(callee) : undefined;
+    // The object made here. An instance of a class of the project is the class's one object:
+    // what a method writes to `this` is found on every instance.
+    let objs: ts.Node[] = [node];
     if (declared && ts.isClassLike(declared)) {
+      objs = this.#classes(declared);
       for (const member of declared.members) {
         if (ts.isConstructorDeclaration(member) && member.body) {
           this.#invoke({ node: member }, args);
@@ -849,7 +1126,7 @@ export class Interpreter {
     for (const arg of args) {
       for (const kind of arg.raw) if (kind === "url" || kind === "request") raw.add(kind);
     }
-    return value({ nodes: union(...args.map(dataOf)).nodes, raw, external: true });
+    return value({ nodes: this.#data(union(...args)).nodes, raw, objs, external: true });
   }
 
   /** A call that cannot be followed: a node without a label, so that it is reported. */
@@ -861,7 +1138,7 @@ export class Interpreter {
       labels: [],
       opaque: note,
     });
-    for (const arg of args) this.builder.edges(arg.nodes, handle);
+    for (const arg of args) this.builder.edges(this.#data(arg).nodes, handle);
     return ofNodes(handle);
   }
 
@@ -869,10 +1146,10 @@ export class Interpreter {
   #external(receiver: Value, node: ts.CallExpression, args: readonly Value[]): Value {
     const callee = skip(node.expression);
     const short = printable(callee.getText().replace(/\s+/g, "")).slice(0, MAX_CALLEE);
-    let out = union(EXTERNAL, dataOf(receiver));
+    let out = union(EXTERNAL, this.#data(receiver));
     const passed: RawKind[] = [];
     for (const arg of args) {
-      out = union(out, dataOf(arg));
+      out = union(out, this.#data(arg));
       for (const kind of arg.raw) {
         if (kind === "url") out = union(out, value({ raw: new Set<RawKind>(["url"]) }));
         else passed.push(kind);
@@ -886,7 +1163,7 @@ export class Interpreter {
 
     const data = value({ nodes: out.nodes, raw: receiver.raw });
     for (const arg of args) {
-      for (const fn of arg.fns) out = union(out, dataOf(this.#invoke(fn, [], data)));
+      for (const fn of arg.fns) out = union(out, this.#data(this.#invoke(fn, [], data)));
     }
     if (
       ts.isPropertyAccessExpression(callee) &&
@@ -917,8 +1194,8 @@ export class Interpreter {
         key: `step:${ref.marker.id ?? "?"}`,
         labels: [ref.marker.id],
       });
-      for (const arg of args) this.builder.edges(arg.nodes, handle);
-      this.builder.edges(fill.nodes, handle);
+      for (const arg of args) this.builder.edges(this.#data(arg).nodes, handle);
+      this.builder.edges(this.#data(fill).nodes, handle);
       step = { handle, declaration: ref.marker.id };
     }
     const result = (returned: Value): Value =>
@@ -942,11 +1219,13 @@ export class Interpreter {
       ref.form ?? "",
       step?.handle ?? "",
       outer?.id ?? "",
+      this.#written,
       ...params.map(fingerprint),
     ].join("\u0001");
     const cached = this.#cache.get(key);
     if (cached) {
       mergeEffects(current.effects, cached.effects);
+      current.thrown = union(current.thrown, cached.thrown);
       return cached.returns;
     }
 
@@ -964,11 +1243,12 @@ export class Interpreter {
     for (const [declaration, bound] of frame.env) {
       this.#escaped.set(declaration, union(this.#escaped.get(declaration) ?? EMPTY, bound));
     }
-    if (ref.marker && step) this.builder.edges(frame.returns.nodes, step.handle);
+    if (ref.marker && step) this.builder.edges(this.#data(frame.returns).nodes, step.handle);
     const returns = result(frame.returns);
     this.#returns.set(fn, union(this.#returns.get(fn) ?? EMPTY, returns));
-    this.#cache.set(key, { returns, effects: frame.effects });
+    this.#cache.set(key, { returns, thrown: frame.thrown, effects: frame.effects });
     mergeEffects(current.effects, frame.effects);
+    current.thrown = union(current.thrown, frame.thrown);
     return returns;
   }
 
@@ -1006,14 +1286,14 @@ export class Interpreter {
     }
 
     const args = this.#args(node);
-    const data = union(...args.map(dataOf));
+    const data = this.#data(union(...args));
     switch (name) {
       case "combine":
       case "field": {
         if (data.nodes.size === 0) return EMPTY;
         const key = name === "field" ? `field:${literal(second) ?? ""}` : "combine";
         const handle = this.#node(node, { kind: "step", key, labels: [] });
-        this.builder.edges((name === "field" ? dataOf(args[0] ?? EMPTY) : data).nodes, handle);
+        this.builder.edges((name === "field" ? this.#data(args[0] ?? EMPTY) : data).nodes, handle);
         return ofNodes(handle);
       }
       case "open":
@@ -1023,7 +1303,7 @@ export class Interpreter {
         return ofNodes(frame.step.handle);
       }
       case "respond": {
-        const sent = dataOf(args[0] ?? EMPTY);
+        const sent = this.#data(args[0] ?? EMPTY);
         if (sent.nodes.size > 0) {
           const handle = this.#node(node, {
             kind: "output",
@@ -1203,6 +1483,29 @@ export class Interpreter {
     this.#stack.pop();
   }
 
+  /**
+   * Checks that data only flows into declarations that depend on its labels (protocol §13,
+   * "Validity": labels are consistent where paths merge). Call it after every entry was
+   * followed. A declaration's code, store or host that is reached by data of a declaration it
+   * does not depend on is a problem: the SDK refuses that at run time, and here it is found
+   * before. `declared` are the IDs of the declarations of the policy.
+   */
+  outsideReach(declared: ReadonlySet<string>): void {
+    const seen = new Set<string>();
+    for (const { site, own, label } of this.builder.outsideReach(this.#reach)) {
+      // A label that names no declaration is reported as that (`unknown_label`).
+      if (!declared.has(label) || own.some((id) => !declared.has(id))) continue;
+      const key = `${site.getSourceFile().fileName}:${site.getStart()}:${label}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      this.#problem(
+        site,
+        "label_outside_reach",
+        `Data labelled ${label} flows into ${own.join(", ")}, which does not depend on ${label}. Declare the dependency in PRIVACY.md, or keep the data out`,
+      );
+    }
+  }
+
   /** `outbound(url, init)` inside declaration code: an output to the host and an input from it. */
   #outbound(node: ts.CallExpression, data: Value): Value {
     const frame = this.#frame();
@@ -1254,7 +1557,7 @@ export class Interpreter {
       const columns = store.columns ?? new Map<string, string | undefined>();
       if (reads) {
         const named = strings(node.arguments[0]);
-        for (const argument of node.arguments) this.#eval(argument);
+        const [, ...conditions] = node.arguments.map((argument) => this.#eval(argument));
         const read = (named ?? [...columns.keys()]).toSorted();
         const handle = this.#node(node, {
           kind: "input",
@@ -1266,7 +1569,17 @@ export class Interpreter {
           opaque: incomplete,
         });
         frame.effects.inputs.add(handle);
-        return ofNodes(handle);
+        // The rows that come back are chosen by the condition: they also say something of the
+        // values they were chosen by. A step merges the two.
+        const chosenBy = this.#data(union(...conditions));
+        if (chosenBy === EMPTY) return ofNodes(handle);
+        const chosen = this.#node(node, {
+          kind: "step",
+          key: `where:${store.target}`,
+          labels: [],
+        });
+        this.builder.edges([handle, ...chosenBy.nodes], chosen);
+        return ofNodes(chosen);
       }
       const values = node.arguments[method === "update" ? 1 : 0];
       for (const argument of node.arguments) if (argument !== values) this.#eval(argument);
@@ -1284,7 +1597,7 @@ export class Interpreter {
           opaque: incomplete,
         });
         const from = literalValues ? (written.props?.get(column) ?? EMPTY) : written;
-        this.builder.edges(from.nodes, handle);
+        this.builder.edges(this.#data(from).nodes, handle);
       }
       return EMPTY;
     }
@@ -1301,7 +1614,7 @@ export class Interpreter {
         target: store.target,
         opaque: incomplete,
       });
-      this.builder.edges(written.nodes, handle);
+      this.builder.edges(this.#data(written).nodes, handle);
       return EMPTY;
     }
     // A read gives back the labels that were written: the declaration and its reach.

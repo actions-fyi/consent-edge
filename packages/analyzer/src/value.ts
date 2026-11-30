@@ -67,6 +67,13 @@ export interface Value {
   readonly routers: readonly Router[];
   /** The members of an object literal. */
   readonly props?: ReadonlyMap<string, Value>;
+  /**
+   * The objects the value may be, each named by the place that makes it: an object or list
+   * literal, a `new` expression, a class for its instances. What is written into an object
+   * later (`holder.v = x`, `list.push(x)`) is kept per object by the interpreter, so that it is
+   * found through every variable that holds the object.
+   */
+  readonly objs: readonly ts.Node[];
   /** Comes from outside the project: a library or a global. Calls of it are not followed. */
   readonly external: boolean;
   /** A callable that is known to carry no data, such as a router's `next`. */
@@ -80,6 +87,7 @@ export const EMPTY: Value = {
   fns: [],
   stores: [],
   routers: [],
+  objs: [],
   external: false,
   benign: false,
 };
@@ -133,14 +141,13 @@ export function union(...values: readonly Value[]): Value {
       (router) => router,
     ),
     ...(props ? { props } : {}),
+    objs: distinct(
+      parts.flatMap((part) => part.objs),
+      (obj) => obj,
+    ),
     external: parts.some((part) => part.external),
     benign: parts.some((part) => part.benign),
   };
-}
-
-/** Only the data of a value: its nodes. */
-export function dataOf(input: Value): Value {
-  return input.nodes.size === 0 ? EMPTY : value({ nodes: input.nodes });
 }
 
 /** A stable text for a value, to tell two calls with the same arguments apart from others. */
@@ -158,6 +165,7 @@ export function fingerprint(input: Value): string {
     input.stores.map((store) => store.target).join(","),
     input.routers.map((router) => router.id).join(","),
     props.join(","),
+    input.objs.map((obj) => `${obj.getSourceFile().fileName}@${obj.pos}`).join(","),
     input.external ? "x" : "",
     input.benign ? "b" : "",
   ].join("|");

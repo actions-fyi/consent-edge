@@ -101,14 +101,30 @@
       },
       {
         "from": "src/routes.ts#app.get(/users/:id):first:d1:DB.users(email,id)",
+        "to": "src/routes.ts#app.get(/users/:id):where:d1:DB.users"
+      },
+      {
+        "from": "src/routes.ts#app.get(/users/:id):params:id:account",
+        "to": "src/routes.ts#app.get(/users/:id):where:d1:DB.users"
+      },
+      {
+        "from": "src/routes.ts#app.get(/users/:id):where:d1:DB.users",
         "to": "src/routes.ts#app.get(/users/:id):respond"
       },
       {
         "from": "src/routes.ts#app.post(/newsletter/:id):first:d1:DB.users(email)",
-        "to": "src/newsletter.ts#compose:step:newsletter"
+        "to": "src/routes.ts#app.post(/newsletter/:id):where:d1:DB.users"
       },
       {
         "from": "src/routes.ts#app.post(/newsletter/:id):get:kv:CACHE/edition:",
+        "to": "src/newsletter.ts#compose:step:newsletter"
+      },
+      {
+        "from": "src/routes.ts#app.post(/newsletter/:id):params:id:account",
+        "to": "src/routes.ts#app.post(/newsletter/:id):where:d1:DB.users"
+      },
+      {
+        "from": "src/routes.ts#app.post(/newsletter/:id):where:d1:DB.users",
         "to": "src/newsletter.ts#compose:step:newsletter"
       },
       {
@@ -274,6 +290,12 @@
         "sink": "response"
       },
       {
+        "at": "src/routes.ts#app.get(/users/:id)",
+        "id": "src/routes.ts#app.get(/users/:id):where:d1:DB.users",
+        "kind": "step",
+        "labels": ["account"]
+      },
+      {
         "at": "src/routes.ts#app.post(/newsletter/:id)",
         "id": "src/routes.ts#app.post(/newsletter/:id):first:d1:DB.users(email)",
         "kind": "input",
@@ -307,6 +329,12 @@
         "labels": ["account", "catalogue", "newsletter"],
         "sink": "store",
         "target": "queue:JOBS"
+      },
+      {
+        "at": "src/routes.ts#app.post(/newsletter/:id)",
+        "id": "src/routes.ts#app.post(/newsletter/:id):where:d1:DB.users",
+        "kind": "step",
+        "labels": ["account"]
       },
       {
         "at": "src/routes.ts#app.post(/signup)",

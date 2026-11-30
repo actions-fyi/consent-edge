@@ -108,9 +108,15 @@ Handlers do not check consent for the route. The middleware does that before it 
 
 [`src/stores.ts`](src/stores.ts) declares each table with the declaration of every column. A
 write is refused without consent. When a customer withdraws, and when a retention runs out, the
-SDK deletes by these labels: the shop has no deletion code. The end-to-end suite does not check
-that deletion behind the real middleware and core; the SDK's own tests do. The tables themselves
-are created by [`migrations/`](migrations).
+SDK deletes by these labels: the shop has no deletion code. The same holds for an erasure
+request: core hands it to the app, and the SDK removes every labelled row of the customer. The
+end-to-end suite checks both in the app's database, behind the real middleware and core. The
+tables themselves are created by [`migrations/`](migrations).
+
+The example does not use everything the SDK has: no key-value store, object store or queue, no
+`outbound`, no `withdraw()` and no `portalUrl()`. A customer withdraws and asks for erasure on
+the middleware's policy page. The shop's page does not link to core's privacy portal itself;
+the middleware adds that link to every page.
 
 ### 6. Leave features out up front
 
@@ -180,80 +186,6 @@ Every route lists `account`, a required declaration: the session is read on ever
 the shop keeps it under `account` (the `identity` option in [`src/index.ts`](src/index.ts)). A
 request that shows or uses the customer number states `account` in `Consentedge-Processed`.
 
-Handlers do not check consent for the route. The middleware does that before it forwards.
-
-### 5. Keep labelled data in labelled stores
-
-[`src/stores.ts`](src/stores.ts) declares each table with the declaration of every column. A
-write is refused without consent. When a customer withdraws, and when a retention runs out, the
-SDK deletes by these labels: the shop has no deletion code. The end-to-end suite does not check
-that deletion behind the real middleware and core; the SDK's own tests do. The tables themselves
-are created by [`migrations/`](migrations).
-
-### 6. Leave features out up front
-
-`consentToFeature("suggestions")` answers for the party of the request. The home page uses it to
-leave the list of suggestions out. `userConsentToFeature(user, feature)` answers for any customer
-by the shop's opaque ID, from the app's own copy of the records
-(`GET /api/users/:id/features`).
-
-### 7. Cookies, storage and scripts
-
-The app sets cookies and writes script tags as any app does ([`src/pages.ts`](src/pages.ts),
-[`src/assets.ts`](src/assets.ts)). The middleware lets through what a declaration the party
-consented to lists, by pattern. An inline script names its declaration with
-`data-consentedge-declaration`.
-
-The home page also sets a cookie (`legacy_tracker`) and loads a script
-(`cdn.undeclared.example`) that no declaration lists. The middleware removes both and reports
-them. They are there to show that.
-
-### 8. Deploy
-
-1. Deploy core, and name the privacy contact in its admin dashboard.
-2. Make the app's signing key (an Ed25519 private JWK) and store it as the secret `SIGNING_KEY`.
-   Set `CORE_URL` and `SITE_ORIGIN` in `wrangler.jsonc`.
-3. Register the app in core's admin dashboard: its slug (`example`), its key set
-   (`https://<site>/.well-known/jwks.json`), the base URL of its endpoints
-   (`https://<site>/consentedge`) and the site's origin.
-4. Deploy the middleware on the site's routes with `APP=example` and `CORE_URL`.
-5. Open the site once. The middleware reads `PRIVACY.md` and hands it to core, which keeps it as
-   a pending version. The privacy contact approves it in the admin dashboard, with a value for
-   every template variable. From then on visitors are asked.
-
-### 9. Change the policy by pull request
-
-Change `PRIVACY.md` or the code, run `pnpm privacy:update`, and merge. After the deployment the
-middleware hands the new content to core. The version in force stays in force until the privacy
-contact approves the new one. Then every visitor is asked again.
-
-## What to know when you copy this
-
-- **Hono answers 500 for a thrown error.** The SDK turns an input that does not fit its schema
-  into a 400 problem, so `src/routes.ts` passes errors on with `app.onError`.
-- **Write the session before `identify`.** A write is checked for the party of the request. At
-  sign-in that is still the visitor the middleware let through; after `identify` it is the
-  customer, about whom the app may know nothing yet.
-- **The sign-in is a stub.** `POST /session` takes the customer number as given.
-- **The back-office route is open.** `GET /api/users/:id/features` shows the consent query. A
-  real app puts it behind its own authorisation.
-
-## Routes
-
-| Route                            | Declarations                   | What it does                                  |
-| -------------------------------- | ------------------------------ | --------------------------------------------- |
-| `GET /`                          | none                           | The home page                                 |
-| `GET /assets/stats.js`           | none                           | The statistics script                         |
-| `POST /session`                  | `account`                      | Stub sign-in: `user`, `organisation?`         |
-| `POST /session/end`              | none                           | Sign-out                                      |
-| `GET /api/me`                    | none                           | Who is signed in; which features may run      |
-| `GET /api/preferences`           | `preferences`                  | The theme the browser keeps                   |
-| `POST /api/views`                | `analytics`                    | Counts a page view                            |
-| `GET /api/recommendations`       | `analytics`, `recommendations` | Suggestions from the page the visitor opened  |
-| `POST /api/loyalty`              | `loyalty`                      | Joins the loyalty programme                   |
-| `GET`, `POST /api/team/wishlist` | `team`                         | The organisation's wish list                  |
-| `GET /api/users/:id/features`    | `account`                      | The consent state of a customer, by opaque ID |
-
 ## Commands
 
 ```sh
@@ -285,9 +217,10 @@ pnpm test:e2e         # the whole system in a browser; see below
 | `05-identity`        | Merge at sign-in, the conflict prompt, the consent query, an organisation's declaration   |
 | `06-policy-change`   | A changed `PRIVACY.md`: the CLI, a pending version beside the one in force, asking again  |
 | `07-proof-and-drift` | The proof in the admin dashboard; a build deployed without the CLI reported as drift      |
+| `08-deletion`        | A withdrawal and an erasure request on the site delete the labelled rows in the app       |
 
 The suite uses the ports 8795 to 8798 (`E2E_CORE_PORT`, `E2E_IDP_PORT`, `E2E_SITE_PORT`,
-`E2E_APP_PORT` move them) and takes about three minutes. The visitor's place is fixed to Germany
+`E2E_APP_PORT` move them) and takes about four minutes. The visitor's place is fixed to Germany
 for the run. The middleware runs with `CACHE_SECONDS=2`, so a change at core is seen within
 seconds.
 

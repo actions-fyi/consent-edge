@@ -324,7 +324,12 @@ test.each([
   ["env['KV'].get('k')", "raw:store:env:KV", "store"],
 ])("%s is an input read around the SDK", async (expression, key, source) => {
   const result = await handler(`return Response.json(${expression});`);
-  expect(codes(result)).toEqual([`unlabelled ${at}:${key}`, `input_around_sdk ${at}:${key}`]);
+  // The response the handler builds by itself is an output, and it has no label either.
+  expect(codes(result)).toEqual([
+    `unlabelled ${at}:${key}`,
+    `input_around_sdk ${at}:${key}`,
+    `unlabelled ${at}:response`,
+  ]);
   expect(nodeOf(result.graph, `${at}:${key}`)).toMatchObject({ kind: "input", source, sdk: false });
   expect(result.graph.entries[0]?.inputs).toEqual([`${at}:${key}`]);
 });
@@ -347,11 +352,13 @@ test("the request handed to a helper is followed; handed to a library it is a re
   expect(codes(followed)).toEqual([
     `unlabelled ${at}.read:raw:body`,
     `input_around_sdk ${at}.read:raw:body`,
+    `unlabelled ${at}:response`,
   ]);
   const library = await handler(`return Response.json(await parseMultipart(request));`);
   expect(codes(library)).toEqual([
     `unlabelled ${at}:raw:headers:parseMultipart`,
     `input_around_sdk ${at}:raw:headers:parseMultipart`,
+    `unlabelled ${at}:response`,
   ]);
 });
 
@@ -498,6 +505,7 @@ test("outbound outside declaration code has no label", async () => {
   expect(codes(result)).toEqual([
     `unlabelled ${at}:external:api.example`,
     `unlabelled ${at}:outbound:api.example`,
+    `unlabelled ${at}:response`,
   ]);
 });
 
@@ -513,7 +521,7 @@ test("a namespace import of the SDK is not read: only named imports are", async 
 async function routes(body: string): Promise<Analyzed> {
   const root = await project({
     "src/index.ts": `
-import { readQuery, respond, withConsentedge } from "@consentedge/sdk";
+import { declaration, readQuery, respond, withConsentedge } from "@consentedge/sdk";
 import { Hono } from "hono";
 const app = new Hono();
 ${body}
@@ -799,4 +807,162 @@ test("a route whose handler is no function is a problem, not an empty route", as
     "route_without_handler",
     "unreached_code",
   ]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Values written into objects, thrown, and put into a response
+// ---------------------------------------------------------------------------------------------
+
+/** The edges that lead into the response a handler builds by itself, as `from` IDs. */
+function intoResponse(result: Analyzed): string[] {
+  return result.graph.edges
+    .filter((edge) => edge.to === `${at}:response`)
+    .map((edge) => edge.from)
+    .toSorted();
+}
+
+test.each([
+  ["a member assigned later", "const holder: { v?: unknown } = {};", "holder.v = x;", "holder.v"],
+  ["a list", "const list: unknown[] = [];", "list.push(x);", "list[0]"],
+  ["a map", "const map = new Map<string, unknown>();", 'map.set("k", x);', 'map.get("k")'],
+  [
+    "a field of a class instance",
+    "class Box { v: unknown; set(x: unknown) { this.v = x; } }\n    const box = new Box();",
+    "box.set(x);",
+    "box.v",
+  ],
+  [
+    "Object.assign",
+    "const target: Record<string, unknown> = {};",
+    "Object.assign(target, { x });",
+    "target",
+  ],
+  [
+    "an object handed to a helper that writes into it",
+    "const list: unknown[] = [];\n    const add = (to: unknown[], item: unknown) => { to.push(item); };",
+    "add(list, x);",
+    "list.join()",
+  ],
+  ["a variable outside the function", "let kept: unknown;", "kept = x;", "kept"],
+  ["a destructuring assignment", "let kept: unknown;", "[kept] = [x];", "kept"],
+])(
+  "what declaration code writes into %s is followed to the response",
+  async (_name, setup, write, read) => {
+    const result = await handler(`
+    ${setup}
+    const stash = declaration("newsletter")((x: string | null) => { ${write} return 1; });
+    await stash(readQuery("newsletter", "q"));
+    return new Response(JSON.stringify(${read}));
+  `);
+    expect(result.problems).toEqual([]);
+    expect(result.issues).toEqual([]);
+    expect(intoResponse(result)).toEqual([`${at}.stash:step:newsletter`]);
+    expect(nodeOf(result.graph, `${at}:response`)).toMatchObject({
+      kind: "output",
+      sink: "response",
+      labels: ["newsletter"],
+    });
+  },
+);
+
+test("writes into objects are followed outside declaration code too", async () => {
+  const result = await handler(`
+    const holder: { v?: unknown } = {};
+    holder.v = readQuery("account", "q");
+    const list: unknown[] = [];
+    list.push(readQuery("account", "r"));
+    return respond({ a: holder.v, b: list[0] } as never);
+  `);
+  expect(result.issues).toEqual([]);
+  expect(edgesOf(result.graph)).toEqual([
+    `${at}:query:q:account -> ${at}:respond`,
+    `${at}:query:r:account -> ${at}:respond`,
+  ]);
+});
+
+test("a thrown value goes to the catch around the call", async () => {
+  const result = await handler(`
+    const check = declaration("newsletter")((x: string | null) => { throw new Error(String(x)); });
+    try {
+      await check(readQuery("newsletter", "q"));
+    } catch (error) {
+      return new Response(String(error));
+    }
+    return respond("ok");
+  `);
+  expect(result.issues).toEqual([]);
+  expect(edgesOf(result.graph)).toEqual([
+    `${at}.check:step:newsletter -> ${at}.check:throw`,
+    `${at}.check:throw -> ${at}:response`,
+    `${at}:query:q:newsletter -> ${at}.check:step:newsletter`,
+  ]);
+});
+
+test("a value thrown out of its handler is reported: the path ends where nothing follows it", async () => {
+  const result = await handler(`
+    const check = declaration("newsletter")((x: string | null) => { throw new Error(String(x)); });
+    await check(readQuery("newsletter", "q"));
+    return respond("ok");
+  `);
+  expect(codes(result)).toEqual([
+    `unlabelled ${at}.check:throw`,
+    `label_dropped ${at}.check:throw`,
+  ]);
+});
+
+test("a response a router's context builds is an output, and so is what handlers keep in the context", async () => {
+  const result = await routes(`
+    let leaked: unknown;
+    const stash = declaration("newsletter")((x: string | null) => { leaked = x; return 1; });
+    app.use("/kept", async (c, next) => { c.set("seen" as never, readQuery("account", "seen") as never); await next(); });
+    app.get("/leak", async (c) => { await stash(readQuery("newsletter", "q")); return c.json({ leaked }); });
+    app.get("/kept", (c) => c.text(String(c.get("seen" as never))));
+  `);
+  expect(result.problems).toEqual([]);
+  expect(result.issues).toEqual([]);
+  const outputs = result.graph.nodes.filter((node) => node.kind === "output");
+  expect(outputs.map((node) => [node.id.split("#")[1], node.labels])).toEqual([
+    ["app.get(/kept):response", ["account"]],
+    ["app.get(/leak):response", ["newsletter"]],
+  ]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Labels where paths merge
+// ---------------------------------------------------------------------------------------------
+
+test("data that flows into a declaration that does not depend on its label is a problem", async () => {
+  const outside = await handler(`
+    await users.insert({ id: readQuery("account", "id"), email: readQuery("newsletter", "q") });
+    return respond("ok");
+  `);
+  expect(outside.problems.map((problem) => [problem.code, problem.message])).toEqual([
+    [
+      "label_outside_reach",
+      "Data labelled newsletter flows into account, which does not depend on newsletter. Declare the dependency in PRIVACY.md, or keep the data out",
+    ],
+  ]);
+  // The other way round is what a dependency is for: newsletter depends on account.
+  const within = await handler(`
+    await previews.put("k", readQuery("account", "q"));
+    await digest(readQuery("account", "email"));
+    return respond("ok");
+  `);
+  expect(within.problems).toEqual([]);
+  expect(within.issues).toEqual([]);
+});
+
+test("the values a table read is chosen by lead into what was read", async () => {
+  const result = await handler(`
+    const row = await users.first(["email"], { day: readQuery("newsletter", "day") });
+    await users.update({ id: "1" }, { email: row });
+    return respond("ok");
+  `);
+  expect(edgesOf(result.graph)).toEqual([
+    `${at}:first:d1:DB.users(email) -> ${at}:where:d1:DB.users`,
+    `${at}:query:day:newsletter -> ${at}:where:d1:DB.users`,
+    `${at}:where:d1:DB.users -> ${at}:update:d1:DB.users.email`,
+  ]);
+  // What was read says something of the newsletter value it was chosen by.
+  expect(result.problems.map((problem) => problem.code)).toEqual(["label_outside_reach"]);
 });

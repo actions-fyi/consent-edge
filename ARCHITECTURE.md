@@ -698,15 +698,14 @@ list more detail for each package.
   schema are checked at run time only. Inside declaration code values are plain; the analyzer
   reports a label dropped at `console.*`, and does not check that an outbound host matches the
   declaration's hosts.
-- **The analyzer does not follow everything.** Fields of class instances, setters, members
-  assigned after an object was made, values put into a list or a map, thrown values and a
-  `declaration(id)` kept in a variable are not followed, and only `respond` makes a response
-  output. A call it cannot follow becomes an unlabelled node, and a function no entry reaches
-  that calls the SDK, reads the request or the environment, calls `fetch` or logs is reported
-  (`unreached_code`), so the check fails closed for those. Data that travels through one of the
-  unfollowed ways inside followed code has no edge in the graph. Flow inside a function is not
-  ordered. The analyzer does not check that a label stays within the reach of the declaration
-  it flows into; the SDK does at run time.
+- **The analyzer does not follow everything.** Setters, a value a promise rejects with, a
+  router's `c.var` and a `declaration(id)` kept in a variable are not followed. A call it
+  cannot follow becomes an unlabelled node, a value thrown out of its handler is reported, and
+  a function no entry reaches that calls the SDK, reads the request or the environment, calls
+  `fetch` or logs is reported (`unreached_code`), so the check fails closed for those. Data
+  that travels through one of the unfollowed ways inside followed code has no edge in the
+  graph. Flow inside a function is not ordered, and all instances of a class count as one
+  object, so the graph can hold an edge the code never takes.
 - **The party's IDs are plain strings.** With the `identity` option a route that uses them
   lists that declaration and the response states it, but the SDK's types do not carry the label
   on the IDs.

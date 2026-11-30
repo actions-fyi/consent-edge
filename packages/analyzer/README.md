@@ -26,12 +26,12 @@ const { graph, locations, problems } = analyze({
 `analyze` reads files and writes nothing. It uses the compiler API of the `typescript` package to
 load the project of `tsconfig.json`. It throws a `ProjectError` when the project cannot be loaded.
 
-| Result         | Meaning                                                                               |
-| -------------- | ------------------------------------------------------------------------------------- |
-| `graph`        | The `DataGraph`, in canonical order                                                   |
-| `locations`    | File, line and column of every node, and a note why a node has no label. For messages |
-| `problems`     | What the analysis cannot work with: a route it cannot read, no entry at all           |
-| `buildModules` | The `consentedge.build.ts` files of the project. They are never analyzed              |
+| Result         | Meaning                                                                                                                                                     |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `graph`        | The `DataGraph`, in canonical order                                                                                                                         |
+| `locations`    | File, line and column of every node, and a note why a node has no label. For messages                                                                       |
+| `problems`     | What the analysis cannot work with: a route it cannot read, no entry at all, code no entry reaches, data outside the reach of the declaration it flows into |
+| `buildModules` | The `consentedge.build.ts` files of the project. They are never analyzed                                                                                    |
 
 ## How it works
 
@@ -46,14 +46,22 @@ or `env`.
    modules, each call by itself, so two callers of one helper do not mix their data. Members of
    object literals, destructuring, closures, callbacks handed to library functions (`map`,
    `then`) and functions handed over as arguments are followed.
-4. A call into a library or a global is not followed: its result carries what went in.
-5. A call that **cannot** be followed becomes a node without a label, with edges from what was
+4. What is written into an object after it was made is kept with the object, and found through
+   every variable and parameter that holds it: a member (`holder.v = x`), a field
+   (`this.v = x`), an element or an entry (`list.push(x)`, `map.set(k, x)`: any method of a
+   library called on the object), `Object.assign(target, …)`. An object is named by the place
+   that makes it: a literal, a `new` expression, a class for all its instances. A thrown value
+   goes to the `catch` around it, in the same function or in one that called it.
+5. A call into a library or a global is not followed: its result carries what went in.
+6. A call that **cannot** be followed becomes a node without a label, with edges from what was
    passed. `validateGraph` then reports `unlabelled` and `label_dropped`. Nothing is guessed: the
    function that might have been called is not visited. These are: a call through a computed
    member (`handlers[kind](x)`), a call of a parameter or variable that holds no known function,
    and a call of a member that is declared in the project without a body (an interface member).
 
-Only code an entry reaches is part of the graph.
+Only code an entry reaches is part of the graph. The entries are followed again while a pass
+still wrote something new into an object, so that what one handler keeps is seen by a handler
+that was followed before it.
 
 ### What makes a node
 
@@ -62,20 +70,29 @@ the project that re-exports them). `src/sdk-api.ts` is the table; `test/units.te
 a name in it is not an export of the SDK. The section "What the analyzer relies on" of the SDK's
 README is the other side of this contract.
 
-| Code                                                             | Node                                                                          |
-| ---------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `readBody`, `readQuery`, `readHeader`, `readCookie`, `readParam` | Input, labelled with the declaration                                          |
-| `<table>.select`, `.first`                                       | Input `store`, labelled with the declarations of the columns named            |
-| `<kv>.get`, `<r2>.get`, `<queue>.receive`                        | Input `store`, labelled with the store's declaration and all it depends on    |
-| `declaration("<id>")(fn)`, `@declaration("<id>")`                | Step, labelled with the declaration. Every argument leads into it             |
-| `combine`, `field`                                               | Step without a label of its own: a merge, a transformation                    |
-| `open`, `label`                                                  | No node: an edge into the step they are called in                             |
-| `respond`                                                        | Output `response`, when labelled data goes in                                 |
-| `<table>.insert`, `.update`                                      | One output `store` per column written, labelled with the column's declaration |
-| `<kv>.put`, `<r2>.put`, `<queue>.send`                           | Output `store`, labelled with the store's declaration                         |
-| `outbound` in declaration code                                   | Output `host` from the step, and an input `external` into it                  |
+| Code                                                                                                         | Node                                                                          |
+| ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `readBody`, `readQuery`, `readHeader`, `readCookie`, `readParam`                                             | Input, labelled with the declaration                                          |
+| `<table>.select`, `.first`                                                                                   | Input `store`, labelled with the declarations of the columns named            |
+| `<kv>.get`, `<r2>.get`, `<queue>.receive`                                                                    | Input `store`, labelled with the store's declaration and all it depends on    |
+| `declaration("<id>")(fn)`, `@declaration("<id>")`                                                            | Step, labelled with the declaration. Every argument leads into it             |
+| `combine`, `field`                                                                                           | Step without a label of its own: a merge, a transformation                    |
+| `open`, `label`                                                                                              | No node: an edge into the step they are called in                             |
+| `respond`                                                                                                    | Output `response`, when labelled data goes in                                 |
+| `new Response(…)`, `Response.json(…)`, a router's `c.json(…)`, `c.text`, `c.html`, `c.body`, `c.newResponse` | Output `response`, when data goes in: a response the code builds by itself    |
+| `<table>.select`, `.first` with a condition that carries data                                                | Step `where`: the rows read and the values they were chosen by merge          |
+| `throw` of a value that carries data                                                                         | Step `throw`. Thrown out of its handler it keeps no label, so it is reported  |
+| `<table>.insert`, `.update`                                                                                  | One output `store` per column written, labelled with the column's declaration |
+| `<kv>.put`, `<r2>.put`, `<queue>.send`                                                                       | Output `store`, labelled with the store's declaration                         |
+| `outbound` in declaration code                                                                               | Output `host` from the step, and an input `external` into it                  |
 
 A node carries its own labels and those of every node that leads into it.
+
+**Labels where paths merge.** Code, a store or a host of a declaration may take data of that
+declaration and of what it depends on. Data with another label that reaches it is the problem
+`label_outside_reach`: the SDK refuses such a write at run time, and the check finds it before.
+A step without a declaration of its own (`combine`, `field`, `where`) and a response may merge
+any labels.
 
 A declaration ID, a store definition or a column that is **not a literal** leaves the node without
 a label, so it is reported.
@@ -160,25 +177,28 @@ Labelled data handed to the global `fetch` also makes an output `host`.
 - TypeScript only. Routers other than Hono are not read: such an app gets the one entry `ALL /*`
   if it uses `withConsentedge`, and the request handed to the other router is a read around the
   SDK.
-- Values are followed through variables, parameters, results, object literals, destructuring,
-  elements of a list taken by index, constructors, getters, and functions of a module reached
-  through `await import("./module.ts")`. They are not followed through fields of class instances
-  (`this.x = value`), setters, members assigned after an object was made (`holder.v = x`),
-  values put into a list or a map (`list.push(x)`, `map.set(k, x)`), destructuring assignment to
-  existing variables, or thrown values. Data that travels this way has no edge in the graph.
-- Only `respond` makes a response output. Labelled data put into a plain `Response`, or into a
-  router's `c.json(...)`, is not an output in the graph. The SDK's types refuse a labelled value
-  there unless it was opened inside declaration code.
+- Values are followed through variables, parameters, results, object literals, destructuring
+  (also as an assignment), elements of a list, members and fields written later, constructors,
+  getters, thrown values, a router's `c.set` and `c.get`, and functions of a module reached
+  through `await import("./module.ts")`. They are not followed through setters, a router's
+  `c.var`, the value a promise rejects with (`.catch(fn)`), or an object the analysis did not
+  see being made when it is written through one name and read through another. Data that
+  travels this way has no edge in the graph.
+- Objects are told apart by the place that makes them, not by instance: two instances of one
+  class, or two objects made by one line, share what is written into them. A method of a
+  library called on an object counts as keeping its arguments, also when it does not
+  (`text.replace(a, b)`). Both can add an edge the code never takes; neither loses one.
 - The party's IDs from `currentParty()` are not followed as data: the entry lists the identity
   declaration, the output that shows an ID does not carry its label.
 - The safety net is syntactic. A function nobody reaches that does none of the things it looks
   for is not reported, and a parameter is taken for the request or `env` by its type or name.
 - Flow inside a function is not ordered: a variable is the union of everything assigned to it.
-- `where` conditions of a table read are not edges into the read.
+- The condition of a table write (`update`, `delete`) is no edge.
 - `declaration("<id>")` kept in a variable and applied later is not recognised; the call is
   reported as one that cannot be followed.
-- The analyzer does not check that data only flows into declarations that depend on its labels.
-  The SDK's types and its run time do.
+- The values of a table write that are not written as an object literal count for every
+  column, so the check of labels (`label_outside_reach`) can then name a column the value
+  never reaches.
 - `app.onError` and `app.notFound` handlers of a router are not followed. One that calls the SDK,
   reads the request, calls `fetch` or logs is reported by the safety net.
 

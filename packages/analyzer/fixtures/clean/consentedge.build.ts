@@ -84,7 +84,7 @@ export const build = {
   routes: {
     v: 0,
     app: "fixture",
-    graph: "sha256:b61d88a40f82dafbbebbaec8e28b41999c912d62d0a7e0dba2d456e588e7172c",
+    graph: "sha256:b08155a946b0da12a97456350ae25cfc44640d24c4e167566a4b48606836cdcb",
     routes: [
       {
         kind: "page",
@@ -121,7 +121,7 @@ export const build = {
             id: "src/routes.ts#app.post(/newsletter/:id):params:id:account",
             source: "params",
             name: "id",
-            declarations: ["account"],
+            declarations: ["account", "catalogue", "newsletter"],
           },
         ],
         declarations: ["account", "catalogue", "newsletter"],

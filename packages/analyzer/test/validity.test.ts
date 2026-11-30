@@ -22,6 +22,8 @@ const CASES: Record<string, string[]> = {
     `input_around_sdk ${signup}:raw:body`,
     `unlabelled ${signup}:raw:headers`,
     `input_around_sdk ${signup}:raw:headers`,
+    // The handler answers with what it read: a response it builds by itself is an output.
+    `unlabelled ${signup}:response`,
   ],
   "raw-env": [`unlabelled ${show}:raw:store:env:DB`, `input_around_sdk ${show}:raw:store:env:DB`],
   "bare-fetch": [
@@ -38,8 +40,8 @@ const CASES: Record<string, string[]> = {
   "non-literal-id": [`unlabelled ${home}:cookies:_perf_id:?`],
   "dynamic-call": [
     `unlabelled ${newsletter}:dynamic:composers[kind]`,
-    `label_dropped ${newsletter}:dynamic:composers[kind] ${newsletter}:first:d1:DB.users(email) account`,
     `label_dropped ${newsletter}:dynamic:composers[kind] ${newsletter}:get:kv:CACHE/edition: catalogue`,
+    `label_dropped ${newsletter}:dynamic:composers[kind] ${newsletter}:where:d1:DB.users account`,
   ],
   "console-log": [
     `unlabelled ${track}:console.log`,

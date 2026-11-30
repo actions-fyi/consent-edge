@@ -148,7 +148,10 @@ test("a step carries its declaration and every label that leads into it", async 
   });
   expect(edgesOf(graph)).toEqual(
     expect.arrayContaining([
-      "src/routes.ts#app.post(/newsletter/:id):first:d1:DB.users(email) -> src/newsletter.ts#compose:step:newsletter",
+      // The row is chosen by the ID of the path: the read and the ID merge in a step.
+      "src/routes.ts#app.post(/newsletter/:id):first:d1:DB.users(email) -> src/routes.ts#app.post(/newsletter/:id):where:d1:DB.users",
+      "src/routes.ts#app.post(/newsletter/:id):params:id:account -> src/routes.ts#app.post(/newsletter/:id):where:d1:DB.users",
+      "src/routes.ts#app.post(/newsletter/:id):where:d1:DB.users -> src/newsletter.ts#compose:step:newsletter",
       "src/routes.ts#app.post(/newsletter/:id):get:kv:CACHE/edition: -> src/newsletter.ts#compose:step:newsletter",
       "src/newsletter.ts#compose:step:newsletter -> src/routes.ts#app.post(/newsletter/:id):send:queue:JOBS",
     ]),

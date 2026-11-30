@@ -52,6 +52,9 @@ export interface Analysis {
   buildModules: string[];
 }
 
+/** How often all entries are followed at most, until no handler writes anything new. */
+const MAX_PASSES = 8;
+
 /**
  * Analyzes the project and returns its data-path graph. Throws a `ProjectError` when the project
  * cannot be loaded. Reads files; writes nothing.
@@ -66,9 +69,17 @@ export function analyze(options: AnalyzeOptions): Analysis {
     ),
   ]);
   interpreter.runModules();
-  const found = findEntries(interpreter, project.root);
+  let seen = interpreter.written;
+  let found = findEntries(interpreter, project.root);
+  // What one handler writes into an object, another may read. While a pass over the entries
+  // still wrote something new, an entry followed earlier may have missed it: follow them again.
+  for (let pass = 1; pass < MAX_PASSES && seen !== interpreter.written; pass++) {
+    seen = interpreter.written;
+    found = findEntries(interpreter, project.root);
+  }
   // Every entry was followed: what calls the SDK and was reached by none is a problem.
   interpreter.unreached();
+  interpreter.outsideReach(new Set(options.declarations.map((entry) => entry.id)));
   const problems = [...interpreter.problems, ...found.problems];
   if (found.entries.length === 0) {
     problems.push({

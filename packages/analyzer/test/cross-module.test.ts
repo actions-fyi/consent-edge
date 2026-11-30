@@ -13,9 +13,11 @@ test("the project is valid", async () => {
 
 test("a value is followed from the store through three modules to the response", async () => {
   const { graph } = await analyzed(project);
-  // data.ts reads, pick.ts takes the member, handlers.ts responds.
+  // data.ts reads the row the ID chooses, pick.ts takes the member, handlers.ts responds.
   expect(edgesOf(graph)).toEqual([
-    "src/data.ts#load:first:d1:DB.users(email) -> src/pick.ts#pick:field:email",
+    "src/data.ts#load:first:d1:DB.users(email) -> src/data.ts#load:where:d1:DB.users",
+    "src/data.ts#load:where:d1:DB.users -> src/pick.ts#pick:field:email",
+    "src/handlers.ts#show:params:id:account -> src/data.ts#load:where:d1:DB.users",
     "src/pick.ts#pick:field:email -> src/handlers.ts#show:respond",
   ]);
 });
@@ -25,6 +27,7 @@ test("the SDK's functions are found through a module that passes them on", async
   // handlers.ts and pick.ts import from ./sdk.ts, which re-exports @consentedge/sdk.
   expect(graph.nodes.map((node) => node.id)).toEqual([
     "src/data.ts#load:first:d1:DB.users(email)",
+    "src/data.ts#load:where:d1:DB.users",
     "src/handlers.ts#session:cookies:session:account",
     "src/handlers.ts#show:params:id:account",
     "src/handlers.ts#show:respond",

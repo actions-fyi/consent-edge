@@ -31,7 +31,7 @@ test("the clean project passes, and nothing is written", async () => {
   const result = await cli(["check"], { cwd: root });
   expect(result.stderr).toBe("");
   expect(result.stdout).toMatch(
-    /^consentedge check: fixture\n {2}25 nodes, 17 edges, 6 entries \(4 routes\)\n {2}graph sha256:[0-9a-f]{64}\n\nok: the data paths and the declarations agree\n$/,
+    /^consentedge check: fixture\n {2}27 nodes, 21 edges, 6 entries \(4 routes\)\n {2}graph sha256:[0-9a-f]{64}\n\nok: the data paths and the declarations agree\n$/,
   );
   expect(result.code).toBe(EXIT.ok);
   expect(await contents(root, [...GENERATED, "PRIVACY.md"])).toEqual(before);
@@ -54,7 +54,7 @@ test("--json prints the report", async () => {
     stale: [],
   });
   // The entries are the four routes, the queue consumer and the scheduled job.
-  expect(result.graph).toMatchObject({ nodes: 25, edges: 17, entries: 6, routes: 4 });
+  expect(result.graph).toMatchObject({ nodes: 27, edges: 21, entries: 6, routes: 4 });
 });
 
 test("--root names the project", async () => {
@@ -128,7 +128,7 @@ test("what a difference weighs follows from what it touches", async () => {
   expect(new Set(removed.drift.map((entry) => entry.tier))).toEqual(new Set(["editorial"]));
   const changed = await report(await fixture("clean", "differences/node-changed"));
   expect(Object.fromEntries(changed.drift.map((entry) => [entry.declaration, entry.tier]))).toEqual(
-    { account: "additive", catalogue: "additive", newsletter: "breaking" },
+    { account: "additive", newsletter: "breaking" },
   );
 });
 

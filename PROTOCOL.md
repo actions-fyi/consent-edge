@@ -1461,6 +1461,13 @@ and one final `LF`.
 | `input_around_sdk`                                                                                                  | No input is read around the SDK                                                                                                              |
 | `duplicate_node`, `unknown_node`, `self_edge`, `wrong_direction`, `duplicate_entry`, `unknown_input`, `unknown_run` | The structure is sound                                                                                                                       |
 
+The graph holds the labels a node ends up with, not which of them is the node's own. So one
+rule of validity is checked where the graph is built, by the analyzer: code, a store or a host
+of a declaration takes only data of that declaration and of the declarations it depends on.
+Data with another label that flows into it is reported as `label_outside_reach`, and the
+repository is not valid. A step without a declaration of its own and a response may merge any
+labels.
+
 **Change detection is the structural difference.** `diffGraph(stored, current)` compares nodes
 by ID, edges by their ends and entries by key, and lists every element that was added, removed
 or changed, with the **nodes** it concerns, before and after (the node itself, both ends of an
