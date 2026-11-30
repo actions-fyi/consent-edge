@@ -40,7 +40,10 @@ export function pageResponse(parts: PageParts): Response {
       ? ""
       : `<script nonce="${nonce}" type="application/json" id="consentedge-data">${scriptJson(parts.data)}</script>`;
   const scripts = (parts.scripts ?? [])
-    .map((source) => `<script nonce="${nonce}">${source.replace(/<\/script/gi, "<\\/script")}</script>`)
+    .map(
+      (source) =>
+        `<script nonce="${nonce}">${source.replace(/<\/script/gi, "<\\/script")}</script>`,
+    )
     .join("");
   const html = `<!doctype html>
 <html lang="${escapeHtml(parts.lang)}">

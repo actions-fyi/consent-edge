@@ -77,12 +77,13 @@ function baseUrl(value: string): string | undefined {
   }
 }
 
+const fail = (variable: string): ConfigResult => ({ ok: false, variable });
+
 /**
  * Reads the configuration. `requestUrl` supplies the site's origin when `SITE_ORIGIN` is empty.
  * A missing or malformed variable is an error that names the variable, never its value.
  */
 export function readConfig(env: ConfigVariables, requestUrl: URL): ConfigResult {
-  const fail = (variable: string): ConfigResult => ({ ok: false, variable });
   if (!isAppSlug(env.APP)) return fail("APP");
   const coreUrl = baseUrl(env.CORE_URL ?? "");
   if (coreUrl === undefined) return fail("CORE_URL");

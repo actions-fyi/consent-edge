@@ -1,0 +1,8 @@
+{
+  // The test origin (test/workers/origin.ts) under `wrangler dev`, for the end-to-end tests
+  // only. It is never deployed. APP_KEY comes from a file made for the run.
+  "name": "consentedge-gate-e2e-origin",
+  "main": "../../test/workers/origin.ts",
+  "compatibility_date": "2026-11-01",
+  "vars": { "APP": "example" },
+}

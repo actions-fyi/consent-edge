@@ -1,0 +1,8 @@
+{
+  // The double of core (test/workers/core-double.ts) under `wrangler dev`, for the end-to-end
+  // tests only. It is never deployed.
+  "name": "consentedge-gate-e2e-core",
+  "main": "../../test/workers/core-double.ts",
+  "compatibility_date": "2026-11-01",
+  "vars": { "CORE_ORIGIN": "", "SITE_ORIGIN": "" },
+}

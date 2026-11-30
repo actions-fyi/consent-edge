@@ -23,7 +23,7 @@ import { fromThisSite, safeReturn } from "../src/session.ts";
 import { clickCapture } from "./support/harness.ts";
 
 test("the page script's pattern matching is the schema package's", () => {
-  const patterns = ["session", "_perf_*", "*", "a*b*c", "*.id", "x*", "ui.*.*", "a**"];
+  const patterns = ["session", "_perf_*", "*s*", "a*b*c", "*.id", "x*", "ui.*.*", "a**"];
   const names = [
     "",
     "session",
@@ -85,7 +85,9 @@ test("Markdown is rendered with everything escaped", () => {
   );
   expect(html).toContain("<h2>Title &lt;script&gt;alert(1)&lt;/script&gt;</h2>");
   expect(html).toContain("<strong>bold</strong>, <em>emphasis</em>, <code>code &lt;b&gt;</code>");
-  expect(html).toContain('<a href="https://example.org/a?b=1&amp;c=2" rel="noopener noreferrer">link</a>');
+  expect(html).toContain(
+    '<a href="https://example.org/a?b=1&amp;c=2" rel="noopener noreferrer">link</a>',
+  );
   expect(html).not.toContain("javascript:");
   expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
   expect(html).toContain("<ul><li>one</li><li>two\ncontinued</li></ul>");
@@ -98,7 +100,20 @@ test("Markdown is rendered with everything escaped", () => {
   // Only tags the renderer wrote are in the result.
   const tags = new Set([...html.matchAll(/<\/?([a-z0-9]+)/g)].map((match) => match[1]));
   expect([...tags].toSorted()).toEqual(
-    ["a", "blockquote", "code", "em", "h2", "hr", "li", "ol", "p", "pre", "strong", "ul"].toSorted(),
+    [
+      "a",
+      "blockquote",
+      "code",
+      "em",
+      "h2",
+      "hr",
+      "li",
+      "ol",
+      "p",
+      "pre",
+      "strong",
+      "ul",
+    ].toSorted(),
   );
   expect(renderMarkdown("###### deep", { headingOffset: 3 })).toBe("<h6>deep</h6>");
   expect(firstHeading("text\n\n## The *first* [one](/x)\n# Second")).toBe("The first one");
@@ -125,16 +140,35 @@ test("the proof is made from what the page recorded, and verifies", () => {
   });
   // Without scrolling, a policy longer than the screen was not read to its end.
   const unread = buildProof(
-    capture({ samples: [["d", 100, 300, 600], ["u", 150, 300, 600]], button: { id: "allow_all", text: "Allow all", rect: { x: 280, y: 590, width: 160, height: 40 } } }),
+    capture({
+      samples: [
+        ["d", 100, 300, 600],
+        ["u", 150, 300, 600],
+      ],
+      button: {
+        id: "allow_all",
+        text: "Allow all",
+        rect: { x: 280, y: 590, width: 160, height: 40 },
+      },
+    }),
     "consent_page",
   );
   expect(unread).toMatchObject({ ok: true, proof: { endReached: false } });
   // A touch.
   const touch = buildProof(
-    capture({ samples: [["a", 100, 300, 900], ["e", 150, 301, 902]], activation: "touch" }),
+    capture({
+      samples: [
+        ["a", 100, 300, 900],
+        ["e", 150, 301, 902],
+      ],
+      activation: "touch",
+    }),
     "consent_page",
   );
-  expect(touch).toMatchObject({ ok: true, proof: { activation: "touch", summary: { inputs: ["touch"] } } });
+  expect(touch).toMatchObject({
+    ok: true,
+    proof: { activation: "touch", summary: { inputs: ["touch"] } },
+  });
 });
 
 test("a long recording is thinned to the limits of the protocol", () => {
@@ -152,25 +186,50 @@ test("a long recording is thinned to the limits of the protocol", () => {
 });
 
 test("a recording that cannot be a proof is refused with the reason", () => {
-  expect(buildProof(capture({ samples: [["d", 200, 312, 905], ["u", 100, 312, 905]] }), "consent_page"))
-    .toEqual({ ok: false, failures: ["out_of_order"] });
+  expect(
+    buildProof(
+      capture({
+        samples: [
+          ["d", 200, 312, 905],
+          ["u", 100, 312, 905],
+        ],
+      }),
+      "consent_page",
+    ),
+  ).toEqual({ ok: false, failures: ["out_of_order"] });
   expect(buildProof(capture({ samples: [] }), "consent_page")).toMatchObject({ ok: false });
   expect(buildProof(capture({ activation: "keyboard" }), "consent_page")).toEqual({
     ok: false,
     failures: ["press_not_in_trace"],
   });
-  expect(buildProof(capture({ button: { id: "allow_all", text: " ", rect: { x: 280, y: 890, width: 160, height: 40 } } }), "consent_page"))
-    .toEqual({ ok: false, failures: ["malformed"] });
+  expect(
+    buildProof(
+      capture({
+        button: { id: "allow_all", text: " ", rect: { x: 280, y: 890, width: 160, height: 40 } },
+      }),
+      "consent_page",
+    ),
+  ).toEqual({ ok: false, failures: ["malformed"] });
   // The button's text is kept as one line.
   const spaced = buildProof(
-    capture({ button: { id: "allow_all", text: "  Allow\n  all ", rect: { x: 280, y: 890, width: 160, height: 40 } } }),
+    capture({
+      button: {
+        id: "allow_all",
+        text: "  Allow\n  all ",
+        rect: { x: 280, y: 890, width: 160, height: 40 },
+      },
+    }),
     "consent_page",
   );
   expect(spaced).toMatchObject({ ok: true, proof: { button: { text: "Allow all" } } });
   // What the page may send is bounded.
   expect(v.is(CaptureSchema, { ...clickCapture("allow_all", "x"), extra: 1 })).toBe(false);
-  expect(v.is(CaptureSchema, { ...clickCapture("allow_all", "x"), samples: [["k", 1, "Enter"]] })).toBe(false);
-  expect(v.is(CaptureSchema, { ...clickCapture("allow_all", "x"), samples: [["m", 1.5, 1, 1]] })).toBe(false);
+  expect(
+    v.is(CaptureSchema, { ...clickCapture("allow_all", "x"), samples: [["k", 1, "Enter"]] }),
+  ).toBe(false);
+  expect(
+    v.is(CaptureSchema, { ...clickCapture("allow_all", "x"), samples: [["m", 1.5, 1, 1]] }),
+  ).toBe(false);
 });
 
 test("cookie headers are read and written without touching values", () => {
@@ -288,8 +347,20 @@ test("a wrong variable is named, never repeated", () => {
 test("a page to return to never leaves the site", () => {
   const site = "https://site.test";
   expect(safeReturn("/a/b?c=1#d", site)).toBe("/a/b?c=1");
-  expect(safeReturn("/.well-known/consentedge/policy", site)).toBe("/.well-known/consentedge/policy");
-  for (const value of [null, "", "a", "https://site.test/a", "//evil.example", "/\\evil", "/a b", "/a\nb", "/a\\b"]) {
+  expect(safeReturn("/.well-known/consentedge/policy", site)).toBe(
+    "/.well-known/consentedge/policy",
+  );
+  for (const value of [
+    null,
+    "",
+    "a",
+    "https://site.test/a",
+    "//evil.example",
+    "/\\evil",
+    "/a b",
+    "/a\nb",
+    "/a\\b",
+  ]) {
     expect(safeReturn(value, site)).toBe("/");
   }
 });
@@ -297,11 +368,15 @@ test("a page to return to never leaves the site", () => {
 test("a state-changing request must come from a page of this site", () => {
   const request = (headers: Record<string, string>) =>
     new Request("https://site.test/x", { method: "POST", headers });
-  expect(fromThisSite(request({ "sec-fetch-site": "same-origin" }), "https://site.test")).toBe(true);
+  expect(fromThisSite(request({ "sec-fetch-site": "same-origin" }), "https://site.test")).toBe(
+    true,
+  );
   expect(fromThisSite(request({ "sec-fetch-site": "same-site" }), "https://site.test")).toBe(false);
   expect(fromThisSite(request({ "sec-fetch-site": "none" }), "https://site.test")).toBe(false);
   expect(fromThisSite(request({ origin: "https://site.test" }), "https://site.test")).toBe(true);
-  expect(fromThisSite(request({ origin: "https://evil.example" }), "https://site.test")).toBe(false);
+  expect(fromThisSite(request({ origin: "https://evil.example" }), "https://site.test")).toBe(
+    false,
+  );
   expect(fromThisSite(request({}), "https://site.test")).toBe(false);
 });
 
@@ -310,6 +385,8 @@ test("a log line never carries an error's message", () => {
     "bad_signature",
   );
   expect(errorCode(new TypeError("https://site.test/?token=abc"))).toBe("TypeError");
-  expect(errorCode(Object.assign(new Error("x"), { code: "Has Spaces And A Value" }))).toBe("Error");
+  expect(errorCode(Object.assign(new Error("x"), { code: "Has Spaces And A Value" }))).toBe(
+    "Error",
+  );
   expect(errorCode("a string")).toBe("error");
 });

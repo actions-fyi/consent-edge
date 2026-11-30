@@ -95,7 +95,9 @@ test("after a withdrawal the page script is told what to remove, and stray cooki
   expect(parsed.x).toEqual([["_perf_*"], ["perf.*"]]);
   expect(parsed.a[0]).not.toContain("_perf_*");
   // What depends on the withdrawn declaration is not entitled either.
-  expect(await forwardedClaims("/")).toMatchObject({ ent: ["account", "consentedge", "newsletter"] });
+  expect(await forwardedClaims("/")).toMatchObject({
+    ent: ["account", "consentedge", "newsletter"],
+  });
   // A withdrawal is not a reason to ask again.
   expect((await view("/", { jar })).status).toBe(200);
 });
@@ -104,7 +106,11 @@ test("only what stands can be withdrawn, and only from the site's own page", asy
   const jar = new Jar();
   await choose(jar, "allow_selected", { selected: ["newsletter"] });
   const visitor = visitorOf(jar);
-  const cross = await post(jar, { action: "withdraw", declaration: "newsletter" }, { "sec-fetch-site": "cross-site" });
+  const cross = await post(
+    jar,
+    { action: "withdraw", declaration: "newsletter" },
+    { "sec-fetch-site": "cross-site" },
+  );
   expect(cross.status).toBe(403);
   for (const declaration of ["performance-tracking", "account", "nope"]) {
     const answer = await post(jar, { action: "withdraw", declaration });
@@ -113,7 +119,9 @@ test("only what stands can be withdrawn, and only from the site's own page", asy
   }
   expect((await post(jar, { action: "dance" })).status).toBe(400);
   // Nobody: nothing to withdraw.
-  expect((await post(new Jar(), { action: "withdraw", declaration: "newsletter" })).setCookies).toEqual([]);
+  expect(
+    (await post(new Jar(), { action: "withdraw", declaration: "newsletter" })).setCookies,
+  ).toEqual([]);
   await post(jar, { action: "withdraw", declaration: "newsletter" });
   await eventsOf(visitor, "withdrawn");
   const withdrawals = (await coreState()).events.filter((event) => event.type === "withdrawn");

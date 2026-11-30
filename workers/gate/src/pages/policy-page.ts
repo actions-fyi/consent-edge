@@ -3,11 +3,7 @@
  * current choices grouped by category, and the controls to withdraw, to change the choices and
  * to request erasure.
  */
-import {
-  CHOICE_LABELS,
-  GATE_WELL_KNOWN,
-  type PolicyView,
-} from "@consentedge/schema";
+import { CHOICE_LABELS, GATE_WELL_KNOWN, type PolicyView } from "@consentedge/schema";
 import { consentPath, type Session } from "../session.ts";
 import { pageResponse } from "./layout.ts";
 import { escapeHtml } from "./markdown.ts";

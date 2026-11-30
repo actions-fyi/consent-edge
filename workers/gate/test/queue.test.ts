@@ -43,9 +43,21 @@ const drift = (path: string, count: number, seenAt: string): DriftReport => ({
 
 test("findings of one batch are merged and sent to core in one request", async () => {
   const result = await consume([
-    { kind: "findings", findings: [finding("a", 2, "2026-11-30T10:00:00.000Z"), finding("b", 1, "2026-11-30T10:00:00.000Z")] },
+    {
+      kind: "findings",
+      findings: [
+        finding("a", 2, "2026-11-30T10:00:00.000Z"),
+        finding("b", 1, "2026-11-30T10:00:00.000Z"),
+      ],
+    },
     { kind: "findings", findings: [finding("a", 3, "2026-11-30T10:05:00.000Z")] },
-    { kind: "drift", reports: [drift("/x", 1, "2026-11-30T10:00:00.000Z"), drift("/x", 4, "2026-11-30T09:00:00.000Z")] },
+    {
+      kind: "drift",
+      reports: [
+        drift("/x", 1, "2026-11-30T10:00:00.000Z"),
+        drift("/x", 4, "2026-11-30T09:00:00.000Z"),
+      ],
+    },
     {
       kind: "csp",
       reports: [{ directive: "connect-src", host: "t.example", page: "/", enforced: false }],
@@ -90,7 +102,7 @@ test("what core cannot take now is retried, and delivered when core is back", as
   await core({ fail: 1 });
   const first = await consume([message]);
   expect(first.explicitAcks).toEqual([]);
-  expect(first.retryMessages.map((message) => message.msgId)).toEqual(["m0"]);
+  expect(first.retryMessages.map((retried) => retried.msgId)).toEqual(["m0"]);
   expect((await coreState()).findings).toEqual([]);
 
   const second = await consume([message], 2);
@@ -151,6 +163,10 @@ test("merging keeps the latest time and adds the counts", () => {
     finding("a", 2, "2026-11-30T10:00:00.000Z"),
     { ...finding("a", 1, "2026-11-30T09:00:00.000Z"), decision: "blocked" },
   ]);
-  expect(mergeDrift([drift("/a", 1, "2026-11-30T10:00:00.000Z"), drift("/b", 1, "2026-11-30T10:00:00.000Z")]))
-    .toHaveLength(2);
+  expect(
+    mergeDrift([
+      drift("/a", 1, "2026-11-30T10:00:00.000Z"),
+      drift("/b", 1, "2026-11-30T10:00:00.000Z"),
+    ]),
+  ).toHaveLength(2);
 });

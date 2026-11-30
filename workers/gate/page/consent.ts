@@ -19,6 +19,20 @@ type PointSample = [kind: "m" | "d" | "u" | "a" | "t" | "e" | "s", t: number, x:
 type KeySample = [kind: "k", t: number, key: string];
 type Sample = PointSample | KeySample;
 
+const whole = (value: number): number => Math.min(1_000_000, Math.max(0, Math.round(value)));
+
+const keyClass = (key: string): string => {
+  if (key === "Tab") return "t";
+  if (key === "Enter") return "e";
+  if (key === " " || key === "Spacebar") return "s";
+  if (key.startsWith("Arrow")) return "a";
+  if (key === "PageUp" || key === "PageDown" || key === "Home" || key === "End") return "p";
+  return "o";
+};
+
+const needs = (box: HTMLInputElement): string[] =>
+  (box.dataset["depends"] ?? "").split(" ").filter((id) => id !== "");
+
 (() => {
   const element = document.getElementById("consentedge-data");
   const form = document.getElementById("consentedge-form");
@@ -35,7 +49,6 @@ type Sample = PointSample | KeySample;
   let lastScroll = -100;
   let scrollPending = false;
 
-  const whole = (value: number): number => Math.min(1_000_000, Math.max(0, Math.round(value)));
   const time = (): number => {
     lastTime = Math.max(lastTime, Math.round(performance.now() - shown));
     return lastTime;
@@ -82,7 +95,12 @@ type Sample = PointSample | KeySample;
       const now = time();
       if (now - lastMove < 16) return;
       lastMove = now;
-      push([event.pointerType === "touch" ? "t" : "m", now, whole(event.pageX), whole(event.pageY)]);
+      push([
+        event.pointerType === "touch" ? "t" : "m",
+        now,
+        whole(event.pageX),
+        whole(event.pageY),
+      ]);
     },
     { passive: true, capture: true },
   );
@@ -90,7 +108,12 @@ type Sample = PointSample | KeySample;
     "pointerdown",
     (event) => {
       settle();
-      push([event.pointerType === "touch" ? "a" : "d", time(), whole(event.pageX), whole(event.pageY)]);
+      push([
+        event.pointerType === "touch" ? "a" : "d",
+        time(),
+        whole(event.pageX),
+        whole(event.pageY),
+      ]);
     },
     { passive: true, capture: true },
   );
@@ -98,18 +121,15 @@ type Sample = PointSample | KeySample;
     "pointerup",
     (event) => {
       settle();
-      push([event.pointerType === "touch" ? "e" : "u", time(), whole(event.pageX), whole(event.pageY)]);
+      push([
+        event.pointerType === "touch" ? "e" : "u",
+        time(),
+        whole(event.pageX),
+        whole(event.pageY),
+      ]);
     },
     { passive: true, capture: true },
   );
-  const keyClass = (key: string): string => {
-    if (key === "Tab") return "t";
-    if (key === "Enter") return "e";
-    if (key === " " || key === "Spacebar") return "s";
-    if (key.startsWith("Arrow")) return "a";
-    if (key === "PageUp" || key === "PageDown" || key === "Home" || key === "End") return "p";
-    return "o";
-  };
   addEventListener(
     "keydown",
     (event) => {
@@ -123,8 +143,6 @@ type Sample = PointSample | KeySample;
 
   // A box that needs another is ticked with it, and unticked with it.
   const boxes = [...form.querySelectorAll<HTMLInputElement>('input[name="declaration"]')];
-  const needs = (box: HTMLInputElement): string[] =>
-    (box.dataset["depends"] ?? "").split(" ").filter((id) => id !== "");
   form.addEventListener("change", (event) => {
     const changed = event.target;
     if (!(changed instanceof HTMLInputElement) || changed.name !== "declaration") return;

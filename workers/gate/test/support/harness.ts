@@ -199,7 +199,9 @@ export function html(body: string, processed?: string): OriginPage {
   return {
     headers: [
       ["content-type", "text/html; charset=utf-8"],
-      ...(processed === undefined ? [] : ([["Consentedge-Processed", processed]] as [string, string][])),
+      ...(processed === undefined
+        ? []
+        : ([["Consentedge-Processed", processed]] as [string, string][])),
     ],
     body: `<!doctype html><html><head><title>t</title></head><body>${body}</body></html>`,
   };
@@ -210,7 +212,9 @@ export function jsonPage(body: unknown, processed?: string): OriginPage {
   return {
     headers: [
       ["content-type", "application/json"],
-      ...(processed === undefined ? [] : ([["Consentedge-Processed", processed]] as [string, string][])),
+      ...(processed === undefined
+        ? []
+        : ([["Consentedge-Processed", processed]] as [string, string][])),
     ],
     body: JSON.stringify(body),
   };
@@ -399,5 +403,8 @@ export async function forwardedClaims(path: string): Promise<Record<string, unkn
   const token = seen?.headers["consentedge-consent"];
   const payload = token?.split(".")[1];
   if (payload === undefined) return undefined;
-  return JSON.parse(atob(payload.replaceAll("-", "+").replaceAll("_", "/"))) as Record<string, unknown>;
+  return JSON.parse(atob(payload.replaceAll("-", "+").replaceAll("_", "/"))) as Record<
+    string,
+    unknown
+  >;
 }

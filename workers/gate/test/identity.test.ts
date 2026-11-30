@@ -41,9 +41,9 @@ test("the app's identity header on a response establishes the party of the next 
   expect(signedIn.headers.get("consentedge-identity")).toBeNull();
   expect(jar.cookies.get("session")).toBe("u1");
   expect(jar.cookies.get("__Host-consentedge-identity")).toMatch(/^ey/);
-  expect(signedIn.setCookies.find((cookie) => cookie.startsWith("__Host-consentedge-identity="))).toMatch(
-    /; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax; Secure$/,
-  );
+  expect(
+    signedIn.setCookies.find((cookie) => cookie.startsWith("__Host-consentedge-identity=")),
+  ).toMatch(/; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax; Secure$/);
 
   await api("/api/items/1", { jar });
   const claims = await forwardedClaims("/api/items/1");

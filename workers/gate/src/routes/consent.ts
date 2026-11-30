@@ -29,7 +29,13 @@ import { consentPage } from "../pages/consent-page.ts";
 import { noPolicyPage } from "../pages/policy-page.ts";
 import { partyCookie, storePartyState, visitorCookie } from "../party.ts";
 import type { Runtime } from "../runtime.ts";
-import { fromThisSite, openSession, renderForSession, safeReturn, type Session } from "../session.ts";
+import {
+  fromThisSite,
+  openSession,
+  renderForSession,
+  safeReturn,
+  type Session,
+} from "../session.ts";
 
 const ids = v.pipe(v.array(v.string()), v.maxLength(256));
 

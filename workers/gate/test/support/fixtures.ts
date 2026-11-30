@@ -151,9 +151,14 @@ const entry = (kind: "api" | "page", method: string, path: string, inputs: strin
 const GRAPH = {
   v: 0,
   app: APP,
-  nodes: ["account", "performance-tracking", "newsletter", "local-offers", "team-reports", "beta"].map(
-    (id) => ({ kind: "input", id: `in:${id}`, labels: [id], source: "body", sdk: true }),
-  ),
+  nodes: [
+    "account",
+    "performance-tracking",
+    "newsletter",
+    "local-offers",
+    "team-reports",
+    "beta",
+  ].map((id) => ({ kind: "input", id: `in:${id}`, labels: [id], source: "body", sdk: true })),
   edges: [],
   entries: [
     entry("page", "GET", "/", []),

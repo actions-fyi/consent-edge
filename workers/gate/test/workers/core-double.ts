@@ -120,7 +120,12 @@ async function gateKeys(env: DoubleEnv): Promise<Jwks> {
   );
 }
 
-async function versionOf(app: string, content: string, number: number, variables: Record<string, string>): Promise<Stored> {
+async function versionOf(
+  app: string,
+  content: string,
+  number: number,
+  variables: Record<string, string>,
+): Promise<Stored> {
   const parsed = parsePrivacyMd(content);
   if (!parsed.ok) throw new Error("The test policy does not parse");
   const now = toTimestamp(Date.now());
@@ -163,7 +168,10 @@ async function store(event: EventRecord): Promise<{ stored: StoredEvent; duplica
   return { stored, duplicate };
 }
 
-async function takeConsent(env: DoubleEnv, request: ConsentRequest): Promise<Response | StoredEvent> {
+async function takeConsent(
+  env: DoubleEnv,
+  request: ConsentRequest,
+): Promise<Response | StoredEvent> {
   const { event, proof, receipt } = request;
   try {
     await verifyConsentReceipt(receipt, event, await gateKeys(env));
@@ -237,7 +245,8 @@ async function api(request: Request, env: DoubleEnv, url: URL): Promise<Response
     const results = [];
     for (const event of parsed.output.events) {
       const stored = await withEventId(event);
-      if (event.app !== app) results.push({ id: stored.id, status: "rejected", reason: "foreign_app" });
+      if (event.app !== app)
+        results.push({ id: stored.id, status: "rejected", reason: "foreign_app" });
       else if (event.type === "consent") {
         results.push({ id: stored.id, status: "rejected", reason: "proof_required" });
       } else {
@@ -267,7 +276,13 @@ async function api(request: Request, env: DoubleEnv, url: URL): Promise<Response
     const created = await versionOf(app, parsed.output.content, number, {});
     return answer({
       status: "created",
-      version: { ...created.version, state: "pending", variables: null, approvedAt: null, effectiveAt: null },
+      version: {
+        ...created.version,
+        state: "pending",
+        variables: null,
+        approvedAt: null,
+        effectiveAt: null,
+      },
     });
   }
   if (request.method === "POST" && rest === "consents") {

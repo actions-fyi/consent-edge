@@ -198,11 +198,7 @@ async function verifyAssertion(
   }
 }
 
-function assertionCookie(
-  runtime: Runtime,
-  token: string,
-  claims: IdentityAssertionClaims,
-): string {
+function assertionCookie(runtime: Runtime, token: string, claims: IdentityAssertionClaims): string {
   return identitySetCookie(
     token,
     runtime.config.secure,

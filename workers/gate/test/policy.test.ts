@@ -42,10 +42,9 @@ test("the policy is served as rendered for this visitor, with current choices", 
   // No box to tick: the choices are stated.
   expect(page.text).not.toContain('type="checkbox"');
   const choices = Object.fromEntries(
-    [...page.text.matchAll(/<li data-declaration="([^"]+)" data-choice="([^"]+)">/g)].map((match) => [
-      match[1],
-      match[2],
-    ]),
+    [...page.text.matchAll(/<li data-declaration="([^"]+)" data-choice="([^"]+)">/g)].map(
+      (match) => [match[1], match[2]],
+    ),
   );
   expect(choices).toEqual({
     newsletter: "granted",
@@ -80,9 +79,13 @@ test("the policy is served as Markdown to a client that asks for it", async () =
     cf: { country: "US", regionCode: "CA" },
   });
   expect(answer.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
-  expect(answer.text).toMatch(/^# Privacy policy\n\nExample Ltd runs this site\. Questions go to Jo Privacy\./);
+  expect(answer.text).toMatch(
+    /^# Privacy policy\n\nExample Ltd runs this site\. Questions go to Jo Privacy\./,
+  );
   expect(answer.text).toContain("California residents can also opt out of the sale of this data.");
-  expect(answer.text).toContain("## Newsletter\n\nWe send you our newsletter.\n\n**Your choice:** allowed");
+  expect(answer.text).toContain(
+    "## Newsletter\n\nWe send you our newsletter.\n\n**Your choice:** allowed",
+  );
   expect(answer.text).toContain("## Your rights in California");
   expect(answer.text).not.toContain("<!--");
 });

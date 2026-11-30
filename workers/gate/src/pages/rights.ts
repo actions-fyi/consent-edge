@@ -70,7 +70,11 @@ const CALIFORNIA = {
 
 function textsFor(jurisdiction: Jurisdiction): typeof EUROPE | null {
   // An unknown location is treated as the European Union (protocol §8).
-  if (jurisdiction.country === null || (EEA_COUNTRIES as readonly string[]).includes(jurisdiction.country)) return EUROPE;
+  if (
+    jurisdiction.country === null ||
+    (EEA_COUNTRIES as readonly string[]).includes(jurisdiction.country)
+  )
+    return EUROPE;
   if (jurisdiction.country === "GB") return UNITED_KINGDOM;
   if (jurisdiction.region === "US-CA") return CALIFORNIA;
   return null;

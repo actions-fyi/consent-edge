@@ -33,6 +33,8 @@ function withdrawnDeclarations(session: Session): DeclarationId[] {
     .map(([id]) => id);
 }
 
+const unique = (values: string[]): string[] => [...new Set(values)].toSorted();
+
 /** The configuration of the page script for a session (see page/gate.ts). */
 export function pageScriptConfig(session: Session, where: string): PageScriptConfig {
   const { declarations, entitled } = session.decisions;
@@ -42,7 +44,6 @@ export function pageScriptConfig(session: Session, where: string): PageScriptCon
     withdrawn: withdrawnDeclarations(session),
     entitled,
   });
-  const unique = (values: string[]): string[] => [...new Set(values)].toSorted();
   return {
     a: [
       unique([...OWN_COOKIE_PATTERNS, ...allowed.flatMap((declaration) => declaration.cookies)]),
@@ -71,7 +72,12 @@ function removesCookie(setCookie: string): boolean {
   return /;\s*max-age\s*=\s*(0|-)/i.test(setCookie);
 }
 
-function filterSetCookie(session: Session, origin: Response, headers: Headers, where: string): void {
+function filterSetCookie(
+  session: Session,
+  origin: Response,
+  headers: Headers,
+  where: string,
+): void {
   headers.delete("set-cookie");
   const { declarations, entitled } = session.decisions;
   for (const value of origin.headers.getSetCookie()) {
@@ -151,10 +157,7 @@ function warningHtml(session: Session): string {
 /** Passes a response on and says when its body has gone out, or the browser has gone. */
 function afterBody(response: Response): { response: Response; done: Promise<void> } {
   if (!response.body) return { response, done: Promise.resolve() };
-  let finish: () => void = () => undefined;
-  const done = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
+  const { promise: done, resolve: finish } = Promise.withResolvers<void>();
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   void response.body.pipeTo(writable).then(finish, finish);
   return { response: new Response(readable, response), done };
@@ -194,17 +197,26 @@ export async function finishResponse(
 
   const location = headers.get("location");
   if (location !== null && runtime.config.origin && location.startsWith(runtime.config.origin)) {
-    headers.set("location", runtime.config.siteOrigin + location.slice(runtime.config.origin.length));
+    headers.set(
+      "location",
+      runtime.config.siteOrigin + location.slice(runtime.config.origin.length),
+    );
   }
 
   const flush = (): Promise<void> => flushReports(runtime.env, runtime.now);
   const contentType = headers.get("content-type") ?? "";
   const isHtml = /^(text\/html|application\/xhtml\+xml)\b/i.test(contentType.trim());
   const hasBody =
-    origin.body !== null && session.request.method.toUpperCase() !== "HEAD" && origin.status !== 304;
+    origin.body !== null &&
+    session.request.method.toUpperCase() !== "HEAD" &&
+    origin.status !== 304;
   if (!isHtml || !hasBody) {
     runtime.waitUntil(flush());
-    return new Response(origin.body, { status: origin.status, statusText: origin.statusText, headers });
+    return new Response(origin.body, {
+      status: origin.status,
+      statusText: origin.statusText,
+      headers,
+    });
   }
 
   const nonce = newNonce();
@@ -234,7 +246,8 @@ export async function finishResponse(
       links: linksHtml(session),
       warning: route.action.action === "warn" ? warningHtml(session) : null,
       onRemoved(script) {
-        if (script.decision.decision !== "blocked" && script.decision.decision !== "unknown") return;
+        if (script.decision.decision !== "blocked" && script.decision.decision !== "unknown")
+          return;
         noteFinding({
           kind: "script",
           decision: script.decision.decision,

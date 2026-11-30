@@ -45,7 +45,9 @@ export function alignState(
   state: ConsentState,
   declarations: readonly Pick<DeclarationSnapshot, "id" | "revision">[],
 ): ConsentState {
-  const revisions = new Map(declarations.map((declaration) => [declaration.id, declaration.revision]));
+  const revisions = new Map(
+    declarations.map((declaration) => [declaration.id, declaration.revision]),
+  );
   const grants: ConsentState["grants"] = {};
   for (const [id, grant] of Object.entries(state.grants)) {
     const revision = revisions.get(id);
@@ -158,9 +160,7 @@ export function decideRoute(
 ): RouteDecision {
   const found = routeMap ? declarationsForRequest(routeMap, method, path) : undefined;
   const reachable = found?.declarations ?? [];
-  const perRoute = reachable.map((declaration) =>
-    entitled({ ...decisions.context, declaration }),
-  );
+  const perRoute = reachable.map((declaration) => entitled({ ...decisions.context, declaration }));
   return {
     route: found?.route,
     reachable,

@@ -40,7 +40,10 @@ function accountRecords(account: string, at: string): EventRecord[] {
     version.declarations
       .filter((declaration) => declaration.optional && declaration.owner === "person")
       .filter((declaration) => declaration.jurisdiction.length === 0)
-      .map((declaration) => [declaration.id, { revision: declaration.revision, block: declaration.block }]),
+      .map((declaration) => [
+        declaration.id,
+        { revision: declaration.revision, block: declaration.block },
+      ]),
   );
   const common = {
     v: 0 as const,
@@ -61,7 +64,12 @@ function accountRecords(account: string, at: string): EventRecord[] {
       granted: ["newsletter"],
       proof: version.root,
     },
-    { ...common, type: "withdrawn", occurredAt: at.replace("T10", "T11"), declarations: ["newsletter"] },
+    {
+      ...common,
+      type: "withdrawn",
+      occurredAt: at.replace("T10", "T11"),
+      declarations: ["newsletter"],
+    },
   ] as EventRecord[];
 }
 
@@ -217,7 +225,9 @@ test("an unticked box in the merge prompt is a refusal", async () => {
     });
   // Only from a page of this site, and only for the conflicts that were shown.
   expect((await post({ "sec-fetch-site": "cross-site" })).status).toBe(403);
-  expect((await post({ "sec-fetch-site": "same-origin" }, { offered: ["heatmaps"] })).status).toBe(409);
+  expect((await post({ "sec-fetch-site": "same-origin" }, { offered: ["heatmaps"] })).status).toBe(
+    409,
+  );
   expect((await post({ "sec-fetch-site": "same-origin" })).status).toBe(200);
   const { consents } = await consentsOf(account, 2);
   expect(consents.find((event) => event.origin === "gate")).toMatchObject({ granted: [] });

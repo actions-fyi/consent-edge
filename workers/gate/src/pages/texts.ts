@@ -96,7 +96,8 @@ export const TEXTS: Readonly<Record<ConsentedgeSectionLanguage, Texts>> = {
     consentTitle: "Ihre Datenschutz-Auswahl",
     consentIntro:
       "Bitte lesen Sie, wie diese Website mit Daten umgeht. Manche Verwendungen sind optional: Sie bleiben aus, solange Sie sie nicht erlauben. Die Schaltflächen stehen am Ende der Erklärung.",
-    consentReask: "Sie können Ihre Auswahl jederzeit auf der Seite der Datenschutzerklärung ändern.",
+    consentReask:
+      "Sie können Ihre Auswahl jederzeit auf der Seite der Datenschutzerklärung ändern.",
     policyTitle: "Datenschutzerklärung",
     required: "Erforderlich",
     optional: "Optional",
@@ -109,7 +110,8 @@ export const TEXTS: Readonly<Record<ConsentedgeSectionLanguage, Texts>> = {
     noScript:
       "Diese Seite benötigt JavaScript, um Ihre Auswahl festzuhalten. Bis Sie wählen, wird nur Erforderliches verwendet.",
     failed: "Ihre Auswahl konnte nicht gespeichert werden. Bitte versuchen Sie es erneut.",
-    changed: "Die Erklärung hat sich geändert, seit diese Seite geladen wurde. Sie wird neu angezeigt.",
+    changed:
+      "Die Erklärung hat sich geändert, seit diese Seite geladen wurde. Sie wird neu angezeigt.",
     yourChoices: "Ihre Auswahl",
     yourChoicesIntro: "Was Sie auf dieser Website erlaubt haben. Ein Widerruf gilt sofort.",
     noChoices: "Sie wurden auf dieser Website nach nichts Optionalem gefragt.",

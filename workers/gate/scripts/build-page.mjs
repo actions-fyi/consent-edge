@@ -52,14 +52,20 @@ if (process.argv.includes("--check")) {
   }
   for (const [name, text] of Object.entries(scripts)) {
     // The formatter may quote the string differently; what counts is its value.
-    const literal = new RegExp(`export const ${name} =\\s*((["'\`])[\\s\\S]*?\\2);\\n`).exec(current)?.[1];
+    const literal = new RegExp(`export const ${name} =\\s*((["'\`])[\\s\\S]*?\\2);\\n`).exec(
+      current,
+    )?.[1];
     const value = literal === undefined ? undefined : new Function(`return ${literal};`)();
     if (value !== text) {
-      console.error(`${name} in src/pages/assets.generated.ts is stale. Run: pnpm --filter @consentedge/gate page`);
+      console.error(
+        `${name} in src/pages/assets.generated.ts is stale. Run: pnpm --filter @consentedge/gate page`,
+      );
       process.exit(1);
     }
   }
 } else {
   writeFileSync(target, source);
-  console.log(`gate.js: ${scripts.GATE_JS.length} bytes, consent script: ${scripts.CONSENT_JS.length} bytes`);
+  console.log(
+    `gate.js: ${scripts.GATE_JS.length} bytes, consent script: ${scripts.CONSENT_JS.length} bytes`,
+  );
 }

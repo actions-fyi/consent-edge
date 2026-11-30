@@ -18,7 +18,13 @@ import { writeMergeState } from "../merge-state.ts";
 import { enqueue } from "../outbox.ts";
 import { mergePage } from "../pages/merge-page.ts";
 import type { Runtime } from "../runtime.ts";
-import { fromThisSite, openSession, renderForSession, safeReturn, type Session } from "../session.ts";
+import {
+  fromThisSite,
+  openSession,
+  renderForSession,
+  safeReturn,
+  type Session,
+} from "../session.ts";
 import { consentRequest, keepState } from "./consent.ts";
 
 const ids = v.pipe(v.array(v.string()), v.maxLength(256));

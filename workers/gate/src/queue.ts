@@ -212,10 +212,7 @@ export function retryDelaySeconds(attempts: number): number {
 }
 
 /** Handles one batch of the queue. */
-export async function consume(
-  batch: MessageBatch<OutboxMessage>,
-  runtime: Runtime,
-): Promise<void> {
+export async function consume(batch: MessageBatch<OutboxMessage>, runtime: Runtime): Promise<void> {
   const outcomes = await deliver(
     runtime,
     batch.messages.map((message) => message.body),

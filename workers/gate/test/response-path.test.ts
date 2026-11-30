@@ -232,21 +232,22 @@ test("script tags no consented declaration permits are removed from the page", a
   expect(page.text).toContain("<h1>Shop</h1>");
 
   const findings = (await findingsAt("/", 4)).filter((finding) => finding.kind === "script");
-  expect(findings.toSorted((a, b) => (a.host ?? a.name ?? "").localeCompare(b.host ?? b.name ?? "")))
-    .toMatchObject([
-      // The inline script tied to a declaration the party did not allow.
-      { decision: "blocked", declaration: "performance-tracking", where: { source: "html" } },
-      { decision: "unknown", name: "/undeclared.js" },
-      {
-        decision: "blocked",
-        host: "cdn.analytics.example",
-        name: "/tag/v1.js",
-        pattern: "cdn.analytics.example/tag/*.js",
-        declaration: "performance-tracking",
-      },
-      // No query string is kept.
-      { decision: "unknown", host: "evil.example", name: "/x.js" },
-    ]);
+  expect(
+    findings.toSorted((a, b) => (a.host ?? a.name ?? "").localeCompare(b.host ?? b.name ?? "")),
+  ).toMatchObject([
+    // The inline script tied to a declaration the party did not allow.
+    { decision: "blocked", declaration: "performance-tracking", where: { source: "html" } },
+    { decision: "unknown", name: "/undeclared.js" },
+    {
+      decision: "blocked",
+      host: "cdn.analytics.example",
+      name: "/tag/v1.js",
+      pattern: "cdn.analytics.example/tag/*.js",
+      declaration: "performance-tracking",
+    },
+    // No query string is kept.
+    { decision: "unknown", host: "evil.example", name: "/x.js" },
+  ]);
 });
 
 test("with consent the declared scripts stay", async () => {
@@ -286,8 +287,12 @@ test("the Content-Security-Policy follows the consent state and is report-only b
 
   const all = new Jar();
   await choose(all, "allow_all");
-  const allowed = (await view("/", { jar: all })).headers.get("content-security-policy-report-only");
-  expect(allowed).toContain("default-src 'self' data: blob: *.analytics.example cdn.analytics.example;");
+  const allowed = (await view("/", { jar: all })).headers.get(
+    "content-security-policy-report-only",
+  );
+  expect(allowed).toContain(
+    "default-src 'self' data: blob: *.analytics.example cdn.analytics.example;",
+  );
   expect(allowed).toMatch(/script-src 'self' 'nonce-[^']+' cdn\.analytics\.example;/);
 });
 
@@ -325,7 +330,9 @@ test("every page gets the permanent links to the policy and the privacy portal",
   const page = await view("/", { jar, vars: { PORTAL_URL: "https://privacy.example/portal" } });
   const footer = /<footer data-consentedge="links"[\s\S]*?<\/footer>/.exec(page.text)?.[0] ?? "";
   expect(footer).toContain('<a href="/.well-known/consentedge/policy">Privacy policy</a>');
-  expect(footer).toContain('<a href="https://privacy.example/portal" rel="noopener">Privacy portal</a>');
+  expect(footer).toContain(
+    '<a href="https://privacy.example/portal" rel="noopener">Privacy portal</a>',
+  );
   expect(page.text.indexOf(footer)).toBeGreaterThan(page.text.indexOf("<h1>Shop</h1>"));
   // Without PORTAL_URL the portal is core's.
   expect((await view("/", { jar })).text).toContain('<a href="https://core.test" rel="noopener">');

@@ -73,7 +73,13 @@ export function noteFinding(input: FindingInput): void {
 /** Notes a drift report. */
 export function noteDrift(input: DriftInput): void {
   if (!v.is(DriftReportSchema, { ...input, count: 1, seenAt: toTimestamp(0) })) return;
-  const key = [input.kind, input.method, input.path, input.declarations.join(","), input.policyVersion];
+  const key = [
+    input.kind,
+    input.method,
+    input.path,
+    input.declarations.join(","),
+    input.policyVersion,
+  ];
   track(drift, key.join("\n"), input);
 }
 
@@ -81,8 +87,10 @@ export function noteDrift(input: DriftInput): void {
 export async function flushReports(env: Pick<Env, "OUTBOX">, now: number): Promise<void> {
   const seenAt = toTimestamp(now);
   const messages: OutboxMessage[] = [];
-  const dueFindings = due(findings, now).map(({ item, count }) => ({ ...item, count, seenAt }));
-  const dueDrift = due(drift, now).map(({ item, count }) => ({ ...item, count, seenAt }));
+  const dueFindings = due(findings, now).map(({ item, count }) =>
+    Object.assign({ count, seenAt }, item),
+  );
+  const dueDrift = due(drift, now).map(({ item, count }) => Object.assign({ count, seenAt }, item));
   // A queue message holds 128 KB: findings travel in small groups.
   for (let at = 0; at < dueFindings.length; at += 50) {
     messages.push({ kind: "findings", findings: dueFindings.slice(at, at + 50) });

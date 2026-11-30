@@ -1,6 +1,6 @@
 /**
  * Name pattern matching for the page script: the rule of protocol §3 ("Name patterns"), written
- * without dependencies so that the script stays small. `test/glob.test.ts` holds it to
+ * without dependencies so that the script stays small. `test/units.test.ts` holds it to
  * `matchesNamePattern` of the schema package.
  */
 

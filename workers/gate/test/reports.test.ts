@@ -68,7 +68,11 @@ test("a report in the Reporting API form is taken, and other reports are skipped
       { type: "deprecation", body: { id: "x" } },
       {
         type: "csp-violation",
-        body: { documentURL: "https://site.test/b", effectiveDirective: "script-src", blockedURL: "inline" },
+        body: {
+          documentURL: "https://site.test/b",
+          effectiveDirective: "script-src",
+          blockedURL: "inline",
+        },
       },
     ]),
   });
@@ -107,7 +111,9 @@ test("the page script's report becomes findings, decided for the party of the re
   });
   expect(answer.status).toBe(204);
   const findings = await until(async () => {
-    const all = (await coreState()).findings.filter((finding) => finding.where.path === "/shop/:id");
+    const all = (await coreState()).findings.filter(
+      (finding) => finding.where.path === "/shop/:id",
+    );
     return all.length >= 4 && all;
   }, "findings of the page script");
   expect(findings.toSorted((a, b) => (a.name ?? "").localeCompare(b.name ?? ""))).toMatchObject([
@@ -148,7 +154,9 @@ test("a report from another site, or one that is malformed, changes nothing", as
     return all.length > 0 && all;
   }, "the finding");
   expect(findings[0]?.where.path).toBe("/");
-  expect((await coreState()).findings.filter((finding) => finding.where.path === "/x-site")).toEqual([]);
+  expect(
+    (await coreState()).findings.filter((finding) => finding.where.path === "/x-site"),
+  ).toEqual([]);
 });
 
 test("the isolate sends a finding once a minute, with the number of times it was seen", async () => {

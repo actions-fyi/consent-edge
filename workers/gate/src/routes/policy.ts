@@ -45,7 +45,11 @@ function show(session: Session): Response {
   return withCookies(policyPage(session, rendered.view, erased), cookies);
 }
 
-async function stateCookie(runtime: Runtime, state: ConsentState, device: boolean): Promise<string> {
+async function stateCookie(
+  runtime: Runtime,
+  state: ConsentState,
+  device: boolean,
+): Promise<string> {
   if (device) return visitorCookie(runtime, state);
   runtime.waitUntil(storePartyState(runtime, state));
   return partyCookie(runtime, state);

@@ -72,7 +72,11 @@ test("a cookie signed with a key the set does not list is ignored", async () => 
   const jar = new Jar();
   jar.cookies.set(
     "__Host-consentedge",
-    await signVisitorCookie(STATE, { privateKey: stranger.privateKey, kid: "gate-current", issuer: SITE }),
+    await signVisitorCookie(STATE, {
+      privateKey: stranger.privateKey,
+      kid: "gate-current",
+      issuer: SITE,
+    }),
   );
   expect((await view("/", { jar })).status).toBe(302);
 });
@@ -102,9 +106,9 @@ test("a retired key that is removed from the variable is no longer accepted", as
 });
 
 test("unusable keys are a configuration error that names no value", async () => {
-  await expect(loadKeys({ SIGNING_KEY: "secret-nonsense", RETIRED_PUBLIC_KEYS: "" })).rejects.toThrow(
-    KeyConfigError,
-  );
+  await expect(
+    loadKeys({ SIGNING_KEY: "secret-nonsense", RETIRED_PUBLIC_KEYS: "" }),
+  ).rejects.toThrow(KeyConfigError);
   await expect(
     loadKeys({ SIGNING_KEY: env.SIGNING_KEY, RETIRED_PUBLIC_KEYS: "{secret" }),
   ).rejects.toThrow("RETIRED_PUBLIC_KEYS is not a JWKS document");

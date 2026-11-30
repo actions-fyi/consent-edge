@@ -1,9 +1,4 @@
-import {
-  CONSENT_HEADER,
-  problemCode,
-  verifyConsentToken,
-  type Problem,
-} from "@consentedge/schema";
+import { CONSENT_HEADER, problemCode, verifyConsentToken, type Problem } from "@consentedge/schema";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, test } from "vitest";
 import { loadKeys } from "../src/keys.ts";
@@ -77,11 +72,14 @@ test("a permission no approved version offers: an API request fails, a page warn
     const reports = (await coreState()).drift;
     return reports.length >= 2 && reports;
   }, "drift reports");
-  expect(drift.map((report) => [report.kind, report.method, report.path, report.declarations]))
-    .toEqual(expect.arrayContaining([
+  expect(
+    drift.map((report) => [report.kind, report.method, report.path, report.declarations]),
+  ).toEqual(
+    expect.arrayContaining([
       ["declaration_not_offered", "GET", "/api/beta", ["beta"]],
       ["declaration_not_offered", "GET", "/beta", ["beta"]],
-    ]));
+    ]),
+  );
 });
 
 test("a declaration that does not apply in the jurisdiction does not stop the request", async () => {
@@ -116,7 +114,7 @@ test("the consent token of a forwarded request verifies against the middleware's
   const keys = await loadKeys(env);
   const published = await call("/.well-known/consentedge/gate-jwks.json");
   expect(published.json()).toEqual(keys.jwks);
-  await expect(verifyConsentToken("a.b.c", keys.jwks, { issuer: SITE })).rejects.toThrow();
+  await expect(verifyConsentToken("a.b.c", keys.jwks, { issuer: SITE })).rejects.toThrow(Error);
 });
 
 test("a path under the reserved prefix that nobody serves is not forwarded", async () => {

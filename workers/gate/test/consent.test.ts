@@ -64,7 +64,9 @@ test("the consent page shows the policy with every optional box unselected", asy
 test("the buttons stand below the policy, and the first two are equally prominent", async () => {
   const page = await view(CONSENT);
   const policyEnd = page.text.indexOf("</article>");
-  const buttons = [...page.text.matchAll(/<button type="button" class="([^"]+)" data-button="([^"]+)">([^<]+)</g)];
+  const buttons = [
+    ...page.text.matchAll(/<button type="button" class="([^"]+)" data-button="([^"]+)">([^<]+)</g),
+  ];
   expect(buttons.map((match) => [match[2], match[1], match[3]])).toEqual([
     ["allow_all", "primary", "Allow all"],
     ["only_required", "primary", "Only required"],
@@ -112,7 +114,9 @@ test("a choice sets the visitor cookie, and the record with its proof reaches co
   expect(chosen.status).toBe(200);
   expect(chosen.json<{ redirect: string }>().redirect).toBe("/");
   const [setCookie] = chosen.setCookies;
-  expect(setCookie).toMatch(/^__Host-consentedge=[^;]+; Path=\/; Max-Age=34560000; HttpOnly; SameSite=Lax; Secure$/);
+  expect(setCookie).toMatch(
+    /^__Host-consentedge=[^;]+; Path=\/; Max-Age=34560000; HttpOnly; SameSite=Lax; Secure$/,
+  );
 
   const keys = await loadKeys(env);
   const cookie = await verifyVisitorCookie(jar.cookies.get("__Host-consentedge") ?? "", keys.jwks, {
@@ -142,7 +146,9 @@ test("a choice sets the visitor cookie, and the record with its proof reaches co
   const sent = state.proofs[event?.id ?? ""];
   expect(sent).toBeDefined();
   if (!sent || !event) return;
-  expect(await verifyConsentProof(sent.event as typeof event, sent.proof)).toMatchObject({ ok: true });
+  expect(await verifyConsentProof(sent.event as typeof event, sent.proof)).toMatchObject({
+    ok: true,
+  });
   expect(sent.proof).toMatchObject({
     surface: "consent_page",
     endReached: true,
@@ -151,8 +157,9 @@ test("a choice sets the visitor cookie, and the record with its proof reaches co
     pressedAt: 871,
     button: { id: "allow_all", text: "Allow all" },
   });
-  await expect(verifyConsentReceipt(sent.receipt, sent.event, keys.jwks, { issuer: SITE })).resolves
-    .toMatchObject({ iss: SITE, evt: event.id });
+  await expect(
+    verifyConsentReceipt(sent.receipt, sent.event, keys.jwks, { issuer: SITE }),
+  ).resolves.toMatchObject({ iss: SITE, evt: event.id });
 });
 
 test("after the choice the page is forwarded with a consent token the app can verify", async () => {
@@ -163,12 +170,22 @@ test("after the choice the page is forwarded with a consent token the app can ve
   expect(answer.status).toBe(200);
   const seen = (await originSeen()).at(-1);
   const keys = await loadKeys(env);
-  const claims = await verifyConsentToken(seen?.headers[CONSENT_HEADER.toLowerCase()] ?? "", keys.jwks, {
-    issuer: SITE,
-    audience: APP,
-  });
+  const claims = await verifyConsentToken(
+    seen?.headers[CONSENT_HEADER.toLowerCase()] ?? "",
+    keys.jwks,
+    {
+      issuer: SITE,
+      audience: APP,
+    },
+  );
   expect(claims.sub).toMatch(/^device:/);
-  expect(claims.ent).toEqual(["account", "consentedge", "heatmaps", "newsletter", "performance-tracking"]);
+  expect(claims.ent).toEqual([
+    "account",
+    "consentedge",
+    "heatmaps",
+    "newsletter",
+    "performance-tracking",
+  ]);
   expect(claims.jur).toMatchObject({ country: "DE" });
   expect(claims.gpc).toBe(false);
   expect(claims.st.grants["performance-tracking"]).toMatchObject({ state: "granted", revision: 2 });
@@ -282,7 +299,9 @@ test("a keyboard press with a single key sample is a valid consent", async () =>
 });
 
 test("a choice is taken only from a page of this site", async () => {
-  const cross = await choose(new Jar(), "allow_all", { headers: { "sec-fetch-site": "cross-site" } });
+  const cross = await choose(new Jar(), "allow_all", {
+    headers: { "sec-fetch-site": "cross-site" },
+  });
   expect(cross.status).toBe(403);
   const malformed = await call(CONSENT, {
     method: "POST",
@@ -293,7 +312,12 @@ test("a choice is taken only from a page of this site", async () => {
 });
 
 test("the page to return to is a path of this site, never another site", async () => {
-  for (const target of ["https://evil.example/", "//evil.example", "/\\evil.example", "javascript:1"]) {
+  for (const target of [
+    "https://evil.example/",
+    "//evil.example",
+    "/\\evil.example",
+    "javascript:1",
+  ]) {
     const page = await view(`${CONSENT}?return=${encodeURIComponent(target)}`);
     expect(pageData(page).return).toBe("/");
   }

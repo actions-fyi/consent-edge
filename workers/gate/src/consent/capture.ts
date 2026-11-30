@@ -27,8 +27,7 @@ export const MAX_CAPTURE_SAMPLES = 20_000;
 /** Longest body of a submission, in characters. */
 export const MAX_SUBMISSION_LENGTH = 600_000;
 
-const whole = (max: number) =>
-  v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(max));
+const whole = (max: number) => v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(max));
 const coordinate = whole(MAX_TRACE_COORDINATE);
 const time = whole(MAX_TRACE_TIME_MS);
 const size = v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(MAX_TRACE_COORDINATE));

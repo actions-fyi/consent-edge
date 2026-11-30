@@ -2,11 +2,7 @@
  * The request the app receives (protocol §12): without the cookies the party may not send, and
  * with the signed consent state header.
  */
-import {
-  CONSENT_HEADER,
-  signConsentToken,
-  type ConsentState,
-} from "@consentedge/schema";
+import { CONSENT_HEADER, signConsentToken, type ConsentState } from "@consentedge/schema";
 import { formatCookies, isGateCookie } from "./cookies.ts";
 import { splitCookies, type RouteDecision } from "./decide.ts";
 import { originUrl } from "./origin.ts";
@@ -53,7 +49,11 @@ export async function forward(session: Session, route: RouteDecision): Promise<R
   // A value a client sent never reaches the app.
   headers.delete(CONSENT_HEADER);
 
-  const { kept, removed } = splitCookies(session.cookies, decisions.declarations, decisions.entitled);
+  const { kept, removed } = splitCookies(
+    session.cookies,
+    decisions.declarations,
+    decisions.entitled,
+  );
   for (const { cookie, decision } of removed) {
     if (decision.decision !== "blocked" && decision.decision !== "unknown") continue;
     noteFinding({
@@ -87,7 +87,10 @@ export async function forward(session: Session, route: RouteDecision): Promise<R
 }
 
 /** Passes one of the app's own well-known documents through, with nothing added or removed. */
-export async function passThrough(session: Pick<Session, "runtime">, request: Request): Promise<Response> {
+export async function passThrough(
+  session: Pick<Session, "runtime">,
+  request: Request,
+): Promise<Response> {
   const url = new URL(request.url);
   const headers = new Headers(request.headers);
   headers.delete(CONSENT_HEADER);

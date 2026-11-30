@@ -23,6 +23,18 @@ export interface PageConfig {
   p: string;
 }
 
+const cookieName = (text: string): string => {
+  const pair = text.split(";")[0] ?? "";
+  const at = pair.indexOf("=");
+  return (at === -1 ? "" : pair.slice(0, at)).trim();
+};
+
+const removes = (text: string): boolean => {
+  if (/;\s*max-age\s*=\s*(0|-)/i.test(text)) return true;
+  const expires = /;\s*expires\s*=\s*([^;]+)/i.exec(text)?.[1];
+  return expires !== undefined && Date.parse(expires) <= Date.now();
+};
+
 (() => {
   const script = document.currentScript as HTMLScriptElement | null;
   let config: PageConfig;
@@ -69,16 +81,6 @@ export interface PageConfig {
   addEventListener("pagehide", send);
 
   // Cookies written by scripts.
-  const cookieName = (text: string): string => {
-    const pair = text.split(";")[0] ?? "";
-    const at = pair.indexOf("=");
-    return (at === -1 ? "" : pair.slice(0, at)).trim();
-  };
-  const removes = (text: string): boolean => {
-    if (/;\s*max-age\s*=\s*(0|-)/i.test(text)) return true;
-    const expires = /;\s*expires\s*=\s*([^;]+)/i.exec(text)?.[1];
-    return expires !== undefined && Date.parse(expires) <= Date.now();
-  };
   const native = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
   const writeCookie = (text: string): void => native?.set?.call(document, text);
   if (native?.get && native.set) {
