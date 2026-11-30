@@ -1,5 +1,5 @@
 /**
- * ISO 8601 durations, used for a purpose's retention (protocol §3, §5).
+ * ISO 8601 durations, used for a declaration's retention and a consent's validity (protocol §3, §7).
  */
 import * as v from "valibot";
 

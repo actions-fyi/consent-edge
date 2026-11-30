@@ -2,10 +2,12 @@
  * Comparing two policies: what changed per declaration, and how much it weighs (protocol §5).
  */
 import { hashBlock } from "./block.ts";
+import { baseCategory } from "./category.ts";
 import type { Policy } from "./declaration.ts";
 import { durationSeconds } from "./duration.ts";
 import type { Tier } from "./enums.ts";
 import type { DeclarationId } from "./identifiers.ts";
+import { jurisdictionWithin } from "./jurisdiction.ts";
 import { snapshotDeclarations, type DeclarationSnapshot } from "./policy-hash.ts";
 import { maxTier, tierAtLeast } from "./tiers.ts";
 
@@ -19,12 +21,15 @@ export const CHANGE_CODES = [
   // additive, or breaking on an optional declaration
   "recipient_added",
   "host_added",
+  "script_pattern_added",
+  "jurisdiction_widened",
   "data_item_added",
   "operation_added",
   "cookie_pattern_added",
   "storage_pattern_added",
   // additive
   "declaration_added",
+  "category_changed",
   // breaking
   "owner_changed",
   "optional_made_required",
@@ -69,6 +74,8 @@ export interface DeclarationChange {
   status: "unchanged" | "changed" | "added" | "removed";
   /** `unchanged`, or the tier of the change. */
   change: "unchanged" | Tier;
+  /** Whether the declaration is optional: in the new policy, or in the old one if it was removed. */
+  optional: boolean;
   reasons: ChangeReason[];
 }
 
@@ -94,7 +101,7 @@ export interface PolicyComparison {
    * the parties must be asked again (protocol §7).
    */
   askAgain: DeclarationId[];
-  /** True when the tier is `additive` or `breaking`: the parties are shown a notice. */
+  /** True when the tier is `additive` or `breaking`. */
   notice: boolean;
 }
 
@@ -146,6 +153,13 @@ function diffDeclaration(previous: DeclarationSnapshot, next: DeclarationSnapsho
     push(widening, "recipient_added", recipient);
   }
   for (const host of added(previous.hosts, next.hosts)) push(widening, "host_added", host);
+  for (const pattern of added(previous.scripts, next.scripts)) {
+    push(widening, "script_pattern_added", pattern);
+  }
+  if (!jurisdictionWithin(next.jurisdiction, previous.jurisdiction)) {
+    push(widening, "jurisdiction_widened");
+  }
+  if (previous.category !== next.category) push("additive", "category_changed");
   for (const item of Object.keys(next.data).toSorted(compare)) {
     const before = previous.data[item];
     if (before === undefined) {
@@ -170,6 +184,10 @@ function diffDeclaration(previous: DeclarationSnapshot, next: DeclarationSnapsho
     retentionSeconds(next) < retentionSeconds(previous) ||
     added(next.recipients, previous.recipients).length > 0 ||
     added(next.hosts, previous.hosts).length > 0 ||
+    added(next.scripts, previous.scripts).length > 0 ||
+    (!sameSet(previous.jurisdiction, next.jurisdiction) &&
+      jurisdictionWithin(next.jurisdiction, previous.jurisdiction) &&
+      !jurisdictionWithin(previous.jurisdiction, next.jurisdiction)) ||
     added(next.cookies, previous.cookies).length > 0 ||
     added(next.storage, previous.storage).length > 0 ||
     Object.entries(previous.data).some(
@@ -178,8 +196,10 @@ function diffDeclaration(previous: DeclarationSnapshot, next: DeclarationSnapsho
   if (narrowed) push("editorial", "declaration_narrowed");
 
   const detailChanged =
-    previous.category !== next.category ||
     !sameSet(previous.dependsOn, next.dependsOn) ||
+    (!sameSet(previous.jurisdiction, next.jurisdiction) &&
+      jurisdictionWithin(next.jurisdiction, previous.jurisdiction) &&
+      jurisdictionWithin(previous.jurisdiction, next.jurisdiction)) ||
     (previous.retention !== next.retention &&
       retentionSeconds(previous) === retentionSeconds(next));
   if (detailChanged) push("editorial", "declaration_detail_changed");
@@ -271,6 +291,7 @@ export function compareDeclarations(
     }
     declarations.push({
       declaration: id,
+      optional: (current ?? old)?.optional ?? false,
       status,
       change: status === "unchanged" ? "unchanged" : maxTier(reasons.map((reason) => reason.tier)),
       reasons,
@@ -296,6 +317,19 @@ export function compareDeclarations(
   };
 }
 
+/** What a policy is outside its declarations: locale, added categories, texts and their order. */
+async function outline(policy: Policy): Promise<string> {
+  const parts = await Promise.all(
+    policy.body.map(async (part) =>
+      "text" in part ? await hashBlock(part.text) : `#${part.declaration}`,
+    ),
+  );
+  const categories = policy.categories
+    .map((category) => `${category.id}=${category.base}=${category.label ?? ""}`)
+    .toSorted();
+  return [policy.locale, ...categories, ...parts].join("\n");
+}
+
 /**
  * Compares two parsed policies (protocol §5): {@link compareDeclarations} over their
  * declarations, plus the text outside the declarations and the order of the parts, whose change
@@ -318,14 +352,30 @@ export async function comparePolicies(
       message: `The policies belong to different apps: ${previous.app} and ${next.app}`,
     });
   }
-  const outline = async (policy: Policy): Promise<string> => {
-    const parts = await Promise.all(
-      policy.body.map(async (part) =>
-        "text" in part ? await hashBlock(part.text) : `#${part.declaration}`,
-      ),
-    );
-    return [policy.locale, ...parts].join("\n");
-  };
+  // A category that keeps its ID but now behaves like another base category.
+  for (const change of result.declarations) {
+    const before = previous.declarations.find((entry) => entry.id === change.declaration);
+    const after = next.declarations.find((entry) => entry.id === change.declaration);
+    if (!before || !after || before.category !== after.category) continue;
+    if (
+      baseCategory(before.category, previous.categories) ===
+      baseCategory(after.category, next.categories)
+    ) {
+      continue;
+    }
+    const reason: ChangeReason = {
+      tier: "additive",
+      code: "category_changed",
+      declaration: change.declaration,
+    };
+    change.reasons.push(reason);
+    change.status = "changed";
+    change.change = maxTier(change.reasons.map((entry) => entry.tier));
+    result.reasons.push(reason);
+  }
+  result.tier = maxTier(result.reasons.map((reason) => reason.tier));
+  result.changed = result.declarations.some((change) => change.status !== "unchanged");
+  result.notice = tierAtLeast(result.tier, "additive");
   if ((await outline(previous)) !== (await outline(next))) {
     result.text = "editorial";
     result.changed = true;

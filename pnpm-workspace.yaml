@@ -5,6 +5,7 @@ packages:
 
 # One version of every shared tool, referenced as "catalog:" in the packages.
 catalog:
+  "@c15t/schema": 3.2.0
   "@cloudflare/vitest-plugin": 1.10.1
   "@internationalized/date": ^3.8.1
   "@playwright/test": 1.63.0

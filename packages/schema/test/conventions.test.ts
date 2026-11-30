@@ -2,7 +2,6 @@ import * as v from "valibot";
 import { describe, expect, test } from "vitest";
 import {
   asHash,
-  ENTITLEMENTS_HEADER,
   hashCanonical,
   hashHex,
   HashSchema,
@@ -24,11 +23,10 @@ import {
   toTimestamp,
 } from "../src/index.ts";
 
-describe("protocol version (§1, §11)", () => {
+describe("protocol version (§1, §14)", () => {
   test("constants", () => {
     expect(PROTOCOL_VERSION).toBe(0);
     expect(PROTOCOL_HEADER).toBe("Consentedge-Protocol");
-    expect(ENTITLEMENTS_HEADER).toBe("Consentedge-Entitlements");
   });
 
   test("only version 0 is supported, and the header is required", () => {
@@ -154,20 +152,20 @@ describe("problems (§1, RFC 9457)", () => {
   });
 
   test("detail, instance, overrides and extensions", () => {
-    const built = problem("invalid_manifest", {
-      detail: "Purpose example/x is declared twice",
-      instance: "/v1/apps/example/manifests",
+    const built = problem("invalid_policy", {
+      detail: "Declaration x appears twice",
+      instance: "/v1/apps/example/policy/observed",
       status: 400,
-      title: "Bad manifest",
-      extensions: { issues: [{ path: "purposes.1.id" }], type: "ignored" },
+      title: "Bad policy",
+      extensions: { issues: [{ line: 12 }], type: "ignored" },
     });
     expect(built).toEqual({
-      type: "urn:consentedge:problem:invalid_manifest",
-      title: "Bad manifest",
+      type: "urn:consentedge:problem:invalid_policy",
+      title: "Bad policy",
       status: 400,
-      detail: "Purpose example/x is declared twice",
-      instance: "/v1/apps/example/manifests",
-      issues: [{ path: "purposes.1.id" }],
+      detail: "Declaration x appears twice",
+      instance: "/v1/apps/example/policy/observed",
+      issues: [{ line: 12 }],
     });
   });
 

@@ -5,16 +5,15 @@
 import * as v from "valibot";
 import { RequestIdSchema } from "../events.ts";
 import { HashSchema } from "../hash.ts";
-import { PurposeIdSchema, SubjectSchema } from "../identifiers.ts";
-import { LocaleSchema, RegionSchema } from "../locale.ts";
-import { DocumentSchema } from "../policy-version.ts";
+import { AppSlugSchema, DeclarationIdSchema, SubjectSchema } from "../identifiers.ts";
+import { PolicyVersionNumberSchema } from "../policy-version.ts";
 import { TimestampSchema } from "../time.ts";
 import { TierSchema } from "../enums.ts";
 import { PROTOCOL_VERSION } from "../version.ts";
 import { REQUEST_KINDS } from "./app.ts";
 
 /** The webhook event names (protocol §11). */
-export const WEBHOOK_TYPES = ["sync.poke", "policy.published", "request.created"] as const;
+export const WEBHOOK_TYPES = ["sync.poke", "policy.in_force", "request.created"] as const;
 /** One of {@link WEBHOOK_TYPES}. */
 export type WebhookType = (typeof WEBHOOK_TYPES)[number];
 
@@ -34,24 +33,20 @@ export const SyncPokeWebhookSchema = v.object({
 /** Body of the `sync.poke` webhook. */
 export type SyncPokeWebhook = v.InferOutput<typeof SyncPokeWebhookSchema>;
 
-/** Valibot schema for `policy.published`: a new version is in force. */
-export const PolicyPublishedWebhookSchema = v.object({
+/** Valibot schema for `policy.in_force`: a policy version of the app has come into force. */
+export const PolicyInForceWebhookSchema = v.object({
   ...envelope,
-  type: v.literal("policy.published"),
-  policy: HashSchema,
-  document: DocumentSchema,
-  locale: LocaleSchema,
-  region: RegionSchema,
-  revision: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
-  manifest: HashSchema,
+  type: v.literal("policy.in_force"),
+  app: AppSlugSchema,
+  /** The number of the version and its root hash. */
+  number: PolicyVersionNumberSchema,
+  root: HashSchema,
   effectiveAt: TimestampSchema,
   /** Tier of the change that created the version (protocol §5). */
   tier: TierSchema,
-  /** From when on a subject must have seen a version of the document; see the policy list. */
-  noticeFrom: TimestampSchema,
 });
-/** Body of the `policy.published` webhook. */
-export type PolicyPublishedWebhook = v.InferOutput<typeof PolicyPublishedWebhookSchema>;
+/** Body of the `policy.in_force` webhook. */
+export type PolicyInForceWebhook = v.InferOutput<typeof PolicyInForceWebhookSchema>;
 
 /** Valibot schema for `request.created`: a user filed a request in the user dashboard. */
 export const RequestCreatedWebhookSchema = v.object({
@@ -60,7 +55,7 @@ export const RequestCreatedWebhookSchema = v.object({
   request: RequestIdSchema,
   kind: v.picklist(REQUEST_KINDS),
   subject: SubjectSchema,
-  purpose: v.exactOptional(PurposeIdSchema),
+  declaration: v.exactOptional(DeclarationIdSchema),
   deadline: TimestampSchema,
 });
 /** Body of the `request.created` webhook. */
@@ -69,7 +64,7 @@ export type RequestCreatedWebhook = v.InferOutput<typeof RequestCreatedWebhookSc
 /** Valibot schema for any webhook body, discriminated by `type`. */
 export const WebhookSchema = v.variant("type", [
   SyncPokeWebhookSchema,
-  PolicyPublishedWebhookSchema,
+  PolicyInForceWebhookSchema,
   RequestCreatedWebhookSchema,
 ]);
 /** Any webhook body. */

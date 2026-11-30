@@ -1,6 +1,7 @@
 /**
  * `@consentedge/schema`: the consentedge protocol (version 0) as types, Valibot schemas
- * and pure functions. The single source of protocol truth for core, the SDK and the CLI.
+ * and pure functions. The single source of protocol truth for core, the middleware, the SDK and
+ * the CLI.
  */
 export * from "./version.ts";
 export * from "./canonical.ts";
@@ -11,28 +12,50 @@ export * from "./enums.ts";
 export * from "./identifiers.ts";
 export * from "./locale.ts";
 export * from "./duration.ts";
-export * from "./section.ts";
-export * from "./manifest.ts";
-export * from "./manifest-validate.ts";
+export * from "./patterns.ts";
+export * from "./category.ts";
+export * from "./regions.generated.ts";
+export * from "./jurisdiction.ts";
+export * from "./gpc.ts";
+export * from "./block.ts";
+export * from "./template.ts";
+export * from "./declaration.ts";
+export * from "./policy-validate.ts";
+export * from "./privacy-md.ts";
+export * from "./policy-hash.ts";
+export * from "./own-section.ts";
+export * from "./render.ts";
 export * from "./tiers.ts";
+export * from "./policy-compare.ts";
 export * from "./policy-version.ts";
 export * from "./events.ts";
-export * from "./grant.ts";
-export * from "./sync.ts";
-export * from "./entitlements.ts";
+export * from "./proof.ts";
 export * from "./record-rules.ts";
+export * from "./grant.ts";
+export * from "./consent.ts";
+export * from "./entitlements.ts";
+export * from "./prompt.ts";
+export * from "./merge.ts";
+export * from "./sync.ts";
 export * from "./base64url.ts";
 export * from "./auth-error.ts";
 export * from "./jwk.ts";
 export * from "./jws.ts";
 export * from "./jwks.ts";
 export * from "./unverified.ts";
+export * from "./gate.ts";
 export * from "./tokens.ts";
 export * from "./request-signing.ts";
+export * from "./consent-page.ts";
+export * from "./enforcement.ts";
+export * from "./findings.ts";
+export * from "./graph.ts";
+export * from "./route-map.ts";
 export * from "./routes.ts";
 export * from "./api/events.ts";
 export * from "./api/sync.ts";
-export * from "./api/entitlements.ts";
-export * from "./api/manifests.ts";
+export * from "./api/policy.ts";
+export * from "./api/consents.ts";
+export * from "./api/findings.ts";
 export * from "./api/app.ts";
 export * from "./api/webhooks.ts";

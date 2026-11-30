@@ -1,0 +1,23 @@
+consentedge
+Copyright the consentedge authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes data derived from c15t (https://github.com/c15t/c15t),
+which is licensed under the Apache License, Version 2.0.
+
+  Source:   the npm package @c15t/schema, version 3.2.0
+            (repository directory packages/schema, file
+            src/shared/policy-rule-presets.ts and the matchers of
+            src/shared/policy-runtime.ts; match dataset 2026-09-08)
+  Used in:  packages/schema/src/regions.generated.ts, written by
+            packages/schema/scripts/generate-regions.mjs
+  Taken:    the country and region lists of the regional policy rule
+            presets, the Global Privacy Control category mapping, and the
+            sources and review status and dates of each rule
+  Changes:  the data was converted to consentedge's own shape; variants of
+            one region were merged into one rule; consent models, prompts,
+            validity periods, proof settings, IAB TCF material, interface
+            texts and review assumptions were left out
+
+No other part of c15t is used.

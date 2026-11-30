@@ -2,11 +2,13 @@
  * Declarations and the policy: the canonical parsed model of a `PRIVACY.md` (protocol §3).
  */
 import * as v from "valibot";
+import { AddedCategorySchema, CategoryIdSchema } from "./category.ts";
 import { DurationSchema } from "./duration.ts";
 import { DataOwnerSchema, OperationSchema } from "./enums.ts";
 import { AppSlugSchema, DeclarationIdSchema, type DeclarationId } from "./identifiers.ts";
+import { JurisdictionSelectorSchema } from "./jurisdiction.ts";
 import { LocaleSchema } from "./locale.ts";
-import { NamePatternSchema } from "./patterns.ts";
+import { HostPatternSchema, NamePatternSchema, ScriptPatternSchema } from "./patterns.ts";
 import { PROTOCOL_VERSION } from "./version.ts";
 
 function distinct(values: readonly unknown[]): boolean {
@@ -34,29 +36,6 @@ export const NameSchema = v.pipe(
   v.maxLength(128),
 );
 
-/**
- * Valibot schema for an outbound host: a lowercase DNS name, optionally with the prefix `*.` for
- * every subdomain. At most 253 characters.
- */
-export const HostSchema = v.pipe(
-  v.string(),
-  v.maxLength(253),
-  v.regex(
-    /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/,
-    "Expected a host such as api.example.com or *.example.com",
-  ),
-);
-
-/** Valibot schema for a category: one line of 1 to 64 characters, no control characters. */
-export const CategorySchema = v.pipe(
-  v.string(),
-  v.minLength(1),
-  v.maxLength(64),
-  // oxlint-disable-next-line no-control-regex
-  v.regex(/^[^\u0000-\u001F\u007F]*$/, "Expected one line of text"),
-  v.check((value) => value === value.trim(), "Expected no surrounding whitespace"),
-);
-
 const revision = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 
 function set<S extends v.GenericSchema<string>>(schema: S, what: string) {
@@ -71,7 +50,8 @@ const definitionEntries = {
   revision,
   optional: v.boolean(),
   owner: DataOwnerSchema,
-  category: v.exactOptional(CategorySchema),
+  category: CategoryIdSchema,
+  jurisdiction: set(JurisdictionSelectorSchema, "Jurisdictions"),
   dependsOn: set(DeclarationIdSchema, "Dependencies"),
   data: v.record(
     DataItemSchema,
@@ -82,7 +62,8 @@ const definitionEntries = {
     ),
   ),
   recipients: set(NameSchema, "Recipients"),
-  hosts: set(HostSchema, "Hosts"),
+  hosts: set(HostPatternSchema, "Host patterns"),
+  scripts: set(ScriptPatternSchema, "Script patterns"),
   retention: v.exactOptional(DurationSchema),
   cookies: set(NamePatternSchema, "Cookie patterns"),
   storage: set(NamePatternSchema, "Storage patterns"),
@@ -120,6 +101,13 @@ export const PolicySchema = v.strictObject({
   v: v.literal(PROTOCOL_VERSION),
   app: AppSlugSchema,
   locale: LocaleSchema,
+  categories: v.pipe(
+    v.array(AddedCategorySchema),
+    v.check(
+      (categories) => distinct(categories.map((category) => category.id)),
+      "Categories must be distinct",
+    ),
+  ),
   body: v.array(BodyPartSchema),
   declarations: v.array(DeclarationSchema),
 });
@@ -127,22 +115,38 @@ export const PolicySchema = v.strictObject({
 export type Policy = v.InferOutput<typeof PolicySchema>;
 
 /**
- * The union of the declaration IDs of a policy written as `as const` data, for type-checking
- * the IDs code names. With `const policy = { declarations: [{ id: "a" }, { id: "b" }] } as const`,
- * `DeclarationIdOf<typeof policy>` is `"a" | "b"`.
+ * The union of the declaration IDs of a build's `as const` data, for type-checking the IDs code
+ * names (protocol §13). It accepts a policy or a lock (`{ declarations: [{ id: "a" }, …] }`), a
+ * list of declarations, or a list of IDs:
+ *
+ * ```ts
+ * const build = { declarations: [{ id: "a" }, { id: "b" }] } as const;
+ * type Id = DeclarationIdOf<typeof build>; // "a" | "b"
+ * ```
  */
-export type DeclarationIdOf<P extends { readonly declarations: readonly { readonly id: string }[] }> =
-  P["declarations"][number]["id"];
+export type DeclarationIdOf<P> = P extends { readonly declarations: infer D }
+  ? DeclarationIdOf<D>
+  : P extends readonly (infer E)[]
+    ? E extends { readonly id: infer I extends string }
+      ? I
+      : E extends string
+        ? E
+        : never
+    : never;
+
+function sorted(values: readonly string[]): string[] {
+  return values.toSorted(compare);
+}
 
 /**
- * The definition of a declaration in canonical order (protocol §3): `dependsOn`, `recipients`,
- * `hosts`, `cookies`, `storage` and each list of operations sorted ascending by code unit; `text`
- * left out. Two declarations that mean the same have the same canonical definition.
+ * The definition of a declaration in canonical order (protocol §3): `jurisdiction`, `dependsOn`,
+ * `recipients`, `hosts`, `scripts`, `cookies`, `storage` and each list of operations sorted
+ * ascending by code unit; `text` left out. Two declarations that mean the same have the same
+ * canonical definition.
  */
 export function declarationDefinition(
   declaration: DeclarationDefinition | Declaration,
 ): DeclarationDefinition {
-  const sorted = (values: readonly string[]): string[] => values.toSorted(compare);
   const data: DeclarationDefinition["data"] = {};
   for (const item of Object.keys(declaration.data).toSorted(compare)) {
     data[item] = (declaration.data[item] ?? []).toSorted(compare);
@@ -152,11 +156,13 @@ export function declarationDefinition(
     revision: declaration.revision,
     optional: declaration.optional,
     owner: declaration.owner,
-    ...(declaration.category === undefined ? {} : { category: declaration.category }),
+    category: declaration.category,
+    jurisdiction: sorted(declaration.jurisdiction),
     dependsOn: sorted(declaration.dependsOn),
     data,
     recipients: sorted(declaration.recipients),
     hosts: sorted(declaration.hosts),
+    scripts: sorted(declaration.scripts),
     ...(declaration.retention === undefined ? {} : { retention: declaration.retention }),
     cookies: sorted(declaration.cookies),
     storage: sorted(declaration.storage),

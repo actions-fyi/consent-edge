@@ -17,23 +17,27 @@ export type EventsBatchRequest = v.InferOutput<typeof EventsBatchRequestSchema>;
 
 /** Why an event of a batch was rejected although it is well-formed. */
 export const EVENT_REJECTION_REASONS = [
-  /** The subject, actor or purpose does not belong to the calling app. */
+  /** The event's app is not the calling app. */
   "foreign_app",
-  /** The purpose or document is not known for the app. */
-  "unknown_purpose",
+  /** A `consent` record: it needs its proof and goes to `POST /v1/apps/{app}/consents`. */
+  "proof_required",
+  /** The policy version or a declaration the event names is not known for the app. */
+  "unknown_declaration",
   /** The actor's authority does not cover the event type. */
   "missing_authority",
-  /** The caller may not record events with this origin. */
+  /** The caller may not record events with this origin, or this type (`recordRefusal`). */
   "origin_not_allowed",
   /** `occurredAt` is further in the future than the skew window allows. */
   "in_the_future",
-  /** `granted` for a person by somebody else (legal rule C9). */
+  /** `consent` or `merged` for a person by somebody else. */
   "not_the_data_subject",
-  /** The event type does not fit the instrument of the purpose in force. */
-  "wrong_instrument",
-  /** `accepted` for the privacy notice (legal rule N2). */
-  "not_acceptable",
-  /** A request's `deadline` is later than a month after the request (legal rule R1). */
+  /** `consent` for an organisation without an actor. */
+  "actor_required",
+  /** A declaration the event names is required: there is nothing to choose. */
+  "not_optional",
+  /** The subject's kind cannot consent to a declaration of this owner. */
+  "wrong_party_kind",
+  /** A request's `deadline` is later than a month after the request. */
   "deadline_too_late",
 ] as const;
 /** One of {@link EVENT_REJECTION_REASONS}. */
@@ -41,12 +45,11 @@ export type EventRejectionReason = (typeof EVENT_REJECTION_REASONS)[number];
 
 /**
  * The reasons that may no longer hold later, so the sender offers the event again: the sender's
- * clock was ahead, or core has not seen the manifest or document yet. Every other reason is
- * final.
+ * clock was ahead, or core has not seen the policy version yet. Every other reason is final.
  */
 export const TRANSIENT_REJECTION_REASONS: readonly EventRejectionReason[] = [
   "in_the_future",
-  "unknown_purpose",
+  "unknown_declaration",
 ];
 
 /** True when an event refused for this reason should be offered again later. */

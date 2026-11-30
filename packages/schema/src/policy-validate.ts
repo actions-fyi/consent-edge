@@ -2,10 +2,12 @@
  * The rules of a policy that span its members (protocol §3, "Rules").
  */
 import * as v from "valibot";
+import { baseCategory, isBaseCategory } from "./category.ts";
 import { PolicySchema, type Policy } from "./declaration.ts";
+import { jurisdictionWithin } from "./jurisdiction.ts";
 import { RESERVED_DECLARATION_ID, type DeclarationId } from "./identifiers.ts";
 import { withoutReceived } from "./problem.ts";
-import { scanVariables } from "./variables.ts";
+import { parseTemplate } from "./template.ts";
 
 /** Codes of the issues {@link validatePolicy} reports. */
 export const POLICY_ISSUE_CODES = [
@@ -35,8 +37,16 @@ export const POLICY_ISSUE_CODES = [
   "body_duplicate_declaration",
   /** A declaration has no place in the body. */
   "declaration_not_in_body",
-  /** A text contains `{{` that opens no well-formed variable. */
-  "invalid_variable",
+  /** A text contains a malformed tag of the template language. */
+  "invalid_template",
+  /** A declaration names a category that is neither a base category nor added by the policy. */
+  "unknown_category",
+  /** The policy adds a category under the ID of a base category. */
+  "reserved_category",
+  /** An optional declaration is in a category that behaves like `necessary`. */
+  "optional_necessary",
+  /** A declaration depends on one that applies in fewer jurisdictions than it does. */
+  "dependency_jurisdiction",
 ] as const;
 /** One of {@link POLICY_ISSUE_CODES}. */
 export type PolicyIssueCode = (typeof POLICY_ISSUE_CODES)[number];
@@ -51,7 +61,7 @@ export interface PolicyIssue {
   declaration?: DeclarationId;
   /** Index of the body part concerned, for a variable in free text. */
   part?: number;
-  /** Offset of the malformed `{{` in the text, in UTF-16 code units. */
+  /** Offset of the malformed tag in the text, in UTF-16 code units. */
   offset?: number;
 }
 
@@ -85,11 +95,21 @@ export function validatePolicy(
   }
   const policy = parsed.output;
   const issues: PolicyIssue[] = [];
+  for (const category of policy.categories) {
+    if (isBaseCategory(category.id)) {
+      issues.push({
+        code: "reserved_category",
+        message: `${category.id} is a base category and cannot be added`,
+      });
+    }
+  }
   const byId = new Map<DeclarationId, Policy["declarations"][number]>();
+  const duplicated = new Set<DeclarationId>();
 
   for (const declaration of policy.declarations) {
     const { id } = declaration;
     if (byId.has(id)) {
+      duplicated.add(id);
       issues.push({
         code: "duplicate_declaration",
         declaration: id,
@@ -114,6 +134,20 @@ export function validatePolicy(
         code: "public_optional",
         declaration: id,
         message: `${id} is about public data and cannot be optional`,
+      });
+    }
+    const base = baseCategory(declaration.category, policy.categories);
+    if (base === undefined) {
+      issues.push({
+        code: "unknown_category",
+        declaration: id,
+        message: `${id} names the category ${declaration.category}, which the policy does not have`,
+      });
+    } else if (base === "necessary" && declaration.optional) {
+      issues.push({
+        code: "optional_necessary",
+        declaration: id,
+        message: `${id} is optional and cannot be in a category that behaves like necessary`,
       });
     }
     if (declaration.optional && declaration.text.trim() === "") {
@@ -149,14 +183,20 @@ export function validatePolicy(
           declaration: id,
           message: `${id} and ${dependency} are optional and must have the same owner`,
         });
+      } else if (!jurisdictionWithin(declaration.jurisdiction, target.jurisdiction)) {
+        issues.push({
+          code: "dependency_jurisdiction",
+          declaration: id,
+          message: `${id} applies in places where ${dependency}, which it depends on, does not`,
+        });
       }
     }
-    for (const offset of scanVariables(declaration.text).invalid) {
+    for (const found of parseTemplate(declaration.text).issues) {
       issues.push({
-        code: "invalid_variable",
+        code: "invalid_template",
         declaration: id,
-        offset,
-        message: `Malformed variable in the text of ${id}`,
+        offset: found.offset,
+        message: `Malformed tag in the text of ${id}: ${found.code}`,
       });
     }
   }
@@ -185,12 +225,12 @@ export function validatePolicy(
   const placed = new Set<DeclarationId>();
   policy.body.forEach((part, index) => {
     if ("text" in part) {
-      for (const offset of scanVariables(part.text).invalid) {
+      for (const found of parseTemplate(part.text).issues) {
         issues.push({
-          code: "invalid_variable",
+          code: "invalid_template",
           part: index,
-          offset,
-          message: "Malformed variable in the text",
+          offset: found.offset,
+          message: `Malformed tag in the text: ${found.code}`,
         });
       }
     } else if (!byId.has(part.declaration)) {
@@ -201,6 +241,8 @@ export function validatePolicy(
         message: `The body places ${part.declaration}, which is not declared`,
       });
     } else if (placed.has(part.declaration)) {
+      // A declaration that appears twice is reported once, as a duplicate declaration.
+      if (duplicated.has(part.declaration)) return;
       issues.push({
         code: "body_duplicate_declaration",
         part: index,

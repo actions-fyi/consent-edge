@@ -3,7 +3,7 @@
  */
 import * as v from "valibot";
 import type { Hash } from "./hash.ts";
-import type { PurposeId, SubjectId } from "./identifiers.ts";
+import type { DeclarationId, SubjectId } from "./identifiers.ts";
 import type { StoredEvent } from "./events.ts";
 import type { Timestamp } from "./time.ts";
 
@@ -16,12 +16,23 @@ export const DEFAULT_SKEW_WINDOW_MS = 0;
 /**
  * The states of a grant.
  *
- * - `granted`: the deciding event is `granted` at the purpose's current revision.
- * - `outdated`: the deciding event is `granted`, but for another revision. It does not count.
- * - `withdrawn`: the deciding event is `withdrawn`.
- * - `none`: there is no `granted` or `withdrawn` event. Not a refusal.
+ * - `granted`: the deciding record allows the declaration at its current revision, and the
+ *   consent has not expired.
+ * - `outdated`: the deciding record allows it, but for another revision. It does not count.
+ * - `expired`: the deciding record allows it, but the consent's validity has run out.
+ * - `declined`: the deciding record is a consent that offered the declaration and did not allow
+ *   it. Not an explicit withdrawal.
+ * - `withdrawn`: the deciding record is a withdrawal.
+ * - `none`: no record names the declaration. Not a refusal.
  */
-export const GRANT_STATES = ["granted", "outdated", "withdrawn", "none"] as const;
+export const GRANT_STATES = [
+  "granted",
+  "outdated",
+  "expired",
+  "declined",
+  "withdrawn",
+  "none",
+] as const;
 /** One of {@link GRANT_STATES}. */
 export type GrantState = (typeof GRANT_STATES)[number];
 
@@ -31,122 +42,146 @@ export const GrantStateSchema = v.picklist(GRANT_STATES);
 /** The current state of one party for one declaration (glossary: Grant). */
 export interface Grant {
   state: GrantState;
-  /** The revision the deciding event names. Absent when `state` is `none`. */
+  /** The revision the deciding record names for the declaration. Only where it allows it. */
   revision?: number;
-  /** The ID of the deciding event. Absent when `state` is `none`. */
+  /** The ID of the deciding record. Absent when `state` is `none`. */
   event?: Hash;
-  /** When the deciding event occurred. Absent when `state` is `none`. */
+  /** When the deciding record occurred. Absent when `state` is `none`. */
   occurredAt?: Timestamp;
+  /**
+   * When the consent was given, where the deciding record allows the declaration: the record's
+   * own time, or for a carried grant the time of the visitor's consent. The validity counts from
+   * here.
+   */
+  since?: Timestamp;
+  /** True when the consent was given while the Global Privacy Control signal was set. */
+  gpc?: boolean;
+}
+
+/** When a consent stops counting. */
+export interface GrantExpiry {
+  /** The current time. */
+  now: Date | number;
+  /** How long a consent lasts, in milliseconds. */
+  validityMs: number;
 }
 
 /** Options of {@link computeGrant}. */
 export interface ComputeGrantOptions {
+  /** The declaration the grant is for. */
+  declaration: DeclarationId;
   /** The declaration's current revision in the policy version in force. */
   currentRevision: number;
   /** Skew window in milliseconds. Defaults to {@link DEFAULT_SKEW_WINDOW_MS}. */
   skewWindowMs?: number;
   /** If given, events of other subjects are ignored. */
   subject?: SubjectId;
-  /** If given, events of other purposes are ignored. */
-  purpose?: PurposeId;
+  /** If given, a consent older than the validity reads `expired`. */
+  expiry?: GrantExpiry | undefined;
 }
 
-type GrantEventLike = Extract<StoredEvent, { type: "granted" | "withdrawn" }>;
+interface Act {
+  id: Hash;
+  ms: number;
+  occurredAt: Timestamp;
+  kind: "allow" | "decline" | "withdraw";
+  revision?: number;
+  since?: Timestamp;
+  gpc?: boolean;
+}
 
-function isGrantEventLike(event: StoredEvent): event is GrantEventLike {
-  return event.type === "granted" || event.type === "withdrawn";
+/** What an event says about one declaration; `undefined` when it does not name it. */
+function actOf(event: StoredEvent, declaration: DeclarationId): Act | undefined {
+  const base = { id: event.id, ms: Date.parse(event.occurredAt), occurredAt: event.occurredAt };
+  if (event.type === "consent") {
+    const offered = Object.hasOwn(event.offered, declaration)
+      ? event.offered[declaration]
+      : undefined;
+    if (!offered) return undefined;
+    if (!event.granted.includes(declaration)) return { ...base, kind: "decline" };
+    return {
+      ...base,
+      kind: "allow",
+      revision: offered.revision,
+      since: event.occurredAt,
+      ...(event.context?.gpc === true ? { gpc: true } : {}),
+    };
+  }
+  if (event.type === "withdrawn") {
+    return event.declarations.includes(declaration) ? { ...base, kind: "withdraw" } : undefined;
+  }
+  if (event.type === "merged") {
+    const carried = Object.hasOwn(event.carried, declaration)
+      ? event.carried[declaration]
+      : undefined;
+    return carried
+      ? { ...base, kind: "allow", revision: carried.revision, since: carried.givenAt }
+      : undefined;
+  }
+  return undefined;
 }
 
 /**
- * Computes the grant for one subject and one purpose from a set of events (protocol §7, State).
+ * Computes the grant of one party for one declaration from a set of events (protocol §7, State).
  *
- * 1. Take the `granted` and `withdrawn` events (of `options.subject` and
- *    `options.purpose`, if given; otherwise the caller passes the events of one pair). Events with
- *    the same `id` count once.
+ * 1. Take the records that name the declaration (of `options.subject`, if given; otherwise the
+ *    caller passes the events of one party): a `consent` that offered it allows it if it is in
+ *    `granted` and declines it otherwise; a `withdrawn` that lists it withdraws it; a `merged`
+ *    that carries it allows it. Events with the same `id` count once.
  * 2. Order by `occurredAt`, then by `id`.
- * 3. A `granted` event is set aside if a `withdrawn` event precedes it in that order by at most
- *    the skew window (`granted.occurredAt − withdrawn.occurredAt ≤ skewWindowMs`): the withdrawal
- *    wins. The last event not set aside decides.
- * 4. If the deciding event is `granted` and its `revision` is not `currentRevision`, the state is
- *    `outdated`, which does not count as granted.
+ * 3. An allowing record is set aside if a withdrawal precedes it in that order by at most the
+ *    skew window: the withdrawal wins. The last record not set aside decides.
+ * 4. If the deciding record allows the declaration: the state is `outdated` when its revision is
+ *    not `currentRevision`; otherwise `expired` when `options.expiry` is given and the consent
+ *    was given (`since`) at least `validityMs` before `now`; otherwise `granted`.
  *
  * The result depends only on the set of events, not on their order in the input.
  */
 export function computeGrant(events: Iterable<StoredEvent>, options: ComputeGrantOptions): Grant {
   const skewWindowMs = options.skewWindowMs ?? DEFAULT_SKEW_WINDOW_MS;
-  const byId = new Map<string, GrantEventLike & { ms: number }>();
+  const byId = new Map<string, Act>();
   for (const event of events) {
-    if (!isGrantEventLike(event)) continue;
     if (options.subject !== undefined && event.subject !== options.subject) continue;
-    if (options.purpose !== undefined && event.purpose !== options.purpose) continue;
-    byId.set(event.id, { ...event, ms: Date.parse(event.occurredAt) });
+    const act = actOf(event, options.declaration);
+    if (act) byId.set(event.id, act);
   }
   const ordered = [...byId.values()].toSorted(
     (a, b) => a.ms - b.ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
 
-  let decider: (typeof ordered)[number] | undefined;
-  let lastRefusalMs = -Infinity;
-  for (const event of ordered) {
-    if (event.type === "granted") {
-      if (event.ms - lastRefusalMs <= skewWindowMs) continue;
-    } else {
-      lastRefusalMs = event.ms;
+  let decider: Act | undefined;
+  let lastWithdrawalMs = -Infinity;
+  for (const act of ordered) {
+    if (act.kind === "allow") {
+      if (act.ms - lastWithdrawalMs <= skewWindowMs) continue;
+    } else if (act.kind === "withdraw") {
+      lastWithdrawalMs = act.ms;
     }
-    decider = event;
+    decider = act;
   }
 
   if (!decider) return { state: "none" };
-  const state: GrantState =
-    decider.type === "withdrawn"
-      ? "withdrawn"
-      : decider.revision === options.currentRevision
-        ? "granted"
-        : "outdated";
-  return { state, revision: decider.revision, event: decider.id, occurredAt: decider.occurredAt };
-}
-
-/** One entry of the result of {@link computeGrants}. */
-export interface SubjectPurposeGrant {
-  subject: SubjectId;
-  purpose: PurposeId;
-  grant: Grant;
+  const reference = { event: decider.id, occurredAt: decider.occurredAt };
+  if (decider.kind === "withdraw") return { state: "withdrawn", ...reference };
+  if (decider.kind === "decline") return { state: "declined", ...reference };
+  let state: GrantState = "granted";
+  if (decider.revision !== options.currentRevision) state = "outdated";
+  else if (options.expiry && isExpired(decider.since ?? decider.occurredAt, options.expiry)) {
+    state = "expired";
+  }
+  return {
+    state,
+    ...(decider.revision === undefined ? {} : { revision: decider.revision }),
+    ...reference,
+    ...(decider.since === undefined ? {} : { since: decider.since }),
+    ...(decider.gpc === true ? { gpc: true } : {}),
+  };
 }
 
 /**
- * Computes the grants of every subject and purpose pair that occurs in the events (protocol §7).
- * `revisions` maps each purpose to its current revision; pairs whose purpose is not in it are left
- * out. The result is sorted by subject, then purpose.
+ * True when a consent given at `since` no longer counts at `expiry.now`: at least `validityMs`
+ * have passed (protocol §7, "Validity").
  */
-export function computeGrants(
-  events: Iterable<StoredEvent>,
-  options: { revisions: Readonly<Record<PurposeId, number>>; skewWindowMs?: number },
-): SubjectPurposeGrant[] {
-  const groups = new Map<string, { subject: string; purpose: string; events: StoredEvent[] }>();
-  for (const event of events) {
-    if (!isGrantEventLike(event)) continue;
-    const key = `${event.subject}\n${event.purpose}`;
-    let group = groups.get(key);
-    if (!group) {
-      group = { subject: event.subject, purpose: event.purpose, events: [] };
-      groups.set(key, group);
-    }
-    group.events.push(event);
-  }
-  const result: SubjectPurposeGrant[] = [];
-  for (const key of [...groups.keys()].toSorted()) {
-    const group = groups.get(key);
-    if (!group) continue;
-    const currentRevision = options.revisions[group.purpose];
-    if (currentRevision === undefined) continue;
-    result.push({
-      subject: group.subject,
-      purpose: group.purpose,
-      grant: computeGrant(group.events, {
-        currentRevision,
-        ...(options.skewWindowMs === undefined ? {} : { skewWindowMs: options.skewWindowMs }),
-      }),
-    });
-  }
-  return result;
+export function isExpired(since: Timestamp, expiry: GrantExpiry): boolean {
+  return new Date(expiry.now).getTime() - Date.parse(since) >= expiry.validityMs;
 }

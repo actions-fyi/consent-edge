@@ -9,12 +9,13 @@ import {
   TierSchema,
   type PolicyVersionState,
 } from "./enums.ts";
+import { AddedCategorySchema } from "./category.ts";
 import { HashSchema, type Hash } from "./hash.ts";
 import { AppSlugSchema } from "./identifiers.ts";
 import { LocaleSchema } from "./locale.ts";
 import { DeclarationSnapshotSchema } from "./policy-hash.ts";
 import { timestampMs, TimestampSchema, type Timestamp } from "./time.ts";
-import { VariableValuesSchema } from "./variables.ts";
+import { VariableValuesSchema } from "./template.ts";
 import { PROTOCOL_VERSION } from "./version.ts";
 
 /** Valibot schema for the number of a policy version: 1, 2, 3, … per app. */
@@ -35,7 +36,9 @@ export const PolicyVersionSchema = v.object({
   locale: LocaleSchema,
   /** The root policy hash of the content, without consentedge's own section. */
   root: HashSchema,
-  /** The declarations of the content, sorted by ID. */
+  /** The categories the content adds. */
+  categories: v.array(AddedCategorySchema),
+  /** The declarations of the content, sorted by ID: canonical definition and block hash. */
   declarations: v.array(DeclarationSnapshotSchema),
   /** The version of consentedge's own section the policy is served with. */
   ownSection: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
@@ -44,6 +47,8 @@ export const PolicyVersionSchema = v.object({
   state: PolicyVersionStateSchema,
   /** Tier of the change against the version it was compared with when it was created. */
   tier: TierSchema,
+  /** The number of that version; `null` for the app's first. */
+  comparedWith: v.nullable(PolicyVersionNumberSchema),
   /** When core first saw the content, or when it was authored. */
   createdAt: TimestampSchema,
   approvedAt: v.nullable(TimestampSchema),
@@ -93,4 +98,23 @@ export function isDueToComeIntoForce(
  */
 export function isNewPolicyContent(latest: { root: Hash } | null | undefined, root: Hash): boolean {
   return !latest || latest.root !== root;
+}
+
+/**
+ * The number of an app's next policy version (protocol §6): one more than its latest, 1 for the
+ * first. Numbers are given by core, never reused, and no version is ever discarded.
+ */
+export function nextPolicyVersionNumber(latest: { number: number } | null | undefined): number {
+  return (latest?.number ?? 0) + 1;
+}
+
+/**
+ * The variables an approval lacks (protocol §6): the names the policy uses (`policyVariables`)
+ * that `values` has no own value for, sorted. A version is approved only when this is empty.
+ */
+export function missingVariables(
+  used: readonly string[],
+  values: Readonly<Record<string, string>>,
+): string[] {
+  return used.filter((name) => !Object.hasOwn(values, name)).toSorted();
 }

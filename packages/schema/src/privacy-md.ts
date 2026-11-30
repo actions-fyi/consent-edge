@@ -4,10 +4,15 @@
 import * as v from "valibot";
 import { normalizeBlockText } from "./block.ts";
 import {
-  CategorySchema,
+  AddedCategorySchema,
+  BASE_CATEGORIES,
+  CategoryIdSchema,
+  DEFAULT_REQUIRED_CATEGORY,
+  type AddedCategory,
+} from "./category.ts";
+import {
   DataItemSchema,
   declarationDefinition,
-  HostSchema,
   NameSchema,
   type BodyPart,
   type Declaration,
@@ -16,8 +21,9 @@ import {
 import { isDuration } from "./duration.ts";
 import { DATA_OWNERS, OPERATIONS, type DataOwner, type Operation } from "./enums.ts";
 import { isAppSlug, isDeclarationId, type DeclarationId } from "./identifiers.ts";
+import { jurisdictionSelectorProblem } from "./jurisdiction.ts";
 import { LocaleSchema } from "./locale.ts";
-import { namePatternProblem } from "./patterns.ts";
+import { hostPatternProblem, namePatternProblem, parseScriptPattern } from "./patterns.ts";
 import { validatePolicy, type PolicyIssueCode } from "./policy-validate.ts";
 import { PROTOCOL_VERSION } from "./version.ts";
 
@@ -86,7 +92,15 @@ export type PrivacyMdResult =
   | { ok: false; issues: PrivacyMdIssue[] };
 
 const ATTRIBUTE_LINE = /^([a-z][a-z-]*):(.*)$/;
-const LIST_ATTRIBUTES = ["depends-on", "recipients", "hosts", "cookies", "storage"] as const;
+const LIST_ATTRIBUTES = [
+  "jurisdiction",
+  "depends-on",
+  "recipients",
+  "hosts",
+  "scripts",
+  "cookies",
+  "storage",
+] as const;
 type ListAttribute = (typeof LIST_ATTRIBUTES)[number];
 const SCALAR_ATTRIBUTES = ["id", "revision", "optional", "owner", "category", "retention"] as const;
 type ScalarAttribute = (typeof SCALAR_ATTRIBUTES)[number];
@@ -114,7 +128,7 @@ function runText(run: TextRun): { text: string; line: number } {
 
 function lineOfOffset(text: string, firstLine: number, offset: number): number {
   let line = firstLine;
-  for (let index = text.indexOf("\n"); index !== -1 && index < offset; ) {
+  for (let index = text.indexOf("\n"); index !== -1 && index < offset;) {
     line += 1;
     index = text.indexOf("\n", index + 1);
   }
@@ -134,8 +148,16 @@ function splitList(value: string): string[] {
  * whitespace) and are recognised wherever they stand, also inside a Markdown code block:
  *
  * - `<!-- consentedge:policy`, attribute lines, `-->`: the header, once, before anything else.
+ *   Attributes: `app`, `locale`, and any number of `category: <id> = <base category> "<label>"`
+ *   lines, the label being optional.
  * - `<!-- consentedge:declaration`, attribute lines, `-->`, the text block,
- *   `<!-- /consentedge:declaration -->`: one declaration.
+ *   `<!-- /consentedge:declaration -->`: one declaration. Attributes: `id`, `optional`, `owner`
+ *   (needed); `revision` (1 if absent), `category` (needed when optional, otherwise `necessary`
+ *   if absent), `retention`; the lists `jurisdiction`, `depends-on`, `recipients`, `hosts`,
+ *   `scripts`, `cookies`, `storage`, comma-separated and repeatable; and any number of
+ *   `data: <item> = <operation>, …` lines.
+ *
+ * In a comment, empty lines and lines starting with `#` are ignored.
  *
  * Everything else is the policy's free text. Text is normalised (`normalizeBlockText`); a run
  * of free text that is empty after that is dropped.
@@ -159,7 +181,7 @@ export function parsePrivacyMd(source: string): PrivacyMdResult {
     issues.push({ code, line, message });
   };
 
-  let header: { app?: string; locale?: string; line: number } | undefined;
+  let header: (HeaderAttributes & { line: number }) | undefined;
   let contentBeforeHeader = false;
   const body: BodyPart[] = [];
   const bodyLines: number[] = [];
@@ -277,6 +299,7 @@ export function parsePrivacyMd(source: string): PrivacyMdResult {
     v: PROTOCOL_VERSION,
     app: header.app,
     locale: header.locale,
+    categories: header.categories,
     body,
     declarations,
   });
@@ -285,7 +308,7 @@ export function parsePrivacyMd(source: string): PrivacyMdResult {
   for (const found of validation.issues) {
     const declaration = declarations.find((entry) => entry.id === found.declaration);
     let line = header.line;
-    if (found.code === "invalid_variable" && found.offset !== undefined) {
+    if (found.code === "invalid_template" && found.offset !== undefined) {
       if (found.part !== undefined) {
         const part = body[found.part];
         line = lineOfOffset(
@@ -316,14 +339,36 @@ function sortIssues(issues: PrivacyMdIssue[]): PrivacyMdIssue[] {
 
 type Report = (code: PrivacyMdIssue["code"], line: number, message: string) => void;
 
-function readHeader(
-  attributes: Attribute[],
-  line: number,
-  issue: Report,
-): { app?: string; locale?: string } {
-  const result: { app?: string; locale?: string } = {};
+interface HeaderAttributes {
+  app?: string;
+  locale?: string;
+  categories: AddedCategory[];
+}
+
+const CATEGORY_LINE = /^([^\s=]+)\s*=\s*([^\s"]+)(?:\s+"([^"]*)")?$/;
+
+function readHeader(attributes: Attribute[], line: number, issue: Report): HeaderAttributes {
+  const result: HeaderAttributes = { categories: [] };
   for (const attribute of attributes) {
-    if (attribute.name !== "app" && attribute.name !== "locale") {
+    if (attribute.name === "category") {
+      const match = CATEGORY_LINE.exec(attribute.value);
+      const category = {
+        id: match?.[1],
+        base: match?.[2],
+        ...(match?.[3] === undefined ? {} : { label: match[3] }),
+      };
+      if (!v.is(AddedCategorySchema, category)) {
+        issue(
+          "invalid_value",
+          attribute.line,
+          `category: expected <id> = <${BASE_CATEGORIES.join(" | ")}> "<label>"`,
+        );
+      } else if (result.categories.some((entry) => entry.id === category.id)) {
+        issue("duplicate_attribute", attribute.line, "category: a category appears twice");
+      } else {
+        result.categories.push(category);
+      }
+    } else if (attribute.name !== "app" && attribute.name !== "locale") {
       issue("unknown_attribute", attribute.line, `The header has no attribute ${attribute.name}`);
     } else if (result[attribute.name] !== undefined) {
       issue("duplicate_attribute", attribute.line, `${attribute.name} appears twice`);
@@ -343,9 +388,14 @@ function readHeader(
 }
 
 const LIST_CHECKS: Record<ListAttribute, (value: string) => string | null> = {
+  jurisdiction: jurisdictionSelectorProblem,
   "depends-on": (value) => (isDeclarationId(value) ? null : "expected declaration IDs"),
   recipients: (value) => (v.is(NameSchema, value) ? null : "expected lowercase names"),
-  hosts: (value) => (v.is(HostSchema, value) ? null : "expected hosts such as api.example.com"),
+  hosts: hostPatternProblem,
+  scripts: (value) => {
+    const parsed = parseScriptPattern(value);
+    return typeof parsed === "string" ? parsed : null;
+  },
   cookies: namePatternProblem,
   storage: namePatternProblem,
 };
@@ -363,9 +413,11 @@ function readDeclaration(
   };
   const scalars: Partial<Record<ScalarAttribute, string>> = {};
   const lists: Record<ListAttribute, string[]> = {
+    jurisdiction: [],
     "depends-on": [],
     recipients: [],
     hosts: [],
+    scripts: [],
     cookies: [],
     storage: [],
   };
@@ -382,7 +434,11 @@ function readDeclaration(
         list.length === 0 ||
         list.some((operation) => !(OPERATIONS as readonly string[]).includes(operation))
       ) {
-        fail("invalid_value", attribute.line, `data: expected operations of ${OPERATIONS.join(", ")}`);
+        fail(
+          "invalid_value",
+          attribute.line,
+          `data: expected operations of ${OPERATIONS.join(", ")}`,
+        );
       } else if (Object.hasOwn(data, item) || new Set(list).size !== list.length) {
         fail("duplicate_attribute", attribute.line, "data: an item or an operation appears twice");
       } else {
@@ -428,8 +484,11 @@ function readDeclaration(
   if (owner !== undefined && !(DATA_OWNERS as readonly string[]).includes(owner)) {
     fail("invalid_value", lineOf("owner"), `owner: expected one of ${DATA_OWNERS.join(", ")}`);
   }
-  if (category !== undefined && !v.is(CategorySchema, category)) {
-    fail("invalid_value", lineOf("category"), "category: expected 1 to 64 characters");
+  if (category !== undefined && !v.is(CategoryIdSchema, category)) {
+    fail("invalid_value", lineOf("category"), "category: expected a category ID");
+  }
+  if (category === undefined && optional === "true") {
+    fail("missing_attribute", line, "An optional declaration needs category");
   }
   if (retention !== undefined && !isDuration(retention)) {
     fail("invalid_value", lineOf("retention"), "retention: expected an ISO 8601 duration");
@@ -442,17 +501,23 @@ function readDeclaration(
       revision: Number(revision),
       optional: optional === "true",
       owner: owner as DataOwner,
-      ...(category === undefined ? {} : { category }),
+      category: category ?? DEFAULT_REQUIRED_CATEGORY,
+      jurisdiction: lists.jurisdiction,
       dependsOn: lists["depends-on"],
       data,
       recipients: lists.recipients,
       hosts: lists.hosts,
+      scripts: lists.scripts,
       ...(retention === undefined ? {} : { retention }),
       cookies: lists.cookies,
       storage: lists.storage,
     }),
     text,
   };
+}
+
+function listLine(name: string, values: readonly string[]): string[] {
+  return values.length === 0 ? [] : [`${name}: ${values.join(", ")}`];
 }
 
 /**
@@ -463,7 +528,18 @@ function readDeclaration(
 export function formatPrivacyMd(policy: Policy): string {
   const byId = new Map(policy.declarations.map((declaration) => [declaration.id, declaration]));
   const chunks: string[] = [
-    [POLICY_MARKER, `app: ${policy.app}`, `locale: ${policy.locale}`, COMMENT_END].join("\n"),
+    [
+      POLICY_MARKER,
+      `app: ${policy.app}`,
+      `locale: ${policy.locale}`,
+      ...policy.categories.map(
+        (category) =>
+          `category: ${category.id} = ${category.base}${
+            category.label === undefined ? "" : ` "${category.label}"`
+          }`,
+      ),
+      COMMENT_END,
+    ].join("\n"),
   ];
   for (const part of policy.body) {
     if ("text" in part) {
@@ -473,24 +549,24 @@ export function formatPrivacyMd(policy: Policy): string {
     const declaration = byId.get(part.declaration);
     if (!declaration) continue;
     const definition = declarationDefinition(declaration);
-    const list = (name: string, values: readonly string[]): string[] =>
-      values.length === 0 ? [] : [`${name}: ${values.join(", ")}`];
     const comment = [
       DECLARATION_MARKER,
       `id: ${definition.id}`,
       `revision: ${definition.revision}`,
       `optional: ${definition.optional}`,
       `owner: ${definition.owner}`,
-      ...(definition.category === undefined ? [] : [`category: ${definition.category}`]),
-      ...list("depends-on", definition.dependsOn),
+      `category: ${definition.category}`,
+      ...listLine("jurisdiction", definition.jurisdiction),
+      ...listLine("depends-on", definition.dependsOn),
       ...Object.entries(definition.data).map(
         ([item, operations]) => `data: ${item} = ${operations.join(", ")}`,
       ),
-      ...list("recipients", definition.recipients),
-      ...list("hosts", definition.hosts),
+      ...listLine("recipients", definition.recipients),
+      ...listLine("hosts", definition.hosts),
+      ...listLine("scripts", definition.scripts),
       ...(definition.retention === undefined ? [] : [`retention: ${definition.retention}`]),
-      ...list("cookies", definition.cookies),
-      ...list("storage", definition.storage),
+      ...listLine("cookies", definition.cookies),
+      ...listLine("storage", definition.storage),
       COMMENT_END,
     ].join("\n");
     chunks.push(

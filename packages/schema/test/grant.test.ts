@@ -1,388 +1,586 @@
+import * as v from "valibot";
 import { describe, expect, test } from "vitest";
 import {
-  computeAcceptance,
+  canConsent,
+  computeConsentState,
   computeGrant,
-  computeGrants,
+  consentExpired,
+  ConsentStateSchema,
+  consentValidityMs,
+  consentVersion,
+  decideAll,
+  DEFAULT_CONSENT_VALIDITY,
   DEFAULT_SKEW_WINDOW_MS,
-  type Hash,
+  entitled,
+  entitledDeclarations,
+  GRANT_STATES,
+  promptDecision,
+  refreshConsentState,
+  subjectDigest,
+  type EntitlementContext,
+  type GrantState,
+  type OfferedDeclaration,
   type StoredEvent,
 } from "../src/index.ts";
-import { grantEvent, h, prng, shuffle } from "./fixtures.ts";
+import {
+  at,
+  consented,
+  DE,
+  h,
+  JP,
+  prng,
+  shuffle,
+  snapshots,
+  policyOf,
+  UNKNOWN,
+  US_CA,
+  withdrew,
+} from "./fixtures.ts";
 
-const MIN = 60;
-const current = { currentRevision: 1 };
+const YEAR = consentValidityMs();
 
-function state(events: StoredEvent[], options = current): string {
-  return computeGrant(events, options).state;
+function grant(events: StoredEvent[], revision = 1, declaration = "newsletter") {
+  return computeGrant(events, { declaration, currentRevision: revision });
 }
 
-describe("computeGrant (§6, State)", () => {
-  test("the default skew window is 5 minutes", () => {
-    expect(DEFAULT_SKEW_WINDOW_MS).toBe(300_000);
+describe("computeGrant (§7, State)", () => {
+  test("the states", () => {
+    expect(GRANT_STATES).toEqual([
+      "granted",
+      "outdated",
+      "expired",
+      "declined",
+      "withdrawn",
+      "none",
+    ]);
+    expect(DEFAULT_SKEW_WINDOW_MS).toBe(0);
   });
 
-  test("no events: none", () => {
-    expect(computeGrant([], current)).toEqual({ state: "none" });
+  test("no record: none, which is not a refusal", () => {
+    expect(grant([])).toEqual({ state: "none" });
+    expect(grant([consented(["other"], 0), withdrew(["other"], 1)])).toEqual({ state: "none" });
   });
 
-  test("rule 1: only granted, withdrawn and objected events count", () => {
-    const other: StoredEvent = {
+  test("a consent grants what it lists and declines what it only offered", () => {
+    const record = consented(["newsletter"], 0, { declined: ["ads"] });
+    expect(grant([record])).toEqual({
+      state: "granted",
+      revision: 1,
+      event: record.id,
+      occurredAt: at(0),
+      since: at(0),
+    });
+    expect(grant([record], 1, "ads")).toEqual({
+      state: "declined",
+      event: record.id,
+      occurredAt: at(0),
+    });
+  });
+
+  test("a withdrawal is its own record, and the latest record decides", () => {
+    const given = consented(["newsletter"], 0);
+    const taken = withdrew(["newsletter"], 10);
+    const again = consented(["newsletter"], 20);
+    expect(grant([given, taken]).state).toBe("withdrawn");
+    expect(grant([given, taken]).event).toBe(taken.id);
+    expect(grant([given, taken, again]).state).toBe("granted");
+    expect(
+      grant([given, taken, again, consented([], 30, { declined: ["newsletter"] })]).state,
+    ).toBe("declined");
+  });
+
+  test("order is by occurredAt, then by id, not by arrival", () => {
+    const records = [
+      consented(["newsletter"], 0),
+      withdrew(["newsletter"], 10),
+      consented(["newsletter"], 20),
+    ];
+    const random = prng(3);
+    for (let round = 0; round < 20; round++) {
+      expect(grant(shuffle(records, random)).state).toBe("granted");
+    }
+    const low = consented(["newsletter"], 5, { id: h("1") });
+    const high = withdrew(["newsletter"], 5, { id: h("2") });
+    expect(grant([high, low]).state).toBe("withdrawn");
+  });
+
+  test("at the same instant the withdrawal wins, whatever the ids", () => {
+    const granted = consented(["newsletter"], 5, { id: h("2") });
+    const withdrawn = withdrew(["newsletter"], 5, { id: h("1") });
+    expect(grant([granted, withdrawn]).state).toBe("withdrawn");
+  });
+
+  test("a skew window lets a withdrawal win over a grant shortly after it", () => {
+    const records = [withdrew(["newsletter"], 0), consented(["newsletter"], 60)];
+    const options = { declaration: "newsletter", currentRevision: 1 };
+    expect(computeGrant(records, options).state).toBe("granted");
+    expect(computeGrant(records, { ...options, skewWindowMs: 60_000 }).state).toBe("withdrawn");
+    expect(computeGrant(records, { ...options, skewWindowMs: 59_999 }).state).toBe("granted");
+  });
+
+  test("a grant for another revision is outdated and does not count", () => {
+    const record = consented(["newsletter"], 0, { revision: 1 });
+    expect(grant([record], 2)).toMatchObject({ state: "outdated", revision: 1 });
+    expect(grant([record, consented(["newsletter"], 5, { revision: 2 })], 2).state).toBe("granted");
+  });
+
+  test("a consent expires after the validity", () => {
+    const record = consented(["newsletter"], 0);
+    const options = { declaration: "newsletter", currentRevision: 1 };
+    const start = Date.parse(at(0));
+    const state = (now: number): GrantState =>
+      computeGrant([record], { ...options, expiry: { now, validityMs: YEAR } }).state;
+    expect(state(start + YEAR - 1)).toBe("granted");
+    expect(state(start + YEAR)).toBe("expired");
+    expect(computeGrant([record], options).state).toBe("granted");
+    expect(
+      computeGrant([record, withdrew(["newsletter"], 5)], {
+        ...options,
+        expiry: { now: start + 2 * YEAR, validityMs: YEAR },
+      }).state,
+    ).toBe("withdrawn");
+  });
+
+  test("a merge record grants what it carries, counted from the visitor's consent", () => {
+    const merged: StoredEvent = {
       id: h("9"),
       v: 0,
-      type: "notice_shown",
+      type: "merged",
+      app: "example",
       subject: "person:example/8841",
-      document: "privacy_notice",
-      policy: h("e"),
-      occurredAt: "2026-11-28T18:00:00.000Z",
-      origin: "app",
+      actor: "person:example/8841",
+      authority: ["consent.manage"],
+      occurredAt: at(100),
+      origin: "gate",
+      from: "device:x",
+      carried: {
+        newsletter: {
+          revision: 1,
+          version: 1,
+          policy: h("e"),
+          block: h("b"),
+          consent: h("c"),
+          givenAt: at(-500),
+        },
+      },
     };
-    expect(state([other])).toBe("none");
-    expect(state([grantEvent("granted", 0), other])).toBe("granted");
-  });
-
-  test("rule 3: the last event decides", () => {
-    const granted = grantEvent("granted", 0);
-    const withdrawn = grantEvent("withdrawn", 10 * MIN);
-    const regranted = grantEvent("granted", 20 * MIN);
-    expect(state([granted])).toBe("granted");
-    expect(state([granted, withdrawn])).toBe("withdrawn");
-    expect(state([granted, withdrawn, regranted])).toBe("granted");
-    expect(state([grantEvent("granted", 0), grantEvent("objected", 10 * MIN)])).toBe("objected");
-  });
-
-  test("the result names the deciding event", () => {
-    const granted = grantEvent("granted", 0);
-    const withdrawn = grantEvent("withdrawn", 10 * MIN);
-    expect(computeGrant([withdrawn, granted], current)).toEqual({
-      state: "withdrawn",
+    expect(grant([merged])).toEqual({
+      state: "granted",
       revision: 1,
-      event: withdrawn.id,
-      occurredAt: withdrawn.occurredAt,
+      event: merged.id,
+      occurredAt: at(100),
+      since: at(-500),
     });
-  });
-
-  test("rule 2: order is by occurredAt, not by arrival", () => {
-    const withdrawn = grantEvent("withdrawn", 0);
-    const granted = grantEvent("granted", 10 * MIN);
-    expect(state([granted, withdrawn])).toBe("granted");
-    expect(state([withdrawn, granted])).toBe("granted");
-  });
-
-  test("rule 2: equal times are ordered by id", () => {
-    const first = grantEvent("granted", 0, { id: h("1"), revision: 1 });
-    const second = grantEvent("granted", 0, { id: h("2"), revision: 2 });
-    expect(computeGrant([second, first], { currentRevision: 2 }).event).toBe(h("2"));
-    expect(computeGrant([first, second], { currentRevision: 2 }).state).toBe("granted");
-    expect(computeGrant([first, second], { currentRevision: 1 }).state).toBe("outdated");
-  });
-
-  describe("rule 3: the skew window", () => {
-    test("a withdrawal within the window of a later grant wins", () => {
-      const withdrawn = grantEvent("withdrawn", 0);
-      const granted = grantEvent("granted", 4 * MIN);
-      expect(computeGrant([withdrawn, granted], current)).toMatchObject({
-        state: "withdrawn",
-        event: withdrawn.id,
-      });
-    });
-
-    test("an objection within the window of a later grant wins", () => {
-      expect(state([grantEvent("objected", 0), grantEvent("granted", MIN)])).toBe("objected");
-    });
-
-    test("the window is inclusive: exactly 5 minutes still loses, one millisecond more wins", () => {
-      const withdrawn = grantEvent("withdrawn", 0);
-      const atEdge = grantEvent("granted", 5 * MIN);
-      const after = {
-        ...grantEvent("granted", 5 * MIN),
-        occurredAt: "2026-11-28T17:05:00.001Z",
-      } satisfies StoredEvent;
-      expect(state([withdrawn, atEdge])).toBe("withdrawn");
-      expect(state([withdrawn, after])).toBe("granted");
-    });
-
-    test("outside the window the later grant decides", () => {
-      expect(state([grantEvent("withdrawn", 0), grantEvent("granted", 6 * MIN)])).toBe("granted");
-    });
-
-    test("at the same instant the withdrawal wins whatever the ids", () => {
-      expect(
-        state([
-          grantEvent("granted", 0, { id: h("1") }),
-          grantEvent("withdrawn", 0, { id: h("2") }),
-        ]),
-      ).toBe("withdrawn");
-      expect(
-        state([
-          grantEvent("granted", 0, { id: h("2") }),
-          grantEvent("withdrawn", 0, { id: h("1") }),
-        ]),
-      ).toBe("withdrawn");
-    });
-
-    test("an earlier grant stays overridden by the withdrawal", () => {
-      const events = [
-        grantEvent("granted", -10 * MIN),
-        grantEvent("withdrawn", 0),
-        grantEvent("granted", 2 * MIN),
-      ];
-      expect(state(events)).toBe("withdrawn");
-    });
-
-    test("a grant beyond the window decides even after a grant inside it", () => {
-      const events = [
-        grantEvent("withdrawn", 0),
-        grantEvent("granted", 2 * MIN),
-        grantEvent("granted", 10 * MIN),
-      ];
-      expect(state(events)).toBe("granted");
-    });
-
-    test("the window is measured from the nearest preceding withdrawal", () => {
-      const events = [
-        grantEvent("withdrawn", 0),
-        grantEvent("objected", 4 * MIN),
-        grantEvent("granted", 8 * MIN),
-      ];
-      expect(computeGrant(events, current)).toMatchObject({ state: "objected" });
-    });
-
-    test("the window does not protect a grant from a later withdrawal", () => {
-      expect(state([grantEvent("granted", 0), grantEvent("withdrawn", MIN)])).toBe("withdrawn");
-    });
-
-    test("the window is configurable", () => {
-      const events = [grantEvent("withdrawn", 0), grantEvent("granted", 4 * MIN)];
-      expect(state(events, { currentRevision: 1 })).toBe("withdrawn");
-      expect(computeGrant(events, { currentRevision: 1, skewWindowMs: 60_000 }).state).toBe(
-        "granted",
-      );
-      expect(computeGrant(events, { currentRevision: 1, skewWindowMs: 3_600_000 }).state).toBe(
-        "withdrawn",
-      );
-    });
-  });
-
-  describe("rule 4: revisions", () => {
-    test("a grant counts only at the current revision", () => {
-      const granted = grantEvent("granted", 0, { revision: 1 });
-      expect(computeGrant([granted], { currentRevision: 1 }).state).toBe("granted");
-      expect(computeGrant([granted], { currentRevision: 2 })).toEqual({
-        state: "outdated",
-        revision: 1,
-        event: granted.id,
-        occurredAt: granted.occurredAt,
-      });
-    });
-
-    test("a grant for a newer revision than the current one does not count either", () => {
-      expect(state([grantEvent("granted", 0, { revision: 3 })], { currentRevision: 2 })).toBe(
-        "outdated",
-      );
-    });
-
-    test("a new grant at the current revision restores the state", () => {
-      const events = [
-        grantEvent("granted", 0, { revision: 1 }),
-        grantEvent("granted", 10 * MIN, { revision: 2 }),
-      ];
-      expect(state(events, { currentRevision: 2 })).toBe("granted");
-    });
-
-    test("an older grant at the current revision does not count when a later grant decides", () => {
-      const events = [
-        grantEvent("granted", 0, { revision: 2 }),
-        grantEvent("granted", 10 * MIN, { revision: 1 }),
-      ];
-      expect(state(events, { currentRevision: 2 })).toBe("outdated");
-    });
-
-    test("withdrawals and objections hold across revisions", () => {
-      expect(state([grantEvent("withdrawn", 0, { revision: 1 })], { currentRevision: 2 })).toBe(
-        "withdrawn",
-      );
-      expect(state([grantEvent("objected", 0, { revision: 1 })], { currentRevision: 2 })).toBe(
-        "objected",
-      );
-    });
-  });
-
-  test("an event that arrives twice counts once", () => {
-    const granted = grantEvent("granted", 0);
-    expect(computeGrant([granted, { ...granted }], current)).toEqual(
-      computeGrant([granted], current),
-    );
-  });
-
-  test("subject and purpose filters", () => {
-    const events = [
-      grantEvent("granted", 0),
-      grantEvent("withdrawn", 10 * MIN, { subject: "person:example/1" }),
-      grantEvent("objected", 20 * MIN, { purpose: "example/analytics" }),
-    ];
+    expect(grant([merged], 1, "ads")).toEqual({ state: "none" });
     expect(
-      computeGrant(events, {
+      computeGrant([merged], {
+        declaration: "newsletter",
+        currentRevision: 1,
+        expiry: { now: Date.parse(at(-500)) + YEAR, validityMs: YEAR },
+      }).state,
+    ).toBe("expired");
+  });
+
+  test("a consent given under the GPC signal is marked", () => {
+    expect(grant([consented(["newsletter"], 0, { gpc: true })]).gpc).toBe(true);
+    expect(grant([consented(["newsletter"], 0, { gpc: false })]).gpc).toBeUndefined();
+  });
+
+  test("an event that arrives twice counts once, and other subjects can be filtered", () => {
+    const record = consented(["newsletter"], 0);
+    const other = withdrew(["newsletter"], 5, { subject: "person:example/1" });
+    expect(grant([record, record]).state).toBe("granted");
+    expect(grant([record, other]).state).toBe("withdrawn");
+    expect(
+      computeGrant([record, other], {
+        declaration: "newsletter",
         currentRevision: 1,
         subject: "person:example/8841",
-        purpose: "example/newsletter",
       }).state,
     ).toBe("granted");
-    expect(computeGrant(events, { currentRevision: 1, subject: "person:example/1" }).state).toBe(
-      "withdrawn",
-    );
-    expect(computeGrant(events, { currentRevision: 1, purpose: "example/analytics" }).state).toBe(
-      "objected",
-    );
+  });
+});
+
+describe("consent version and state (§7)", () => {
+  test("the consent version counts consents, withdrawals and merges of the party", () => {
+    const records = [
+      consented(["newsletter"], 0),
+      withdrew(["newsletter"], 5),
+      consented([], 9, { declined: ["newsletter"] }),
+    ];
+    expect(consentVersion([])).toBe(0);
+    expect(consentVersion(records)).toBe(3);
+    expect(consentVersion([...records, ...records])).toBe(3);
+    expect(
+      consentVersion(
+        [...records, consented(["x"], 1, { subject: "device:y" })],
+        "person:example/8841",
+      ),
+    ).toBe(3);
+    const request: StoredEvent = {
+      id: h("7"),
+      v: 0,
+      type: "request_export",
+      app: "example",
+      subject: "person:example/8841",
+      occurredAt: at(0),
+      origin: "core",
+      request: "r1",
+      deadline: at(1000),
+    };
+    expect(consentVersion([...records, request])).toBe(3);
   });
 
-  describe("determinism: the same set of events gives the same state in any arrival order", () => {
-    const types = ["granted", "withdrawn", "objected"] as const;
+  test("validity: one per site, twelve months by default", () => {
+    expect(DEFAULT_CONSENT_VALIDITY).toBe("P1Y");
+    expect(YEAR).toBe(365 * 86_400_000);
+    expect(consentValidityMs("P6M")).toBe(180 * 86_400_000);
+    const given = at(0);
+    expect(consentExpired(given, Date.parse(given) + YEAR - 1)).toBe(false);
+    expect(consentExpired(given, Date.parse(given) + YEAR)).toBe(true);
+    expect(consentExpired(given, Date.parse(given) + 86_400_000, "P1D")).toBe(true);
+    expect(() => consentValidityMs("a year")).toThrow(TypeError);
+  });
 
-    function randomEvents(random: () => number, count: number): StoredEvent[] {
-      return Array.from({ length: count }, (_unused, index) =>
-        grantEvent(
-          types[Math.floor(random() * 3)] ?? "granted",
-          // Times cluster so that ties and skew-window cases are frequent.
-          Math.floor(random() * 8) * 150,
-          {
-            id: `sha256:${Math.floor(random() * 2 ** 32)
-              .toString(16)
-              .padStart(8, "0")}${index.toString(16).padStart(56, "0")}` as Hash,
-            revision: 1 + Math.floor(random() * 2),
-          },
-        ),
+  test("the state of a party against the version in force", async () => {
+    const declarations = await snapshots(
+      policyOf([
+        "id: account\noptional: false\nowner: person",
+        "id: ads\noptional: true\nowner: person\ncategory: marketing",
+        "id: newsletter\noptional: true\nowner: person\ncategory: marketing\nrevision: 2",
+        "id: perf\noptional: true\nowner: person\ncategory: measurement",
+      ]),
+    );
+    const first = consented(["newsletter"], 0, { declined: ["ads"], revision: 2, version: 4 });
+    const second = withdrew(["newsletter"], 50);
+    const other = consented(["perf"], 60, { subject: "device:other" });
+    const state = await computeConsentState({
+      subject: "person:example/8841",
+      events: [first, second, other],
+      version: { number: 5, declarations },
+    });
+    expect(state).toEqual({
+      subject: "person:example/8841",
+      policyVersion: 5,
+      consentVersion: 2,
+      digest: await subjectDigest([first.id, second.id]),
+      answered: { version: 4, at: at(0) },
+      grants: {
+        ads: { state: "declined" },
+        newsletter: { state: "withdrawn" },
+        perf: { state: "none" },
+      },
+    });
+    expect(v.is(ConsentStateSchema, state)).toBe(true);
+    const nobody = await computeConsentState({ subject: "device:new", events: [], version: null });
+    expect(nobody).toMatchObject({
+      policyVersion: null,
+      consentVersion: 0,
+      answered: null,
+      grants: {},
+    });
+    await expect(
+      computeConsentState({ subject: "nobody", events: [], version: null }),
+    ).rejects.toThrow(TypeError);
+  });
+
+  test("a state from a cookie is refreshed for expiry", async () => {
+    const declarations = await snapshots(
+      policyOf(["id: ads\noptional: true\nowner: person\ncategory: marketing"]),
+    );
+    const state = await computeConsentState({
+      subject: "device:x",
+      events: [consented(["ads"], 0, { subject: "device:x" })],
+      version: { number: 1, declarations },
+    });
+    expect(state.grants["ads"]).toEqual({ state: "granted", revision: 1, since: at(0) });
+    const start = Date.parse(at(0));
+    expect(refreshConsentState(state, { now: start + YEAR - 1, validityMs: YEAR })).toEqual(state);
+    expect(
+      refreshConsentState(state, { now: start + YEAR, validityMs: YEAR }).grants["ads"],
+    ).toMatchObject({
+      state: "expired",
+    });
+  });
+});
+
+const DECLARATIONS: OfferedDeclaration[] = [
+  { id: "account", revision: 1, optional: false, owner: "person", dependsOn: [], jurisdiction: [] },
+  {
+    id: "ads",
+    revision: 2,
+    optional: true,
+    owner: "person",
+    dependsOn: ["perf"],
+    jurisdiction: [],
+  },
+  {
+    id: "eu-only",
+    revision: 1,
+    optional: false,
+    owner: "person",
+    dependsOn: [],
+    jurisdiction: ["EU"],
+  },
+  {
+    id: "open-data",
+    revision: 1,
+    optional: false,
+    owner: "public",
+    dependsOn: [],
+    jurisdiction: [],
+  },
+  {
+    id: "perf",
+    revision: 1,
+    optional: true,
+    owner: "person",
+    dependsOn: ["account"],
+    jurisdiction: ["EU", "US-CA"],
+  },
+  {
+    id: "team",
+    revision: 1,
+    optional: true,
+    owner: "organisation",
+    dependsOn: [],
+    jurisdiction: [],
+  },
+];
+
+function context(overrides: Partial<EntitlementContext> = {}): EntitlementContext {
+  return {
+    declarations: DECLARATIONS,
+    jurisdiction: DE,
+    party: {
+      kind: "person",
+      grants: { ads: { state: "granted", revision: 2 }, perf: { state: "granted", revision: 1 } },
+    },
+    ...overrides,
+  };
+}
+
+function reason(declaration: string, overrides: Partial<EntitlementContext> = {}): string {
+  const decision = entitled({ ...context(overrides), declaration });
+  expect(decision.entitled).toBe(decision.reason === "ok");
+  return decision.reason;
+}
+
+describe("entitled (§8)", () => {
+  test("takes one party: the owner decides who can consent", () => {
+    expect(canConsent("person", "person")).toBe(true);
+    expect(canConsent("person", "device")).toBe(true);
+    expect(canConsent("person", "organisation")).toBe(false);
+    expect(canConsent("organisation", "organisation")).toBe(true);
+    expect(canConsent("organisation", "person")).toBe(false);
+    expect(canConsent("organisation", "device")).toBe(false);
+    for (const kind of ["person", "device", "organisation"] as const) {
+      expect(canConsent("public", kind)).toBe(false);
+    }
+  });
+
+  test("a required declaration needs no consent, and no party", () => {
+    expect(reason("account")).toBe("ok");
+    expect(reason("account", { party: null })).toBe("ok");
+    expect(reason("open-data", { party: null })).toBe("ok");
+  });
+
+  test("opt-in everywhere: an optional declaration needs the party's grant", () => {
+    expect(reason("perf")).toBe("ok");
+    expect(reason("perf", { party: null })).toBe("consent_missing");
+    expect(reason("perf", { party: { kind: "person", grants: {} } })).toBe("consent_missing");
+    for (const jurisdiction of [DE, US_CA, UNKNOWN]) {
+      expect(reason("perf", { jurisdiction, party: { kind: "device", grants: {} } })).toBe(
+        "consent_missing",
       );
     }
-
-    test("200 random sets, each in 20 random orders", () => {
-      const random = prng(20261128);
-      const seen = new Set<string>();
-      for (let round = 0; round < 200; round++) {
-        const events = randomEvents(random, 1 + Math.floor(random() * 9));
-        const options = { currentRevision: 1 + (round % 2), skewWindowMs: 300_000 };
-        const expected = computeGrant(events, options);
-        seen.add(expected.state);
-        for (let order = 0; order < 20; order++) {
-          expect(computeGrant(shuffle(events, random), options)).toEqual(expected);
-        }
-        expect(computeGrant(events.toReversed(), options)).toEqual(expected);
-        expect(computeGrant([...events, ...shuffle(events, random)], options)).toEqual(expected);
-      }
-      // The generator reaches every state, so the property is not vacuous.
-      expect([...seen].toSorted()).toEqual(["granted", "objected", "outdated", "withdrawn"]);
-    });
-
-    test("agrees with a direct reading of the rules", () => {
-      const random = prng(7);
-      for (let round = 0; round < 300; round++) {
-        const events = randomEvents(random, 1 + Math.floor(random() * 7));
-        const ordered = events.toSorted(
-          (a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt) || (a.id < b.id ? -1 : 1),
-        );
-        // A grant is void if any withdrawal or objection precedes it within the window.
-        const valid = ordered.filter(
-          (candidate, index) =>
-            candidate.type !== "granted" ||
-            !ordered
-              .slice(0, index)
-              .some(
-                (other) =>
-                  other.type !== "granted" &&
-                  Date.parse(candidate.occurredAt) - Date.parse(other.occurredAt) <= 300_000,
-              ),
-        );
-        const decider = valid.at(-1);
-        expect(computeGrant(shuffle(events, random), current).event).toBe(decider?.id);
-      }
-    });
   });
-});
 
-describe("computeGrants", () => {
-  test("groups by subject and purpose and uses each purpose's revision", () => {
-    const events = [
-      grantEvent("granted", 0),
-      grantEvent("granted", 0, { purpose: "example/analytics", revision: 1 }),
-      grantEvent("withdrawn", 10 * MIN, { subject: "org:example/inst_1" }),
-      grantEvent("granted", 0, { purpose: "example/unknown" }),
-    ];
-    const result = computeGrants(events, {
-      revisions: { "example/newsletter": 1, "example/analytics": 2 },
+  test.each<[GrantState, number | undefined, string]>([
+    ["granted", 1, "ok"],
+    ["granted", 2, "consent_outdated"],
+    ["granted", undefined, "consent_outdated"],
+    ["outdated", 1, "consent_outdated"],
+    ["expired", 1, "consent_expired"],
+    ["declined", undefined, "consent_declined"],
+    ["withdrawn", undefined, "consent_withdrawn"],
+    ["none", undefined, "consent_missing"],
+  ])("a grant that reads %s at revision %s: %s", (state, revision, expected) => {
+    expect(
+      reason("perf", { party: { kind: "person", grants: { perf: { state, revision } } } }),
+    ).toBe(expected);
+  });
+
+  test("the declaration must be offered by the version in force", () => {
+    expect(reason("newsletter")).toBe("declaration_not_offered");
+    expect(reason("account", { declarations: [] })).toBe("declaration_not_offered");
+  });
+
+  test("where no jurisdiction matches, the feature is not available", () => {
+    expect(reason("perf", { jurisdiction: JP })).toBe("not_in_jurisdiction");
+    expect(reason("perf", { jurisdiction: US_CA })).toBe("ok");
+    expect(reason("perf", { jurisdiction: UNKNOWN })).toBe("ok");
+    expect(reason("eu-only", { jurisdiction: JP, party: null })).toBe("not_in_jurisdiction");
+    expect(reason("eu-only", { jurisdiction: UNKNOWN, party: null })).toBe("ok");
+  });
+
+  test("a declaration is entitled only if those it depends on are", () => {
+    expect(reason("ads")).toBe("ok");
+    const withoutPerf = {
+      party: {
+        kind: "person" as const,
+        grants: { ads: { state: "granted" as const, revision: 2 } },
+      },
+    };
+    expect(entitled({ ...context(withoutPerf), declaration: "ads" })).toEqual({
+      declaration: "ads",
+      entitled: false,
+      reason: "dependency_not_entitled",
+      dependency: "perf",
     });
-    expect(result.map((entry) => [entry.subject, entry.purpose, entry.grant.state])).toEqual([
-      ["org:example/inst_1", "example/newsletter", "withdrawn"],
-      ["person:example/8841", "example/analytics", "outdated"],
-      ["person:example/8841", "example/newsletter", "granted"],
+    expect(reason("ads", { jurisdiction: JP })).toBe("dependency_not_entitled");
+    const cyclic: OfferedDeclaration[] = [
+      { ...(DECLARATIONS[0] as OfferedDeclaration), id: "a", dependsOn: ["b"] },
+      { ...(DECLARATIONS[0] as OfferedDeclaration), id: "b", dependsOn: ["a"] },
+    ];
+    expect(reason("a", { declarations: cyclic })).toBe("dependency_not_entitled");
+  });
+
+  test("an organisation's data needs the organisation; members are checked against it", () => {
+    expect(reason("team")).toBe("wrong_party_kind");
+    expect(
+      reason("team", {
+        party: { kind: "device", grants: { team: { state: "granted", revision: 1 } } },
+      }),
+    ).toBe("wrong_party_kind");
+    const organisation = {
+      kind: "organisation" as const,
+      grants: { team: { state: "granted" as const, revision: 1 } },
+    };
+    expect(reason("team", { party: organisation })).toBe("ok");
+    expect(reason("perf", { party: organisation })).toBe("wrong_party_kind");
+    expect(reason("account", { party: organisation })).toBe("ok");
+  });
+
+  test("a declaration the GPC signal refuses is not entitled", () => {
+    expect(reason("perf", { refused: ["perf"] })).toBe("gpc_refused");
+    expect(reason("ads", { refused: ["perf"] })).toBe("dependency_not_entitled");
+    expect(reason("account", { refused: ["account"] })).toBe("ok");
+  });
+
+  test("all decisions, and the entitled declarations, sorted", () => {
+    expect(
+      decideAll(context()).map((decision) => `${decision.declaration}:${decision.reason}`),
+    ).toEqual([
+      "account:ok",
+      "ads:ok",
+      "eu-only:ok",
+      "open-data:ok",
+      "perf:ok",
+      "team:wrong_party_kind",
+    ]);
+    expect(entitledDeclarations(context({ party: null, jurisdiction: JP }))).toEqual([
+      "account",
+      "open-data",
     ]);
   });
-
-  test("passes the skew window on", () => {
-    const events = [grantEvent("withdrawn", 0), grantEvent("granted", 4 * MIN)];
-    const revisions = { "example/newsletter": 1 };
-    expect(computeGrants(events, { revisions })[0]?.grant.state).toBe("withdrawn");
-    expect(computeGrants(events, { revisions, skewWindowMs: 1000 })[0]?.grant.state).toBe(
-      "granted",
-    );
-  });
 });
 
-describe("computeAcceptance (§8)", () => {
-  function accepted(revision: number, at: string, id: Hash, document = "terms"): StoredEvent {
-    return {
-      id,
-      v: 0,
-      type: "accepted",
-      subject: "org:example/inst_5512",
-      actor: "person:example/8841",
-      authority: ["terms.accept"],
-      document,
-      policy: h("e"),
-      revision,
-      occurredAt: at,
-      origin: "app",
-    };
-  }
-  const first = accepted(1, "2026-01-01T00:00:00.000Z", h("1"));
-  const second = accepted(2, "2026-06-01T00:00:00.000Z", h("2"));
+describe("promptDecision (§8)", () => {
+  const input = {
+    declarations: DECLARATIONS,
+    policyVersion: 3,
+    kind: "person" as const,
+    jurisdiction: DE,
+    state: null,
+  };
+  const answered = (version: number, grants: Record<string, GrantState>) => ({
+    answered: { version, at: at(0) },
+    grants: Object.fromEntries(Object.entries(grants).map(([id, state]) => [id, { state }])),
+  });
 
-  test("none without an accepted event for the document", () => {
-    expect(computeAcceptance([], { document: "terms", currentRevision: 1 })).toEqual({
-      state: "none",
+  test("a party that never answered is asked for what applies to it", () => {
+    expect(promptDecision(input)).toEqual({
+      needed: true,
+      reason: "never_asked",
+      offer: ["ads", "perf"],
     });
+    expect(promptDecision({ ...input, kind: "organisation" }).offer).toEqual(["team"]);
+    expect(promptDecision({ ...input, jurisdiction: JP }).offer).toEqual(["ads"]);
+  });
+
+  test("nothing optional applies: nothing is asked", () => {
     expect(
-      computeAcceptance([first], { document: "processing_agreement", currentRevision: 1 }),
-    ).toEqual({ state: "none" });
-  });
-
-  test("accepted at the current revision", () => {
-    expect(computeAcceptance([first, second], { document: "terms", currentRevision: 2 })).toEqual({
-      state: "accepted",
-      revision: 2,
-      event: h("2"),
-    });
-    expect(computeAcceptance([second, first], { document: "terms", currentRevision: 1 })).toEqual({
-      state: "accepted",
-      revision: 1,
-      event: h("1"),
+      promptDecision({ ...input, declarations: DECLARATIONS.filter((entry) => !entry.optional) }),
+    ).toEqual({
+      needed: false,
+      reason: "nothing_to_ask",
+      offer: [],
     });
   });
 
-  test("outdated when only other revisions were accepted", () => {
-    expect(computeAcceptance([first, second], { document: "terms", currentRevision: 3 })).toEqual({
-      state: "outdated",
-      revision: 2,
-      event: h("2"),
+  test("never asked twice for the same policy version, also after a refusal", () => {
+    for (const grants of [
+      { ads: "granted", perf: "granted" },
+      { ads: "declined", perf: "declined" },
+      { ads: "withdrawn", perf: "granted" },
+    ] as Record<string, GrantState>[]) {
+      expect(promptDecision({ ...input, state: answered(3, grants) })).toMatchObject({
+        needed: false,
+        reason: "answered",
+      });
+    }
+  });
+
+  test("a new policy version is asked again, whatever was answered before", () => {
+    for (const grants of [
+      { ads: "granted", perf: "granted" },
+      { ads: "declined", perf: "declined" },
+      { ads: "outdated", perf: "granted" },
+    ] as Record<string, GrantState>[]) {
+      expect(promptDecision({ ...input, state: answered(2, grants) })).toMatchObject({
+        needed: true,
+        reason: "new_version",
+      });
+    }
+  });
+
+  test("an expired consent is asked again", () => {
+    expect(
+      promptDecision({ ...input, state: answered(3, { ads: "expired", perf: "expired" }) }),
+    ).toMatchObject({
+      needed: true,
+      reason: "expired",
     });
   });
 
-  test("does not depend on order and can filter by subject", () => {
-    const again = accepted(2, "2026-07-01T00:00:00.000Z", h("3"));
-    const options = { document: "terms", currentRevision: 2 };
-    expect(computeAcceptance([again, second, first], options)).toEqual(
-      computeAcceptance([first, second, again], options),
-    );
-    expect(computeAcceptance([first], { ...options, subject: "org:example/other" })).toEqual({
-      state: "none",
+  test("the GPC signal: only what is left is asked, and again only when that changes", () => {
+    const california = { ...input, jurisdiction: US_CA };
+    expect(promptDecision({ ...california, refused: ["ads", "perf"] })).toEqual({
+      needed: false,
+      reason: "nothing_to_ask",
+      offer: [],
+    });
+    expect(promptDecision({ ...california, refused: ["ads"] })).toEqual({
+      needed: true,
+      reason: "never_asked",
+      offer: ["perf"],
+    });
+    const state = answered(3, { perf: "declined" });
+    expect(promptDecision({ ...california, refused: ["ads"], state })).toMatchObject({
+      needed: false,
+    });
+    expect(promptDecision({ ...california, state })).toEqual({
+      needed: true,
+      reason: "new_declarations",
+      offer: ["ads", "perf"],
+    });
+  });
+
+  test("a member who is not an authorised representative is not asked", () => {
+    expect(promptDecision({ ...input, kind: "organisation", mayConsent: false })).toMatchObject({
+      needed: false,
+      reason: "not_authorised",
     });
   });
 });

@@ -59,7 +59,7 @@ export async function hashString(input: string | Uint8Array): Promise<Hash> {
 
 /**
  * Hash of a JSON value: SHA-256 over the UTF-8 bytes of its RFC 8785 canonical form, written
- * `sha256:<hex>` (protocol §1). Manifests, policy versions and events are identified this way.
+ * `sha256:<hex>` (protocol §1). Policies, declarations, graphs, proofs and events are identified this way.
  */
 export async function hashCanonical(value: unknown): Promise<Hash> {
   return hashString(canonicalize(value));

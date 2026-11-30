@@ -31,8 +31,7 @@ export const TierSchema = v.picklist(TIERS);
 
 /** Event types (glossary: Event; protocol §7). */
 export const EVENT_TYPES = [
-  "notice_shown",
-  "granted",
+  "consent",
   "withdrawn",
   "merged",
   "request_export",

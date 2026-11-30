@@ -70,13 +70,14 @@ export interface PolicyHashes {
  *
  * ```
  * { "v": 0, "app": …, "locale": …,
+ *   "categories": { <id>: { "base": <base category>, "label": <label, if any> }, … },
  *   "body": [ { "text": <block hash> } | { "declaration": <id> }, … ],
  *   "declarations": { <id>: { "definition": <hash>, "block": <hash> }, … } }
  * ```
  *
- * with the body in document order. Variables are hashed as written. The root therefore changes
- * with any change to a text, a definition, the order of the parts, the app or the locale, and
- * with nothing else.
+ * with the body in document order. Texts are hashed as written: variables are not filled and
+ * conditions are not decided. The root therefore changes with any change to a text, a definition,
+ * an added category, the order of the parts, the app or the locale, and with nothing else.
  */
 export async function policyHashes(policy: Policy): Promise<PolicyHashes> {
   const declarations: Record<DeclarationId, DeclarationHashes> = {};
@@ -91,14 +92,23 @@ export async function policyHashes(policy: Policy): Promise<PolicyHashes> {
       "text" in part ? { text: await hashBlock(part.text) } : { declaration: part.declaration },
     ),
   );
+  const categories: Record<string, { base: string; label?: string }> = {};
+  for (const { id, ...category } of policy.categories) categories[id] = category;
   const root = await hashCanonical({
     v: policy.v,
     app: policy.app,
     locale: policy.locale,
+    categories,
     body,
     declarations,
   });
   return { root, declarations };
+}
+
+/** The two hashes of a declaration snapshot: of its definition, and its block hash. */
+export async function snapshotHashes(snapshot: DeclarationSnapshot): Promise<DeclarationHashes> {
+  const { block, ...definition } = snapshot;
+  return { definition: await hashDefinition(definition), block };
 }
 
 /** The root policy hash ({@link policyHashes}). */

@@ -24,7 +24,7 @@ export function normalizeBlockText(text: string): string {
 
 /**
  * Hash of a text block: SHA-256 over the UTF-8 bytes of the normalised text (protocol §3).
- * Template variables are hashed as written, not filled.
+ * Variables and conditions of the template language are hashed as written.
  */
 export async function hashBlock(text: string): Promise<Hash> {
   return hashString(normalizeBlockText(text));

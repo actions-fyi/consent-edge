@@ -5,24 +5,20 @@ import {
   base64UrlDecode,
   base64UrlEncode,
   checkJwt,
-  CiTokenClaimsSchema,
   decodeJws,
   ed25519Thumbprint,
   exportPrivateJwk,
   exportPublicJwk,
   fetchJwks,
   generateEd25519KeyPair,
-  GITHUB_OIDC_ISSUER,
   hashString,
   IdentityTokenClaimsSchema,
   importPrivateJwk,
   importPublicJwk,
   jwkAlgorithm,
   JwksSchema,
-  matchesCiTrust,
   remoteJwks,
   signAppToken,
-  signEntitlementToken,
   signIdentityToken,
   signJws,
   signJwt,
@@ -31,7 +27,6 @@ import {
   TOKEN_TYPES,
   unverifiedIssuer,
   verifyAppToken,
-  verifyEntitlementToken,
   verifyIdentityToken,
   verifyJws,
   verifyJwt,
@@ -43,7 +38,6 @@ import {
   type IdentityTokenClaims,
   type Jwks,
 } from "../src/index.ts";
-import { h } from "./fixtures.ts";
 
 /** Asserts that the promise rejects with an AuthError of the given code. */
 async function rejects(promise: Promise<unknown>, code: AuthErrorCode): Promise<void> {
@@ -213,7 +207,7 @@ describe("keys (§1, §9)", () => {
   });
 });
 
-describe("JWT (§9)", () => {
+describe("JWT (§10)", () => {
   const claims = { iss: "example", aud: "https://core.example", exp: now + 60 };
 
   test("sign and verify", async () => {
@@ -285,7 +279,7 @@ describe("JWT (§9)", () => {
   });
 });
 
-describe("verifyWithJwks (§9)", () => {
+describe("verifyWithJwks (§10)", () => {
   const claims = { iss: "example", exp: now + 60 };
 
   test("finds the key by kid among several", async () => {
@@ -351,7 +345,7 @@ describe("verifyWithJwks (§9)", () => {
     );
   });
 
-  test("RS256 is verified only when asked for (GitHub Actions OIDC, Cloudflare Access)", async () => {
+  test("RS256 is verified only when asked for (Cloudflare Access)", async () => {
     const rsa = (await crypto.subtle.generateKey(
       {
         name: "RSASSA-PKCS1-v1_5",
@@ -366,14 +360,13 @@ describe("verifyWithJwks (§9)", () => {
     const jwks = {
       keys: [{ kty: "RSA", n: jwk.n ?? "", e: jwk.e ?? "", kid: "gh", alg: "RS256" }],
     };
-    const ciClaims = {
-      iss: GITHUB_OIDC_ISSUER,
+    const accessClaims = {
+      iss: "https://team.cloudflareaccess.com",
       aud: "https://core.example",
-      repository: "Example/App",
-      ref: "refs/heads/main",
+      email: "admin@example.org",
       exp: now + 60,
     };
-    const signingInput = `${base64UrlEncode('{"alg":"RS256","kid":"gh"}')}.${base64UrlEncode(JSON.stringify(ciClaims))}`;
+    const signingInput = `${base64UrlEncode('{"alg":"RS256","kid":"gh"}')}.${base64UrlEncode(JSON.stringify(accessClaims))}`;
     const signature = await crypto.subtle.sign(
       "RSASSA-PKCS1-v1_5",
       rsa.privateKey,
@@ -385,34 +378,12 @@ describe("verifyWithJwks (§9)", () => {
     const verified = await verifyWithJwks(token, jwks, {
       now: NOW,
       algorithms: ["RS256"],
-      issuer: GITHUB_OIDC_ISSUER,
+      issuer: "https://team.cloudflareaccess.com",
       audience: "https://core.example",
     });
-    const parsed = v.parse(CiTokenClaimsSchema, verified.claims);
-    expect(matchesCiTrust(parsed, { repository: "example/app", ref: "refs/heads/main" })).toBe(
-      true,
-    );
-    expect(matchesCiTrust(parsed, { repository: "example/app", ref: "refs/heads/dev" })).toBe(
-      false,
-    );
-    expect(matchesCiTrust(parsed, { repository: "example/other", ref: "refs/heads/main" })).toBe(
-      false,
-    );
-    expect(
-      matchesCiTrust(parsed, {
-        repository: "example/app",
-        ref: "refs/heads/main",
-        environment: "production",
-      }),
-    ).toBe(false);
-    expect(
-      matchesCiTrust(
-        { ...parsed, environment: "production" },
-        { repository: "example/app", ref: "refs/heads/main", environment: "production" },
-      ),
-    ).toBe(true);
+    expect(verified.claims).toEqual(accessClaims);
     // An EdDSA token is not accepted where only RS256 is.
-    const eddsa = await signJwt(ciClaims, app.privateKey);
+    const eddsa = await signJwt(accessClaims, app.privateKey);
     await rejects(
       verifyWithJwks(eddsa, appJwks, { now: NOW, algorithms: ["RS256"] }),
       "unsupported_algorithm",
@@ -420,7 +391,7 @@ describe("verifyWithJwks (§9)", () => {
   });
 });
 
-describe("app server token (§9)", () => {
+describe("app server token (§10)", () => {
   const claims = { iss: "example", aud: "https://core.example", exp: now + 300, jti: "t1" };
 
   test("round trip", async () => {
@@ -477,36 +448,35 @@ describe("app server token (§9)", () => {
   });
 });
 
-describe("identity token (§9)", () => {
+describe("identity token (§10)", () => {
   const claims: IdentityTokenClaims = {
     iss: "example",
     sub: "person:example/8841",
     sbj: "org:example/inst_5512",
-    auth: ["terms.accept", "privacy.manage"],
-    org: "org:example/inst_5512",
+    auth: ["consent.manage", "data.request"],
     exp: now + 300,
     jti: "0d4a6a0e",
   };
 
-  test("round trip with sub, sbj, auth, org, exp, jti", async () => {
+  test("round trip with sub, sbj, auth, exp, jti", async () => {
     const signer = { privateKey: app.privateKey, kid: appJwk.kid };
     const token = await signIdentityToken(claims, signer);
     expect(decodeJws(token).header.typ).toBe(TOKEN_TYPES.identity);
     expect(await verifyIdentityToken(token, appJwks, { now: NOW })).toEqual(claims);
   });
 
-  test("org is optional; a person may act for itself", () => {
-    const { org: _org, ...own } = { ...claims, sbj: "person:example/8841" };
+  test("there is no org claim: a token names one party", () => {
+    const own = { ...claims, sbj: "person:example/8841" };
     expect(v.is(IdentityTokenClaimsSchema, own)).toBe(true);
     expect(v.is(IdentityTokenClaimsSchema, { ...own, sbj: "device:sub_3kTm" })).toBe(true);
+    const parsed = v.parse(IdentityTokenClaimsSchema, { ...claims, org: "org:example/inst_5512" });
+    expect("org" in parsed).toBe(false);
   });
 
   test.each<[string, Record<string, unknown>]>([
     ["sub is not a person", { sub: "org:example/inst_5512" }],
     ["sub of another app", { sub: "person:other/8841" }],
     ["sbj of another app", { sbj: "person:other/1" }],
-    ["org of another app", { org: "org:other/1" }],
-    ["org is not an organisation", { org: "person:example/1" }],
     ["unknown scope", { auth: ["admin"] }],
     ["no scopes", { auth: [] }],
     ["no jti", { jti: undefined }],
@@ -539,31 +509,7 @@ describe("identity token (§9)", () => {
   });
 });
 
-describe("entitlement token (§8)", () => {
-  test("round trip", async () => {
-    const claims = {
-      iss: "https://core.example",
-      sub: "device:sub_3kTm",
-      ent: ["cat/google/analytics", "example/newsletter"],
-      manifest: h("7"),
-      iat: now,
-      exp: now + 120,
-    };
-    const signer = { privateKey: app.privateKey, kid: appJwk.kid };
-    const token = await signEntitlementToken(claims, signer);
-    expect(decodeJws(token).header.typ).toBe(TOKEN_TYPES.entitlements);
-    expect(
-      await verifyEntitlementToken(token, appJwks, { now: NOW, issuer: "https://core.example" }),
-    ).toEqual(claims);
-    await rejects(verifyEntitlementToken(token, appJwks, { now: NOW + 200_000 }), "expired");
-    await rejects(
-      signEntitlementToken({ ...claims, ent: ["not a purpose"] }, signer),
-      "invalid_claims",
-    );
-  });
-});
-
-describe("request signing, core to app (§9)", () => {
+describe("request signing, core to app (§10)", () => {
   const request = {
     method: "POST",
     url: "https://app.example/consentedge/webhooks",

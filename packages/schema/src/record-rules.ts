@@ -1,22 +1,29 @@
 /**
- * Who may record what (protocol §7): rules about an event that follow from its type, its subject
- * and actor, and the declaration it names. They hold wherever an event is recorded: in the app,
- * in the middleware, at core's event intake and in the user dashboard.
+ * Who may record what (protocol §7): rules about an event that follow from its type, its origin,
+ * its subject and actor, and the declarations it names. They hold wherever an event is recorded:
+ * in the middleware, at core's intake and in the user dashboard.
  */
-import type { DataOwner, EventType } from "./enums.ts";
+import type { DataOwner, EventType, Origin } from "./enums.ts";
 import { canConsent } from "./entitlements.ts";
 import { subjectKind } from "./identifiers.ts";
 
 /** Why an event must not be recorded although it is well-formed. */
 export const RECORD_REFUSALS = [
   /**
-   * `granted` or `merged` for a person by somebody else. Consent is the data subject's own
+   * `consent` or `merged` recorded by an app. Consent is given on a page of the middleware or
+   * of core, which records the proof; an app cannot record one.
+   */
+  "origin_not_allowed",
+  /**
+   * `consent` or `merged` for a person by somebody else. Consent is the data subject's own
    * indication: an organisation can never consent for a private person.
    */
   "not_the_data_subject",
-  /** `granted` for an organisation without an actor: a representative must have acted. */
+  /** `consent` for an organisation without an actor: a representative must have acted. */
   "actor_required",
-  /** `granted` or `withdrawn` for a required declaration: there is nothing to choose. */
+  /** `consent` or `withdrawn` names a declaration the policy version in force does not have. */
+  "unknown_declaration",
+  /** `consent` or `withdrawn` names a required declaration: there is nothing to choose. */
   "not_optional",
   /** The subject's kind cannot consent to a declaration of this owner. */
   "wrong_party_kind",
@@ -27,40 +34,51 @@ export type RecordRefusal = (typeof RECORD_REFUSALS)[number];
 /** What {@link recordRefusal} looks at. */
 export interface RecordedAct {
   type: EventType;
+  origin: Origin;
   subject: string;
   actor?: string | undefined;
+  /** The declarations a `consent` offers. */
+  offered?: Readonly<Record<string, unknown>> | undefined;
+  /** The declarations a `withdrawn` lists. */
+  declarations?: readonly string[] | undefined;
 }
 
 /**
  * Says why an event must not be recorded, or `null` if nothing speaks against it.
  *
- * - `granted` and `merged` for a person subject need that person as the actor
- *   (`not_the_data_subject`). An event without an actor is nobody's indication and is refused as
- *   well. An anonymous visitor has no actor.
- * - `granted` for an organisation needs an actor (`actor_required`). Whether the actor is an
+ * - `consent` and `merged` have the origin `gate` or `core` (`origin_not_allowed`).
+ * - `consent` and `merged` for a person subject need that person as the actor
+ *   (`not_the_data_subject`). An anonymous visitor has no actor.
+ * - `consent` for an organisation needs an actor (`actor_required`). Whether the actor is an
  *   authorised representative is the authority check (`hasRequiredAuthority`).
- * - With the declaration at hand (`declaration`; pass `undefined` when the policy version in
- *   force does not have it): `granted` and `withdrawn` need an optional declaration
- *   (`not_optional`) whose owner the subject's kind can consent for (`wrong_party_kind`).
+ * - With the declarations of the policy version in force at hand (`declarations`): every
+ *   declaration a `consent` offers or a `withdrawn` lists must be one of them
+ *   (`unknown_declaration`), optional (`not_optional`), and of an owner the subject's kind can
+ *   consent for (`wrong_party_kind`). For a `consent` the caller passes the declarations of the
+ *   version the record names.
  */
 export function recordRefusal(
   event: RecordedAct,
-  declaration?: { optional: boolean; owner: DataOwner } | undefined,
+  declarations?: readonly { id: string; optional: boolean; owner: DataOwner }[] | undefined,
 ): RecordRefusal | null {
   const kind = subjectKind(event.subject);
-  if (
-    (event.type === "granted" || event.type === "merged") &&
-    kind === "person" &&
-    event.actor !== event.subject
-  ) {
+  const consenting = event.type === "consent" || event.type === "merged";
+  if (consenting && event.origin === "app") return "origin_not_allowed";
+  if (consenting && kind === "person" && event.actor !== event.subject) {
     return "not_the_data_subject";
   }
-  if (event.type === "granted" && kind === "organisation" && event.actor === undefined) {
+  if (event.type === "consent" && kind === "organisation" && event.actor === undefined) {
     return "actor_required";
   }
-  if (declaration !== undefined && (event.type === "granted" || event.type === "withdrawn")) {
-    if (!declaration.optional) return "not_optional";
-    if (kind === undefined || !canConsent(declaration.owner, kind)) return "wrong_party_kind";
+  if (declarations !== undefined && (event.type === "consent" || event.type === "withdrawn")) {
+    const named =
+      event.type === "consent" ? Object.keys(event.offered ?? {}) : (event.declarations ?? []);
+    for (const id of named.toSorted()) {
+      const declaration = declarations.find((entry) => entry.id === id);
+      if (!declaration) return "unknown_declaration";
+      if (!declaration.optional) return "not_optional";
+      if (kind === undefined || !canConsent(declaration.owner, kind)) return "wrong_party_kind";
+    }
   }
   return null;
 }

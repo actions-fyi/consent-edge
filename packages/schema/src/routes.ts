@@ -1,6 +1,6 @@
 /**
- * The route map: every endpoint of the protocol, shared by core and its clients (protocol §9, §8,
- * §11). Paths use `:name` parameters, as Hono does.
+ * The routes: every endpoint of the protocol, shared by core and its clients (protocol §11).
+ * Paths use `:name` parameters, as Hono does.
  */
 
 /** One endpoint. */
@@ -11,7 +11,7 @@ export interface Route {
 
 /** Endpoints core implements. */
 export const ROUTES = {
-  /** Submit a batch of events. Idempotent by event ID (protocol §9). */
+  /** Submit a batch of events that need no proof. Idempotent by event ID (protocol §9). */
   events: { method: "POST", path: "/v1/events" },
   /** Root and the 256 bucket digests (protocol §9). */
   syncRoot: { method: "GET", path: "/v1/sync/root" },
@@ -19,27 +19,34 @@ export const ROUTES = {
   syncBucket: { method: "GET", path: "/v1/sync/buckets/:n" },
   /** All events of one subject (protocol §9). */
   subjectEvents: { method: "GET", path: "/v1/subjects/:subject/events" },
-  /** Current decisions and pending prompts for a subject; query `subject`, `org` (protocol §8). */
-  entitlements: { method: "GET", path: "/v1/entitlements" },
-  /** The same as a signed token (protocol §8). */
-  entitlementsToken: { method: "GET", path: "/v1/entitlements/token" },
-  /** Submit a manifest with its sections (protocol §11). */
-  manifestSubmit: { method: "POST", path: "/v1/apps/:app/manifests" },
-  /** The published manifest and its hash (protocol §11). */
-  manifestCurrent: { method: "GET", path: "/v1/apps/:app/manifests/current" },
-  /**
-   * The manifest a new submission is compared with (protocol §5): the one approved to come into
-   * force last, otherwise the published one. `check` reads it, so that the CLI and core judge a
-   * change against the same base.
-   */
-  manifestBase: { method: "GET", path: "/v1/apps/:app/manifests/base" },
-  /** Approval by the privacy contact (protocol §11). */
-  policyVersionApprove: { method: "POST", path: "/v1/policy-versions/:id/approve" },
-  /**
-   * The policy versions in force for the app: one per document, locale and region. An app reads
-   * it during sync to catch up on a `policy.published` webhook it missed (protocol §11).
-   */
-  policyVersions: { method: "GET", path: "/v1/apps/:app/policy-versions" },
+  /** The middleware reports the `PRIVACY.md` it read from the app (protocol §6). */
+  policyObserved: { method: "POST", path: "/v1/apps/:app/policy/observed" },
+  /** The policy version in force, with its text and the variable values (protocol §6). */
+  policyInForce: { method: "GET", path: "/v1/apps/:app/policy" },
+  /** Every policy version of the app, newest first, without texts (protocol §6). */
+  policyVersions: { method: "GET", path: "/v1/apps/:app/policy/versions" },
+  /** One policy version with its text; `:number` is its number (protocol §6). */
+  policyVersion: { method: "GET", path: "/v1/apps/:app/policy/versions/:number" },
+  /** An administrator writes the policy of a site without the SDK (protocol §6). */
+  policyAuthored: { method: "POST", path: "/v1/apps/:app/policy/authored" },
+  /** The privacy contact approves a version, with the variable values (protocol §6). */
+  policyApprove: { method: "POST", path: "/v1/apps/:app/policy/versions/:number/approve" },
+  /** The privacy contact rejects a version (protocol §6). */
+  policyReject: { method: "POST", path: "/v1/apps/:app/policy/versions/:number/reject" },
+  /** Record a consent with its proof and the middleware's receipt (protocol §7). */
+  consents: { method: "POST", path: "/v1/apps/:app/consents" },
+  /** The proof of one consent record; `:id` is the record's ID (protocol §7). */
+  consentProof: { method: "GET", path: "/v1/apps/:app/consents/:id/proof" },
+  /** The consent state of one party (protocol §7). */
+  consentState: { method: "GET", path: "/v1/apps/:app/subjects/:subject/consent" },
+  /** Merge an anonymous visitor into an account, or learn what to ask first (protocol §7). */
+  merges: { method: "POST", path: "/v1/apps/:app/merges" },
+  /** The middleware reports findings (protocol §12). */
+  findings: { method: "POST", path: "/v1/apps/:app/findings" },
+  /** The middleware reports drift it saw at run time (protocol §12). */
+  drift: { method: "POST", path: "/v1/apps/:app/drift" },
+  /** The middleware forwards Content-Security-Policy reports (protocol §12). */
+  cspReports: { method: "POST", path: "/v1/apps/:app/csp-reports" },
   /**
    * The app reports the status of a data-subject request it works on; `:id` is core's request ID
    * (protocol §11). Core also asks the app (`GET /requests/{id}`), so a lost report is caught up.
@@ -53,11 +60,11 @@ export const ROUTES = {
 export const APP_ROUTES = {
   /** Start an export for a subject. Returns a request ID. */
   export: { method: "POST", path: "/export" },
-  /** Erase a subject's data, or the data of one purpose. */
+  /** Erase a subject's data, or the data of one declaration. */
   erase: { method: "POST", path: "/erase" },
   /** Status, and a download link for exports. */
   request: { method: "GET", path: "/requests/:id" },
-  /** Receives the webhooks `sync.poke`, `policy.published` and `request.created`. */
+  /** Receives the webhooks `sync.poke`, `policy.in_force` and `request.created`. */
   webhook: { method: "POST", path: "/webhooks" },
   /** The app's public keys (protocol §1). */
   jwks: { method: "GET", path: "/.well-known/jwks.json" },

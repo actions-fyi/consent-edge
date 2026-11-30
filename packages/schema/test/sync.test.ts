@@ -19,7 +19,7 @@ const PERSON = "person:example/8841";
 const ORG = "org:example/inst_5512";
 const DEVICE = "device:sub_3kTm";
 
-describe("subjectDigest (§7)", () => {
+describe("subjectDigest (§9)", () => {
   test("fixed vectors: the IDs in written form, sorted, concatenated without separator", async () => {
     expect(await subjectDigest([h("a")])).toBe(
       "sha256:9f447b1b473d359884f2b8541a1ad0b7d194ed59b79e8eee48047ec4830564fd",
@@ -46,7 +46,7 @@ describe("subjectDigest (§7)", () => {
   });
 });
 
-describe("bucketOf (§7)", () => {
+describe("bucketOf (§9)", () => {
   test("fixed vectors: the first byte of the SHA-256 of the subject ID", async () => {
     expect(await bucketOf(PERSON)).toBe(177);
     expect(await bucketOf(ORG)).toBe(79);
@@ -65,7 +65,7 @@ describe("bucketOf (§7)", () => {
   });
 });
 
-describe("bucketDigest (§7)", () => {
+describe("bucketDigest (§9)", () => {
   const pairs = async (): Promise<{ subject: string; digest: Hash }[]> => [
     { subject: PERSON, digest: await subjectDigest([h("a"), h("b")]) },
     { subject: ORG, digest: await subjectDigest([h("a")]) },
@@ -98,7 +98,7 @@ describe("bucketDigest (§7)", () => {
   });
 });
 
-describe("rootDigest (§7)", () => {
+describe("rootDigest (§9)", () => {
   test("fixed vector: 256 empty buckets", async () => {
     const buckets = Array.from({ length: 256 }, () => EMPTY);
     expect(await rootDigest(buckets)).toBe(
@@ -121,7 +121,7 @@ describe("rootDigest (§7)", () => {
   });
 });
 
-describe("computeSyncState (§7)", () => {
+describe("computeSyncState (§9)", () => {
   const events = { [PERSON]: [h("a"), h("b")], [ORG]: [h("a")], [DEVICE]: [h("c")] };
 
   test("fixed vector for three subjects", async () => {
@@ -187,7 +187,7 @@ describe("computeSyncState (§7)", () => {
   });
 });
 
-describe("the compare procedure (§7)", () => {
+describe("the compare procedure (§9)", () => {
   test("equal roots: nothing to do", async () => {
     const state = await computeSyncState({ [PERSON]: [h("a")] });
     expect(diffBuckets(state, { root: state.root, buckets: state.buckets })).toEqual([]);

@@ -15,9 +15,11 @@ export const PROBLEM_CODES = [
   "not_found",
   "conflict",
   "invalid_event",
-  "invalid_manifest",
-  "tier_too_low",
+  "invalid_policy",
+  "invalid_proof",
   "invalid_transition",
+  "consent_required",
+  "declaration_not_offered",
   "rate_limited",
   "internal",
 ] as const;
@@ -36,9 +38,11 @@ export const PROBLEM_DEFAULTS: Readonly<Record<ProblemCode, { status: number; ti
   not_found: { status: 404, title: "Not found" },
   conflict: { status: 409, title: "Conflict" },
   invalid_event: { status: 422, title: "Invalid event" },
-  invalid_manifest: { status: 422, title: "Invalid manifest" },
-  tier_too_low: { status: 422, title: "Declared tier is below the minimum" },
+  invalid_policy: { status: 422, title: "Invalid policy" },
+  invalid_proof: { status: 422, title: "Invalid proof of consent" },
   invalid_transition: { status: 409, title: "Lifecycle transition not allowed" },
+  consent_required: { status: 403, title: "Consent required" },
+  declaration_not_offered: { status: 503, title: "Permission not offered" },
   rate_limited: { status: 429, title: "Too many requests" },
   internal: { status: 500, title: "Internal error" },
 };
@@ -116,4 +120,31 @@ export function isProblem(value: unknown): value is Problem {
  */
 export function withoutReceived(message: string): string {
   return message.replace(/(?: but received|: Received) [\s\S]*$/, "");
+}
+
+/**
+ * The problem with which the middleware refuses an API request for lack of consent (protocol
+ * §12): status 403, the declarations consent is missing for (sorted), and the path of the consent
+ * page.
+ */
+export function consentRequiredProblem(
+  declarations: readonly string[],
+  consentPath: string,
+): Problem {
+  return problem("consent_required", {
+    detail: "The request needs consent that has not been given.",
+    extensions: { declarations: declarations.toSorted(), consent: consentPath },
+  });
+}
+
+/**
+ * The problem with which the middleware fails an API request that needs a permission no
+ * approved policy version offers (protocol §12): status 503 and the declarations (sorted). The
+ * endpoint works once a version that has them is approved.
+ */
+export function declarationNotOfferedProblem(declarations: readonly string[]): Problem {
+  return problem("declaration_not_offered", {
+    detail: "The request needs a permission that no approved policy version offers.",
+    extensions: { declarations: declarations.toSorted() },
+  });
 }

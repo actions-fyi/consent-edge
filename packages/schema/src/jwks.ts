@@ -4,7 +4,14 @@
  */
 import * as v from "valibot";
 import { AuthError } from "./auth-error.ts";
-import { importPublicJwk, jwkAlgorithm, JwksSchema, type Jwk, type Jwks } from "./jwk.ts";
+import {
+  importPublicJwk,
+  jwkAlgorithm,
+  JwksSchema,
+  type Jwk,
+  type Jwks,
+  type JwsAlgorithm,
+} from "./jwk.ts";
 import {
   acceptedAlgorithm,
   checkJwt,
@@ -81,18 +88,16 @@ export function remoteJwks(url: string, fetchFn: FetchLike): () => Promise<Jwks>
 }
 
 /**
- * Verifies a JWT against a key set (protocol §10). The keys are given directly or loaded by an
- * injected function ({@link remoteJwks}).
- *
- * The key is chosen by the header's `kid`; without a `kid`, every key that fits the algorithm is
- * tried. Then `typ`, `exp`, `nbf`, `iss` and `aud` are checked as in `verifyJwt`. Throws
+ * Verifies a compact JWS against a key set and returns its header and payload, without looking
+ * at any claim. The key is chosen by the header's `kid`; without a `kid`, every key that fits the
+ * algorithm is tried. If `options.typ` is given, the header's `typ` must equal it. Throws
  * {@link AuthError}; `unknown_key` when no key in the set fits.
  */
-export async function verifyWithJwks(
+export async function verifyJwsWithJwks(
   token: string,
   source: JwksSource,
-  options: JwtVerifyOptions = {},
-): Promise<{ header: JwsHeader; claims: Record<string, unknown> }> {
+  options: { algorithms?: readonly JwsAlgorithm[]; typ?: string } = {},
+): Promise<{ header: JwsHeader; payload: Uint8Array }> {
   const decoded = decodeJws(token);
   const algorithm = acceptedAlgorithm(decoded.header, options.algorithms);
   const jwks = typeof source === "function" ? await source() : source;
@@ -117,7 +122,31 @@ export async function verifyWithJwks(
     }
   }
   if (!verified) throw new AuthError("bad_signature", "Signature does not verify");
-  const claims = parseClaims(decoded.payload);
-  checkJwt(decoded.header, claims, options);
-  return { header: decoded.header, claims };
+  if (options.typ !== undefined && decoded.header.typ !== options.typ) {
+    throw new AuthError("wrong_type", "The token is of another type");
+  }
+  return { header: decoded.header, payload: decoded.payload };
+}
+
+/**
+ * Verifies a JWT against a key set (protocol §10). The keys are given directly or loaded by an
+ * injected function ({@link remoteJwks}).
+ *
+ * The key is chosen as in {@link verifyJwsWithJwks}. Then `typ`, `exp`, `nbf`, `iss` and `aud`
+ * are checked as in `verifyJwt`. Throws {@link AuthError}; `unknown_key` when no key in the set
+ * fits.
+ */
+export async function verifyWithJwks(
+  token: string,
+  source: JwksSource,
+  options: JwtVerifyOptions = {},
+): Promise<{ header: JwsHeader; claims: Record<string, unknown> }> {
+  const { header, payload } = await verifyJwsWithJwks(
+    token,
+    source,
+    options.algorithms === undefined ? {} : { algorithms: options.algorithms },
+  );
+  const claims = parseClaims(payload);
+  checkJwt(header, claims, options);
+  return { header, claims };
 }

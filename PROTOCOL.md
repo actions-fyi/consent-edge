@@ -1,9 +1,9 @@
 # The consentedge protocol, version 0
 
-This is the protocol as `@consentedge/schema` implements it and as core, the SDK and the CLI speak
-it. It is written so that an independent implementation can interoperate. Where this text and the
-schema package differ, the schema package (`packages/schema/src`) is right and this text has a
-bug.
+This is the protocol as `@consentedge/schema` implements it and as core, the middleware, the SDK
+and the CLI speak it. It is written so that an independent implementation can interoperate. Where
+this text and the schema package differ, the schema package (`packages/schema/src`) is right and
+this text has a bug.
 
 Version 0 is unstable: anything here may change without notice. Changes that alter IDs or digests
 are marked **hash**.
@@ -11,55 +11,65 @@ are marked **hash**.
 Comments in the code cite this document as "protocol §N", and the glossary at its end as
 "glossary".
 
-| §   | Topic                                                | Source in `packages/schema/src`                        |
-| --- | ---------------------------------------------------- | ------------------------------------------------------ |
-| 1   | [Conventions](#1-conventions)                        | `version.ts`, `canonical.ts`, `hash.ts`, `time.ts`     |
-| 2   | [Identifiers](#2-identifiers)                        | `identifiers.ts`, `locale.ts`                          |
-| 3   | [Manifest](#3-manifest)                              | `manifest.ts`, `manifest-validate.ts`, `section.ts`    |
-| 4   | [Tiers](#4-tiers)                                    | `tiers.ts`, `duration.ts`                              |
-| 5   | [Policy versions](#5-policy-versions)                | `policy-version.ts`                                    |
-| 6   | [Events and state](#6-events-and-state)              | `events.ts`, `grant.ts`, `record-rules.ts`             |
-| 7   | [Synchronisation](#7-synchronisation)                | `sync.ts`, `api/events.ts`, `api/sync.ts`              |
-| 8   | [Entitlements](#8-entitlements)                      | `entitlements.ts`, `api/entitlements.ts`               |
-| 9   | [Authentication](#9-authentication)                  | `tokens.ts`, `request-signing.ts`, `jws.ts`, `jwks.ts` |
-| 10  | [Endpoints and webhooks](#10-endpoints-and-webhooks) | `routes.ts`, `api/*.ts`                                |
-| 11  | [Versioning](#11-versioning)                         | `version.ts`                                           |
-|     | [Glossary](#glossary), [Test vectors](#test-vectors) |                                                        |
+| §   | Topic                                                            | Source in `packages/schema/src`                                                       |
+| --- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| 1   | [Conventions](#1-conventions)                                    | `version.ts`, `canonical.ts`, `hash.ts`, `time.ts`, `problem.ts`                      |
+| 2   | [Identifiers](#2-identifiers)                                    | `identifiers.ts`, `locale.ts`                                                         |
+| 3   | [The policy: `PRIVACY.md`](#3-the-policy-privacymd)              | `privacy-md.ts`, `declaration.ts`, `patterns.ts`, `category.ts`, `policy-validate.ts` |
+| 4   | [Templates and rendering](#4-templates-and-rendering)            | `template.ts`, `render.ts`, `own-section.ts`                                          |
+| 5   | [Comparing policies](#5-comparing-policies)                      | `policy-compare.ts`, `tiers.ts`                                                       |
+| 6   | [Policy versions](#6-policy-versions)                            | `policy-version.ts`, `api/policy.ts`                                                  |
+| 7   | [Consent records](#7-consent-records)                            | `events.ts`, `proof.ts`, `grant.ts`, `consent.ts`, `merge.ts`, `record-rules.ts`      |
+| 8   | [Entitlements](#8-entitlements)                                  | `entitlements.ts`, `jurisdiction.ts`, `gpc.ts`, `prompt.ts`, `regions.generated.ts`   |
+| 9   | [Synchronisation](#9-synchronisation)                            | `sync.ts`, `api/events.ts`, `api/sync.ts`                                             |
+| 10  | [Authentication](#10-authentication)                             | `tokens.ts`, `request-signing.ts`, `jws.ts`, `jwks.ts`                                |
+| 11  | [Endpoints and webhooks](#11-endpoints-and-webhooks)             | `routes.ts`, `api/*.ts`                                                               |
+| 12  | [The middleware](#12-the-middleware)                             | `gate.ts`, `enforcement.ts`, `findings.ts`, `consent-page.ts`                         |
+| 13  | [Data paths and the route map](#13-data-paths-and-the-route-map) | `graph.ts`, `route-map.ts`                                                            |
+| 14  | [Versioning](#14-versioning)                                     | `version.ts`                                                                          |
+|     | [Glossary](#glossary), [Test vectors](#test-vectors)             |                                                                                       |
 
-The parties: **core** (one Worker per deployment, holds the records), **apps** (each with its own
-copy of its subjects' events), **CI** (submits an app's manifest) and the **gate** (edge
-middleware; named by the protocol, not built).
+The parties:
+
+| Party          | What it is                                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------------------------ |
+| **App**        | A site or product. It owns its policy and serves it as `PRIVACY.md`. It keeps a copy of its parties' records |
+| **Middleware** | A Worker on the site's routes, in front of the app. It serves the consent page and enforces consent          |
+| **Core**       | One Worker per deployment. It holds the records, the policy versions and the dashboards                      |
+| **CI**         | The static analysis in the app's repository. It talks to nobody: nothing connects a repository to core       |
 
 ## 1. Conventions
 
 **Transport.** HTTPS, JSON bodies in UTF-8.
 
-**Version header.** Every request and response carries `Consentedge-Protocol: 0`. Core requires
-it on requests under `/v1/`; elsewhere (key set, dashboards) it may be absent, but any value
-other than `0` is refused with `unsupported_protocol_version`. The SDK does not accept an answer
-from core without the header, except the key set.
+**Version header.** Every request to core and every response of core carries
+`Consentedge-Protocol: 0`. Core requires it on requests under `/v1/`; elsewhere (key set,
+dashboards) it may be absent, but any value other than `0` is refused with
+`unsupported_protocol_version`.
 
 **Errors** are `application/problem+json` (RFC 9457). `type` is
 `urn:consentedge:problem:<code>`:
 
-| Code                           | Status | Meaning                              |
-| ------------------------------ | ------ | ------------------------------------ |
-| `invalid_request`              | 400    | Malformed request                    |
-| `unsupported_protocol_version` | 400    | Version header missing or not `0`    |
-| `unauthorized`                 | 401    | No acceptable token                  |
-| `forbidden`                    | 403    | Authenticated, not permitted         |
-| `not_found`                    | 404    |                                      |
-| `conflict`                     | 409    |                                      |
-| `invalid_transition`           | 409    | Lifecycle move not allowed (§5)      |
-| `invalid_event`                | 422    | A malformed event in a batch (§7)    |
-| `invalid_manifest`             | 422    | Manifest or submission refused (§10) |
-| `tier_too_low`                 | 422    | Declared tier below the minimum (§4) |
-| `rate_limited`                 | 429    |                                      |
-| `internal`                     | 500    |                                      |
+| Code                           | Status | Meaning                                                                |
+| ------------------------------ | ------ | ---------------------------------------------------------------------- |
+| `invalid_request`              | 400    | Malformed request                                                      |
+| `unsupported_protocol_version` | 400    | Version header missing or not `0`                                      |
+| `unauthorized`                 | 401    | No acceptable token                                                    |
+| `forbidden`                    | 403    | Authenticated, not permitted                                           |
+| `consent_required`             | 403    | The middleware refuses an API request for lack of consent (§12)        |
+| `not_found`                    | 404    |                                                                        |
+| `conflict`                     | 409    |                                                                        |
+| `invalid_transition`           | 409    | Lifecycle move not allowed (§6)                                        |
+| `invalid_event`                | 422    | A malformed event (§7)                                                 |
+| `invalid_policy`               | 422    | Policy content refused (§6)                                            |
+| `invalid_proof`                | 422    | A proof of consent or its receipt does not verify (§7)                 |
+| `rate_limited`                 | 429    |                                                                        |
+| `internal`                     | 500    |                                                                        |
+| `declaration_not_offered`      | 503    | No approved policy version offers a permission the request needs (§12) |
 
-Problems may carry extension members. Core uses `code` (a finer reason), `issues`
-(`[{ path, message }]` for validation errors) and others named with each endpoint. An error
-names where a value was wrong and what was expected, never the value received.
+Problems may carry extension members: `code` (a finer reason), `issues` (for validation errors)
+and others named with each use. An error names where a value was wrong and what was expected,
+never the value received.
 
 **Timestamps** are RFC 3339 in UTC with exactly three fractional digits and the suffix `Z`:
 `2026-11-28T17:00:00.000Z`. Other forms of the same instant are rejected, so string order equals
@@ -72,317 +82,723 @@ characters). Strings are hashed as UTF-8.
 objects, arrays, strings, finite numbers, booleans and `null`; a member whose value is
 `undefined` is left out; lone surrogates are an error.
 
-**Strictness.** Manifests, policy versions and events reject unknown members, so the hashed
-content is exactly what the schema knows. A new optional member needs a release of the schema
-package first (§11).
+**Strictness.** Policies, events, proofs of consent, the graph and the route map reject unknown
+members, so the hashed content is exactly what the schema knows. A new optional member needs a
+release of the schema package first (§14).
 
-**Signatures** are JWS compact serialisations with `alg: EdDSA` (Ed25519). Each party publishes
-its public keys as a JWKS at `/.well-known/jwks.json` (core at its origin, an app under the URL
-it registers). `kid` defaults to the RFC 7638 thumbprint. RS256 is accepted only for tokens of
-external issuers (GitHub Actions, the admin sign-in). A key set is read up to 64 KiB and 32 keys
-and reduced to its public members.
+**Signatures** are JWS compact serialisations with `alg: EdDSA` (Ed25519). Core and each app
+publish their public keys as a JWKS at `/.well-known/jwks.json`; the middleware publishes its
+keys on the site (§12). `kid` defaults to the RFC 7638 thumbprint. RS256 is accepted only for
+tokens of external issuers (the admin sign-in). A key set is read up to 64 KiB and 32 keys and
+reduced to its public members.
+
+**No personal data beyond the ID.** No record, proof, finding or report carries an IP address, a
+user agent or free text. Paths are kept without query strings.
 
 ## 2. Identifiers
 
-| Thing    | Form                                  | Rule                                                                                              |
-| -------- | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| App slug | `example`                             | 1 to 64 of `a-z 0-9 -`, not starting or ending with `-`. `cat` is reserved                        |
-| Subject  | `device:<id>`                         | `<id>`: 1 to 128 of `A-Z a-z 0-9 . _ ~ -`                                                         |
-|          | `person:<app>/<id>`, `org:<app>/<id>` | The kind of an `org:` subject is called `organisation`                                            |
-| Purpose  | `<app>/<name>`                        | `<name>` follows the app slug rule                                                                |
-|          | `cat/<vendor>/<name>`                 | A catalogue purpose; vendor and name follow the app slug rule                                     |
-| Document | `privacy_notice`                      | `[a-z][a-z0-9_]{0,63}`. Well known: `privacy_notice`, `terms`, `processing_agreement`, `data_use` |
-| Locale   | `de`, `en-GB`                         | `[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}`                                                              |
-| Region   | `EU`, `DE`, `US-CA`                   | `[A-Z]{2}(-[A-Z0-9]{1,3})?`                                                                       |
-| Request  | `req_8f3a`                            | 1 to 64 of `A-Z a-z 0-9 _ -`                                                                      |
+| Thing          | Form                                  | Rule                                                                         |
+| -------------- | ------------------------------------- | ---------------------------------------------------------------------------- |
+| App slug       | `example`                             | 1 to 64 of `a-z 0-9 -`, not starting or ending with `-`                      |
+| Subject        | `device:<id>`                         | `<id>`: 1 to 128 of `A-Z a-z 0-9 . _ ~ -`                                    |
+|                | `person:<app>/<id>`, `org:<app>/<id>` | The kind of an `org:` subject is called `organisation`                       |
+| Declaration ID | `performance-tracking`                | The app slug rule. Local to one app's policy. `consentedge` is reserved (§4) |
+| Category ID    | `measurement`, `performance`          | The app slug rule (§3)                                                       |
+| Data item      | `contact.email`                       | Segments of `[a-z][a-z0-9_]*` joined by `.`, at most 128 characters          |
+| Variable name  | `contact.name`                        | Like a data item (§4). `else` is not a name                                  |
+| Locale         | `de`, `en-GB`                         | `[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}`                                         |
+| Region         | `DE`, `US-CA`                         | `[A-Z]{2}(-[A-Z0-9]{1,3})?`                                                  |
+| Request        | `req_8f3a`                            | 1 to 64 of `A-Z a-z 0-9 _ -`                                                 |
 
-The subject character set excludes `@`, so an email address is not a valid ID. Apps with other
-ID characters encode them. Device subjects carry no app; core keeps them per calling app.
+A **party** is a person or an organisation, named by the app's opaque ID, or an anonymous
+visitor. In records a party is called a subject.
+
+- An organisation is a party with authorised members acting for it. A request concerns one
+  party. There is no second, "organisation" party beside a person.
+- An anonymous visitor is a `device` subject: `device:` and 128 random bits in base64url, made
+  by the middleware when the visitor first makes a choice (§12). It is derived from nothing.
+- The subject character set excludes `@`, so an email address is not a valid ID.
+- Device subjects carry no app. Every event names its app (§7).
 
 In URL paths identifiers are percent-encoded (`person%3Aexample%2F8841`).
 
-## 3. Manifest
+## 3. The policy: `PRIVACY.md`
 
-A manifest is an app's declarations at one commit. Its hash is the hash of its canonical form.
+An app's policy is one Markdown file. The app serves it (§12); nothing else publishes it. A site
+without the SDK has its policy written in the admin dashboard, in the same format.
 
-```json
-{
-  "v": 0,
-  "app": "example",
-  "commit": "4f1c2ab",
-  "purposes": [
-    {
-      "id": "example/ai-summaries",
-      "class": "confidential",
-      "owner": "organisation",
-      "instrument": "confidentiality_terms",
-      "optional": true,
-      "revision": 2,
-      "data": { "repo.commit_titles": ["use", "share"], "repo.summary": ["store"] },
-      "recipients": ["anthropic"],
-      "retention": "P90D",
-      "routes": ["/api/summaries/*"],
-      "cookies": [],
-      "section": { "path": "sections/ai-summaries.md", "hash": "sha256:…" }
-    }
-  ],
-  "stores": [
-    {
-      "id": "d1:summaries",
-      "subjectKey": "installation_id",
-      "items": { "repo.summary": ["example/ai-summaries"] },
-      "derivedFrom": ["github:commits"]
-    }
-  ],
-  "lowering": [{ "processor": "stats.count-users", "to": "aggregate", "reason": "Count only" }],
-  "features": [{ "id": "summaries", "purposes": ["example/ai-summaries"] }]
-}
+The file renders as normal Markdown anywhere: everything consentedge reads is in HTML comments.
+A **declaration** is the unit of consent. Its definition is in a comment; the text between that
+comment and the end marker is the block the user reads and consents to.
+
+### Syntax
+
+The file is read line by line. Lines end with `LF`, `CR LF` or `CR`. A byte order mark at the
+start is ignored. The file has at most 1 000 000 characters.
+
+A **marker** is a whole line, with no leading whitespace; trailing spaces and tabs are ignored.
+Markers are recognised wherever they stand, also inside a Markdown code block.
+
+| Marker line                         | Meaning                                              |
+| ----------------------------------- | ---------------------------------------------------- |
+| `<!-- consentedge:policy`           | Opens the header comment. Once, before anything else |
+| `<!-- consentedge:declaration`      | Opens the comment of a declaration                   |
+| `-->`                               | Closes a header or declaration comment               |
+| `<!-- /consentedge:declaration -->` | Ends the text block of a declaration                 |
+
+Inside a comment each line is `name: value`. Names are lowercase with `-`. Empty lines and lines
+starting with `#` are ignored. A line may not contain `<!--` or `-->`. Any other line that starts
+with `<!-- consentedge:` or `<!-- /consentedge:` is an error. Other HTML comments are text.
+
+Everything outside the comments and blocks is the policy's free text. Declarations do not nest.
+
+**Header attributes**
+
+| Name       | Value                                                 | Needed              |
+| ---------- | ----------------------------------------------------- | ------------------- |
+| `app`      | The app slug                                          | yes                 |
+| `locale`   | The locale of the text                                | yes                 |
+| `category` | `<id> = <base category>`, then optionally `"<label>"` | no; may be repeated |
+
+**Declaration attributes**
+
+| Name           | Value                                                                  | Needed, default                      |
+| -------------- | ---------------------------------------------------------------------- | ------------------------------------ |
+| `id`           | Declaration ID                                                         | yes                                  |
+| `revision`     | Whole number from 1. Raised by a breaking change (§5)                  | no; `1`                              |
+| `optional`     | `true` or `false`. Optional means: needs consent                       | yes                                  |
+| `owner`        | `person`, `organisation` or `public`. Data has exactly one owner       | yes                                  |
+| `category`     | Category ID                                                            | when optional; otherwise `necessary` |
+| `jurisdiction` | List of jurisdiction selectors: where the declaration applies          | no; everywhere                       |
+| `depends-on`   | List of declaration IDs                                                | no                                   |
+| `data`         | `<data item> = <operation>, …`. One line per item                      | no                                   |
+| `recipients`   | List of names: `[a-z0-9][a-z0-9._-]*`, at most 128 characters          | no                                   |
+| `hosts`        | List of host patterns: outbound hosts                                  | no                                   |
+| `scripts`      | List of script patterns: script sources                                | no                                   |
+| `retention`    | ISO 8601 duration with whole components, e.g. `P90D`. Absent: no limit | no                                   |
+| `cookies`      | List of name patterns for cookie names                                 | no                                   |
+| `storage`      | List of name patterns for local-storage keys                           | no                                   |
+
+Lists are separated by commas; spaces around entries are ignored. A list attribute may be
+repeated; the entries add up. An entry may not appear twice. Every other attribute appears at
+most once. Operations are `collect`, `store`, `use`, `share`.
+
+### Example
+
+```markdown
+<!-- consentedge:policy
+app: example
+locale: en
+category: performance = measurement "Performance"
+-->
+
+# Privacy policy
+
+Example Ltd runs this site. Questions go to {{contact.name}} at {{contact.email}}.
+
+<!-- consentedge:declaration
+id: account
+revision: 1
+optional: false
+owner: person
+data: account.email = collect, store, use
+retention: P2Y
+cookies: session
+-->
+
+## Your account
+
+We keep your email address to sign you in.
+
+<!-- /consentedge:declaration -->
+
+<!-- consentedge:declaration
+id: performance-tracking
+revision: 2
+optional: true
+owner: person
+category: performance
+jurisdiction: EU, US-CA
+depends-on: account
+data: usage.page_views = collect, use
+recipients: example-analytics
+hosts: *.analytics.example
+scripts: cdn.analytics.example/tag/*.js
+retention: P90D
+cookies: _perf_*
+storage: perf.*
+-->
+
+## Performance measurement
+
+We measure which pages are used.
+
+{{#if jurisdiction US-CA}}
+California residents can also opt out of the sale of this data.
+{{/if}}
+
+<!-- /consentedge:declaration -->
 ```
 
-| Member                  | Required | Type and rule                                                                                                                    |
-| ----------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `v`                     | yes      | `0`                                                                                                                              |
-| `app`                   | yes      | App slug                                                                                                                         |
-| `commit`                | yes      | 7 to 64 lowercase hex digits                                                                                                     |
-| `purposes`              | yes      | Array, may be empty                                                                                                              |
-| `purposes[].id`         | yes      | Purpose ID                                                                                                                       |
-| `purposes[].class`      | yes      | `personal`, `confidential`, `public`                                                                                             |
-| `purposes[].owner`      | yes      | `person`, `organisation`, `public`                                                                                               |
-| `purposes[].instrument` | yes      | `consent`, `contract`, `legitimate_interest`, `legal_obligation`, `processor_agreement`, `confidentiality_terms`, `source_terms` |
-| `purposes[].optional`   | yes      | Boolean                                                                                                                          |
-| `purposes[].revision`   | yes      | Integer ≥ 1                                                                                                                      |
-| `purposes[].data`       | yes      | Data item → non-empty list of distinct operations (`collect`, `store`, `use`, `share`)                                           |
-| `purposes[].recipients` | yes      | Distinct names, may be empty                                                                                                     |
-| `purposes[].retention`  | no       | ISO 8601 duration with integer components (`P90D`, `P1Y6M`, `PT12H`)                                                             |
-| `purposes[].routes`     | no       | Paths starting with `/`, at most 256 characters                                                                                  |
-| `purposes[].cookies`    | no       | Cookie names                                                                                                                     |
-| `purposes[].section`    | no       | `{ path, hash, regions?, locale? }`                                                                                              |
-| `stores`                | yes      | Array, may be empty                                                                                                              |
-| `stores[].id`           | yes      | `<kind>:<name>`, e.g. `d1:summaries`                                                                                             |
-| `stores[].subjectKey`   | no       | Name of the column or key that holds the subject                                                                                 |
-| `stores[].items`        | yes      | Data item → non-empty list of distinct purpose IDs                                                                               |
-| `stores[].derivedFrom`  | no       | Non-empty list of distinct store IDs                                                                                             |
-| `lowering`              | yes      | Array of `{ processor, to, reason }`, may be empty. `reason` is 1 to 500 characters                                              |
-| `features`              | no       | Array of `{ id, purposes }`; `purposes` is non-empty and distinct                                                                |
+### The parsed model
 
-Formats: a data item is dot-separated lowercase segments (`contact.email`). Recipient,
-processor, feature and lowering target names are lowercase with `. _ -`. `lowering[].to` is an
-uninterpreted name. All names are at most 128 characters. **hash**
+`parsePrivacyMd` returns the policy, or every error with its line. The model:
 
-**Sections.** A section is the legal text of one purpose. Its hash is the SHA-256 of the text
-after normalisation, in this order: Unicode NFC; `CR LF` and lone `CR` become `LF`; spaces and
-tabs before each `LF` and at the end are removed; all `LF` at the end are removed. Other Unicode
-spaces are kept. **hash** A section may carry `regions` and `locale`; without them it matches
-all. A purpose has one section, so the manifest cannot hold two language variants of one
-purpose's text.
+```
+Policy = { v: 0, app, locale,
+           categories: [{ id, base, label? }],              the added categories, in file order
+           body: [{ text } | { declaration: id }, …],        in document order
+           declarations: [Declaration, …] }                  in document order
+Declaration = { id, revision, optional, owner, category,
+                jurisdiction, dependsOn, data: { item: [operation] },
+                recipients, hosts, scripts, retention?, cookies, storage,
+                text }
+```
 
-**Rules** (`validateManifest`). Errors make the manifest invalid; warnings do not.
+- Every list of a declaration is sorted ascending by code unit, and so are the operations of
+  each data item. `category` is always present. **hash**
+- A run of free text becomes one `{ text }` part; a run that is empty after normalisation is
+  dropped.
+- `formatPrivacyMd` writes a policy back as a file. Parsing the result gives the same policy.
 
-| Code                                                                              | Severity | Rule                                                                                              |
-| --------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------- |
-| `schema`                                                                          | error    | The shape above                                                                                   |
-| `duplicate_purpose`, `duplicate_store`, `duplicate_lowering`, `duplicate_feature` | error    | An ID appears twice                                                                               |
-| `foreign_purpose`                                                                 | error    | A purpose is neither `<app>/…` of the manifest's app nor `cat/…`                                  |
-| `unknown_purpose`                                                                 | error    | A store item or a feature names an undeclared purpose                                             |
-| `consent_without_section`                                                         | error    | A `consent` purpose of the app names no section. Catalogue purposes are exempt                    |
-| `derived_from_self`, `derivation_cycle`                                           | error    | A store derives from itself, directly or through others                                           |
-| `purpose_not_permitted_for_source`                                                | error    | A derived store's purposes must each be permitted for every source (below)                        |
-| `undeclared_source`                                                               | warning  | A `derivedFrom` entry is not a declared store; the rule above is not checked for it               |
-| `item_not_stored_by_purpose`                                                      | warning  | A store item names a purpose whose `data` does not list that item with `store`                    |
-| `stored_without_retention`                                                        | warning  | A purpose stores data (a `store` operation, or a store item names it) and declares no `retention` |
+**Text normalisation**, applied to every text before it is hashed, stored or rendered, in this
+order: Unicode NFC; `CR LF` and lone `CR` become `LF`; spaces and tabs before each `LF` and at
+the end are removed; all `LF` at the start and at the end are removed. **hash**
 
-A store is derived when it has `derivedFrom`. Its purposes are all purposes its items name. A
-purpose is permitted for a source when the source is a store declared in the same manifest and
-at least one of that store's items names the purpose.
+### Categories
 
-## 4. Tiers
+A category groups declarations on user-facing pages and says how a declaration behaves for
+regional rules and Global Privacy Control (§8).
 
-A change between two manifests has a minimum tier: `editorial` < `additive` < `breaking`. The
-author declares a tier; a check fails if the declared tier is below the minimum
-(`computeMinimumTier(previous, next, { history })`). `previous` is `null` when nothing was
-published; every purpose is then new.
+- The base set is `necessary`, `functionality`, `experience`, `measurement`, `marketing`.
+- A policy may add categories in its header. An added category names the base category it
+  behaves like, and optionally the label it is shown under.
+- Categories are shown in the order of the base set, each base category followed by the added
+  ones that behave like it.
 
-| Change to a purpose                                                                                      | Minimum tier                              | Reason code                      |
-| -------------------------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------- |
-| Section text changed (the hash differs)                                                                  | editorial                                 | `section_text_changed`           |
-| Narrowed: recipient, data item, operation or cookie removed; retention shortened; required made optional | editorial                                 | `declaration_narrowed`           |
-| Routes, section path, locale or regions changed; retention rewritten to the same length                  | editorial                                 | `declaration_detail_changed`     |
-| Purpose removed                                                                                          | editorial                                 | `purpose_removed`                |
-| Recipient added                                                                                          | additive; breaking on a `consent` purpose | `recipient_added`                |
-| Data item added                                                                                          | additive; breaking on a `consent` purpose | `data_item_added`                |
-| Operation added to an item                                                                               | additive; breaking on a `consent` purpose | `operation_added`                |
-| Cookie added                                                                                             | additive; breaking on a `consent` purpose | `cookie_added`                   |
-| A store newly keeps an item for the purpose, and the purpose did not declare storing it                  | additive; breaking on a `consent` purpose | `stored_item_added`              |
-| Purpose added (never published before)                                                                   | additive                                  | `purpose_added`                  |
-| Instrument changed                                                                                       | breaking                                  | `instrument_changed`             |
-| `class` or `owner` changed                                                                               | breaking                                  | `class_changed`, `owner_changed` |
-| Optional made required                                                                                   | breaking                                  | `optional_made_required`         |
-| Retention lengthened                                                                                     | breaking                                  | `retention_lengthened`           |
-| Revision raised                                                                                          | breaking                                  | `revision_raised`                |
-| Purpose declared again after it was removed                                                              | breaking                                  | `purpose_readded`                |
+### Patterns
 
-Features: a new feature (`feature_added`) or a feature that needs a further purpose
-(`feature_extended`) is additive; a removed one (`feature_removed`) is editorial. Store changes
-other than `stored_item_added` do not move the tier. No change gives `editorial` with no
+**Name patterns** (cookie names, storage keys) are simple globs.
+
+| Rule        | Detail                                                                                  |
+| ----------- | --------------------------------------------------------------------------------------- |
+| Characters  | 1 to 128 printable ASCII characters (U+0021 to U+007E) other than `,`                   |
+| Wildcard    | `*` matches any sequence of UTF-16 code units, also the empty one                       |
+| Shape       | Two `*` never stand next to each other. At least one character is not `*`               |
+| Matching    | The whole name must match. Comparison is by code unit: case matters, nothing is decoded |
+| Specificity | The number of characters that are not `*`                                               |
+
+**Host patterns** (outbound hosts) are exact or leading-wildcard.
+
+| Rule        | Detail                                                                                                                                                            |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Exact       | A lowercase DNS name: labels of `a-z 0-9 -` (1 to 63, not starting or ending with `-`), at most 253 characters                                                    |
+| Wildcard    | `*.` followed by such a name. No `*` anywhere else                                                                                                                |
+| Not         | No scheme, port, path or IP address                                                                                                                               |
+| Host        | Before matching a host is lower-cased and loses its port and one final dot. An IP address matches nothing                                                         |
+| Matching    | An exact pattern matches the equal host only. `*.example.com` matches every subdomain at any depth (`a.example.com`, `a.b.example.com`), not `example.com` itself |
+| Specificity | Exact patterns before wildcard patterns; then the longer name                                                                                                     |
+
+**Script patterns** (script sources) have three forms.
+
+| Form                            | Matches                                                      |
+| ------------------------------- | ------------------------------------------------------------ |
+| `<host pattern>`                | Every script of a matching host other than the page's origin |
+| `<host pattern>/<path pattern>` | The scripts of such a host whose path matches                |
+| `/<path pattern>`               | The scripts of the page's own origin whose path matches      |
+
+The path pattern, with its leading `/`, is a name pattern matched against the whole path of the
+script's URL; `*` also matches `/`. It has no `?` and no `#`: query and fragment are not looked
+at. A script whose URL is not `http:` or `https:` matches nothing.
+
+**Jurisdiction selectors** say where a declaration applies (§8): `EU`, `EEA`, a country
+(`DE`, ISO 3166-1 alpha-2) or a region (`US-CA`, ISO 3166-2). `UK` is refused; the code is `GB`.
+
+### Rules
+
+`validatePolicy` checks them; `parsePrivacyMd` reports them with lines.
+
+| Code                                  | Rule                                                                        |
+| ------------------------------------- | --------------------------------------------------------------------------- |
+| `duplicate_declaration`               | Declaration IDs are unique                                                  |
+| `reserved_declaration`                | No declaration has the ID `consentedge`                                     |
+| `unknown_dependency`                  | `depends-on` names declarations of the policy                               |
+| `self_dependency`, `dependency_cycle` | Dependencies are acyclic                                                    |
+| `required_depends_on_optional`        | A required declaration does not depend on an optional one                   |
+| `dependency_owner_mismatch`           | Optional declarations that depend on each other have the same owner         |
+| `dependency_jurisdiction`             | A declaration applies only where the declarations it depends on apply       |
+| `public_optional`                     | A declaration about public data is not optional: nobody could consent to it |
+| `optional_without_text`               | An optional declaration has a text block                                    |
+| `unknown_category`                    | A category is a base category or added by the policy                        |
+| `reserved_category`                   | An added category does not take the ID of a base category                   |
+| `optional_necessary`                  | An optional declaration is not in a category that behaves like `necessary`  |
+| `invalid_template`                    | Every tag of the template language is well-formed (§4)                      |
+| `body_*`, `declaration_not_in_body`   | Each declaration has exactly one place in the body                          |
+
+Syntax errors have their own codes: `too_long`, `missing_header`, `header_not_first`,
+`duplicate_header`, `unterminated_comment`, `unterminated_declaration`, `nested_marker`,
+`unexpected_end_marker`, `unknown_marker`, `invalid_line`, `unknown_attribute`,
+`duplicate_attribute`, `missing_attribute`, `invalid_value`.
+
+### Hashes
+
+| Hash            | Input **hash**                                                                                       |
+| --------------- | ---------------------------------------------------------------------------------------------------- |
+| Block hash      | SHA-256 over the UTF-8 bytes of the normalised text of a declaration's block, or of a free-text part |
+| Definition hash | The canonical hash of the declaration without `text`: the members above, lists sorted                |
+| Root            | The canonical hash of the object below                                                               |
+
+```
+{ "v": 0, "app": …, "locale": …,
+  "categories": { <id>: { "base": …, "label": … (if any) }, … },
+  "body": [ { "text": <block hash> } | { "declaration": <id> }, … ],      in document order
+  "declarations": { <id>: { "definition": <hash>, "block": <hash> }, … } }
+```
+
+Texts are hashed as written: variables are not filled and conditions are not decided. The root
+changes with any change to a text, a definition, an added category, the order of the parts, the
+app or the locale. It does not change with formatting of the comments.
+
+A **declaration snapshot** is the canonical definition with `block`, the block hash. Lock files
+and policy versions keep snapshots, not texts.
+
+## 4. Templates and rendering
+
+### Template language
+
+Policy text may contain tags.
+
+| Tag                                                          | Meaning                                                                                 |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `{{name.path}}`                                              | A variable. Spaces and tabs inside the braces are ignored                               |
+| `{{#if jurisdiction A, B}}` … `{{else}}` … `{{/if}}`         | The first part where a selector covers the visitor's jurisdiction, the second elsewhere |
+| `{{#unless jurisdiction A, B}}` … `{{else}}` … `{{/unless}}` | The reverse                                                                             |
+| `\{{`                                                        | A literal `{{`                                                                          |
+
+- Selectors are separated by commas, spaces or tabs. `{{else}}` is optional. Conditions do not
+  nest. This is localisation, not translation: the text says what applies to this visitor.
+- A condition tag that stands alone on its line takes the line with it. Where a condition was
+  decided, runs of more than one empty line are reduced to one.
+- Any other `{{` is malformed. A policy with a malformed tag is invalid (`invalid_template`).
+
+**Variables are filled only by consentedge**, from deployment settings, when an approved version
+is served. The values are part of what is approved (§6). The CLI does not resolve variables, and
+contact details are never in the repository.
+
+- A value has at most 2000 characters and no control characters other than `LF`.
+- Filling is one pass: a value is inserted as it is and not scanned again.
+- `policyVariables` lists the variables a policy uses, in every branch.
+- A variable without a value is never rendered empty. `renderTemplate` leaves it as written and
+  lists it; `renderPolicy` renders nothing and returns the missing names.
+
+### `renderPolicy`
+
+`renderPolicy(policy, { variables, jurisdiction, party?, rights? })` returns the served
+Markdown and a structured view. It makes no HTML.
+
+- Every text is rendered for the jurisdiction. Only variables of kept branches are needed.
+- A declaration whose jurisdiction does not cover the visitor's is left out.
+- With `party`, each optional block is followed by `**Your choice:** <state>`, in German for a
+  `de` locale and in English otherwise. A declaration that Global Privacy Control refuses says
+  so.
+- The Markdown is the parts in document order, separated by one empty line, ending with one
+  `LF`. It has no consentedge comments.
+- The view has `parts` (text, declaration, rights, in document order) and `categories`: the
+  declarations that apply in the jurisdiction, grouped by category, each with `id`, `revision`,
+  `optional`, `owner`, `category`, `dependsOn`, its rendered `markdown`, its `choice` and
+  `gpcRefused`. A category has `id`, `base` and a `label`.
+
+Values are inserted as they are. Whoever turns the Markdown into HTML treats it as untrusted.
+
+**Rights section.** `rights` is a function from the jurisdiction and the policy's locale to the
+Markdown of a section that states the rights people have there, or `null`. It is rendered after
+the policy's own parts and before consentedge's own section. The schema package ships no such
+texts.
+
+### consentedge's own section
+
+consentedge adds one section to every policy it serves: `withConsentedgeSection(policy)` appends
+a required declaration with the reserved ID `consentedge`.
+
+| Member     | Value                                                                                         |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `revision` | `CONSENTEDGE_SECTION_VERSION`, now `1`. Raised with any change to the text or the declaration |
+| `category` | `necessary`; applies everywhere                                                               |
+| `data`     | `consent.party_id`, `consent.records`, `consent.interaction_trace`, `consent.identity_link`   |
+| `cookies`  | `__Host-consentedge*`, `consentedge*`                                                         |
+| `text`     | A constant text, in German for `de` locales and in English otherwise, without variables       |
+
+The text covers the opaque IDs, the consent records, the proof of consent (the interaction on
+the consent page, kept as proof, with no IP address and no user agent) and identity merge. The
+policy that is hashed and versioned is the one without this section; a policy version records
+the section version it is served with.
+
+## 5. Comparing policies
+
+`compareDeclarations` compares the snapshots of two policies and classifies the change of each
+declaration. `comparePolicies` adds the free text. A change is `unchanged` or has a **tier**:
+`editorial`, `additive`, `breaking`. The tier of a policy change is the heaviest tier of its
 reasons.
 
-Details:
+| Change to a declaration                                                                                                                       | Tier                                       | Code                                                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Text of the block                                                                                                                             | editorial                                  | `text_changed`                                                                                                                                                         |
+| Something removed: a recipient, host, script, pattern, data item, operation; shorter retention; narrower jurisdiction; required made optional | editorial                                  | `declaration_narrowed`                                                                                                                                                 |
+| Dependencies; retention written differently                                                                                                   | editorial                                  | `declaration_detail_changed`                                                                                                                                           |
+| The declaration is gone                                                                                                                       | editorial                                  | `declaration_removed`                                                                                                                                                  |
+| A recipient, host, script pattern, data item, operation, cookie or storage pattern added; wider jurisdiction                                  | additive if required, breaking if optional | `recipient_added`, `host_added`, `script_pattern_added`, `data_item_added`, `operation_added`, `cookie_pattern_added`, `storage_pattern_added`, `jurisdiction_widened` |
+| A new declaration                                                                                                                             | additive                                   | `declaration_added`                                                                                                                                                    |
+| Another category, or an added category that now behaves like another base                                                                     | additive                                   | `category_changed`                                                                                                                                                     |
+| Owner changed; optional made required; retention lengthened or its limit removed                                                              | breaking                                   | `owner_changed`, `optional_made_required`, `retention_lengthened`                                                                                                      |
+| Revision raised                                                                                                                               | breaking                                   | `revision_raised`                                                                                                                                                      |
+| A declaration that was in force before comes back                                                                                             | breaking                                   | `declaration_readded`                                                                                                                                                  |
 
-- "On a `consent` purpose" is decided by the instrument in the **new** manifest.
-- Retention is compared in seconds; a year is 365 days, a month 30 days. No `retention` means no
-  limit: removing it is lengthening, adding it is narrowing.
-- `history` maps each purpose to the highest revision it ever had in a published manifest,
-  including purposes no manifest declares any more. A purpose that is not in `previous` but in
-  `history` is `purpose_readded`.
-- A lowering processor that is new, or whose `to` changed, is listed for review
-  (`review.loweringProcessors`). It does not move the tier.
+Free text outside the blocks, the order of the parts, the locale and labels are editorial.
 
-**Revision rules.** Violations are errors and fail the check whatever the declared tier:
+**Revision rules.** A violation is an error; a version with errors is not approved.
 
-| Code                                      | Rule                                                                       |
-| ----------------------------------------- | -------------------------------------------------------------------------- |
-| `breaking_without_revision`               | A breaking change to a purpose must raise its revision                     |
-| `revision_raised_without_breaking_change` | A revision is raised only by a breaking change                             |
-| `revision_decreased`                      | A revision never decreases                                                 |
-| `revision_not_above_history`              | A purpose declared again must start above the highest revision it ever had |
-| `app_mismatch`                            | The two manifests belong to different apps                                 |
+| Code                                      | Rule                                                             |
+| ----------------------------------------- | ---------------------------------------------------------------- |
+| `breaking_without_revision`               | A breaking change raises the declaration's revision              |
+| `revision_raised_without_breaking_change` | Nothing else raises it                                           |
+| `revision_decreased`                      | A revision never decreases                                       |
+| `revision_not_above_history`              | A declaration that comes back starts above every revision it had |
+| `app_mismatch`                            | Both policies belong to the same app                             |
 
-A revision may rise by more than one. A new purpose may start at any revision.
+The result also lists `askAgain`: the optional declarations whose change is breaking. Grants for
+them read `outdated` (§7).
 
-**Effects.** An editorial change prompts nobody. An additive or breaking change to a document
-causes a notice prompt until the subject has seen a version from then on (`noticeFrom`, §10). A
-breaking change to a purpose raises its revision, so grants for the old revision read `outdated`
-(§6) as soon as the manifest is in force. A breaking version of a document raises the document's
-revision, so acceptances must be repeated (§8).
+## 6. Policy versions
 
-## 5. Policy versions
+Core keeps every content of an app's policy it has seen. Nothing is ever discarded.
 
-A policy version is an immutable snapshot of one document for one locale and region. Its ID is
-the hash of its canonical form.
+- A version is created when the middleware reports a `PRIVACY.md` (`source: "served"`) or an
+  administrator writes one (`source: "authored"`), and the content's root differs from the root
+  of the app's latest version. Content that comes back after something else is a new version.
+- Core gives it the next number: 1, 2, 3, … per app.
+- Core compares it with the version in force (§5) and records the tier.
 
-```json
-{
-  "v": 0,
-  "document": "privacy_notice",
-  "locale": "de",
-  "region": "EU",
-  "sections": ["sha256:…", "sha256:…"],
-  "manifest": "sha256:…",
-  "catalogue": "9c2e1d0",
-  "effectiveAt": "2026-12-01T00:00:00.000Z"
-}
+```
+PolicyVersion = { v: 0, app, number, source: "served" | "authored", locale,
+                  root,                       the root hash, without consentedge's own section
+                  categories,                 the added categories
+                  declarations: [snapshot],   sorted by ID
+                  ownSection,                 the version of consentedge's own section
+                  variables: { name: value } | null,    the values approved with it
+                  state, tier, comparedWith: number | null,
+                  createdAt, approvedAt | null, effectiveAt | null }
 ```
 
-`sections` is non-empty and lists section hashes in document order. `catalogue` (a commit, 7 to
-64 hex digits) is optional. `effectiveAt` is part of the hashed content.
+The text is kept beside the version (`PolicyVersionRecord = { version, content }`).
 
-**Lifecycle.** `pending → approved → published`, or `pending → rejected`. An approved version
-cannot be rejected; `published` and `rejected` are final. An approved version is due for
-publication when `effectiveAt` is not after now.
+**Lifecycle**
 
-**Document revision.** Each document of an app has a revision counter, kept by core beside the
-policy version and outside its hashed content. It starts at 1 and rises by one when a version of
-tier `breaking` for that document is published. `accepted` events name it, and entitlements
-compare against it (§8).
+| From             | To           | When                                                                     |
+| ---------------- | ------------ | ------------------------------------------------------------------------ |
+| `pending`        | `approved`   | The privacy contact approves it, with a value for every variable it uses |
+| `pending`        | `rejected`   | The privacy contact rejects it                                           |
+| `approved`       | `in_force`   | `effectiveAt` has come                                                   |
+| any of the three | `superseded` | A later version takes its place                                          |
 
-**What core adds** (not part of the hashed object, but visible in the API):
+A version starts as `pending`: observed or authored, and waiting. `rejected` and `superseded`
+are final. Until a new version is in force, the previous one stays in force and the app keeps
+working with existing permissions (§12).
 
-- The versions one submission creates are a batch. A batch is published as a whole, in one
-  transaction, once all its versions are approved and `effectiveAt` has come. Rejecting one
-  version rejects the pending rest of its batch.
-- All versions of one document in a batch share one tier and one revision.
-- A new submission rejects the app's other pending versions as superseded.
+## 7. Consent records
 
-## 6. Events and state
+Records are **events**: immutable, strict, identified by the hash of their canonical content.
 
-An event is an immutable record. Its `id` is the hash of its canonical form without the `id`
-member. **hash**
+### Events
 
-```json
-{
-  "v": 0,
-  "type": "granted",
-  "subject": "person:example/8841",
-  "actor": "person:example/8841",
-  "authority": ["consent.manage"],
-  "purpose": "example/newsletter",
-  "revision": 1,
-  "section": "sha256:…",
-  "policy": "sha256:…",
-  "occurredAt": "2026-11-28T17:00:00.000Z",
-  "origin": "app",
-  "context": { "locale": "de", "region": "DE" }
-}
+Common members:
+
+| Member               | Value                                                                                                                         |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `v`                  | `0`                                                                                                                           |
+| `type`               | One of the six below                                                                                                          |
+| `app`                | The app slug. Person and organisation IDs in `subject` and `actor` belong to it                                               |
+| `subject`            | The party                                                                                                                     |
+| `actor`, `authority` | The person who acted and the scopes held (`consent.manage`, `data.request`). Only together. Absent for a device               |
+| `occurredAt`         | Timestamp                                                                                                                     |
+| `origin`             | Who recorded it: `app`, `core` or `gate` (the middleware)                                                                     |
+| `context`            | Optional: `{ locale?, region?, gpc? }`. The locale served, the place resolved, and whether the request carried the GPC signal |
+
+| `type`              | Further members                                                     |
+| ------------------- | ------------------------------------------------------------------- |
+| `consent`           | `version`, `policy`, `offered`, `granted`, `proof`                  |
+| `withdrawn`         | `declarations`: the declaration IDs withdrawn, sorted, at least one |
+| `merged`            | `from` (a device subject), `carried`                                |
+| `request_export`    | `request`, `deadline`                                               |
+| `request_erasure`   | `request`, `deadline`; optional `declaration`                       |
+| `request_completed` | `request`                                                           |
+
+A **`consent`** is one act on a page that asks:
+
+| Member    | Value                                                                                                                                                                 |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version` | The number of the policy version the party saw                                                                                                                        |
+| `policy`  | Its root hash                                                                                                                                                         |
+| `offered` | `{ <declaration ID>: { revision, block } }`: every optional declaration the page offered, with its revision and the hash of its text block. At least one, at most 256 |
+| `granted` | The offered declarations the party allowed, sorted. An offered declaration that is not granted is declined                                                            |
+| `proof`   | The hash of the proof of consent                                                                                                                                      |
+
+The record does not hold the text. The cached policy versions supply it.
+
+A **`withdrawn`** is its own record. A **`merged`** is recorded for a person; `carried` is
+`{ <declaration ID>: { revision, version, policy, block, consent, givenAt } }`: the grants taken
+over from the visitor, with the ID and time of the visitor's consent record.
+
+**Event ID.** The canonical hash of the event without `id`. **hash**
+
+**Authority.** An actor needs `consent.manage` for `consent`, `withdrawn` and `merged`, and
+`data.request` for `request_export` and `request_erasure`. Authority is the app's assertion.
+
+**Who may record what** (`recordRefusal`):
+
+| Refusal                | Rule                                                                                                                   |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `origin_not_allowed`   | `consent` and `merged` have the origin `gate` or `core`. An app cannot record consent                                  |
+| `not_the_data_subject` | `consent` and `merged` for a person need that person as the actor. An organisation never consents for a private person |
+| `actor_required`       | `consent` for an organisation needs an actor: a representative                                                         |
+| `unknown_declaration`  | The declarations named are in the policy version                                                                       |
+| `not_optional`         | They are optional                                                                                                      |
+| `wrong_party_kind`     | The subject's kind can consent for the declaration's owner (§8)                                                        |
+
+### Proof of consent
+
+The proof is the act of consenting, recorded by the page that asked. It is kept **beside** the
+record, and the record names it by its hash.
+
+Why beside:
+
+- A trace can be 32 KiB. Events are exchanged in sync with every app (§9) and kept in the app's
+  local store. Apps need the choices, not the trace.
+- The event ID covers the proof's hash, so the proof cannot be exchanged, and one signature over
+  the record covers the trace.
+- The proof is kept as long as the record and erased with it. A hash that remains proves
+  nothing about the person.
+
+```
+ConsentProof = { v: 0,
+  surface: "consent_page" | "merge_prompt" | "portal",
+  trace,                         the interaction, encoded
+  dropped,                       samples removed to make the trace fit
+  summary: { durationMs, samples, pointerMoves, touchMoves, scrolls, keys,
+             longestGapMs, maxScrollY, inputs: ["keyboard" | "pointer" | "touch"] },
+  viewport: { width, height },   CSS pixels
+  policyEnd: number | null,      page coordinate where the policy ends and the buttons begin
+  endReached: boolean,           proof of read
+  button: { id, text, rect: { x, y, width, height } },
+  activation: "pointer" | "touch" | "keyboard",
+  landing: { x, y } | null,      where the click or touch landed; null for the keyboard
+  pressedAt }                    milliseconds since the page was shown
 ```
 
-Members of every event:
+Coordinates are page coordinates: CSS pixels from the top left of the document. `button.id` is
+`allow_all`, `only_required`, `allow_selected` (§12) or `confirm` (merge prompt, portal).
+`button.text` is the button's text as shown, one line of at most 80 characters. The proof hash
+is the canonical hash of the proof. **hash**
 
-| Member       | Required | Rule                                                               |
-| ------------ | -------- | ------------------------------------------------------------------ |
-| `v`          | yes      | `0`                                                                |
-| `type`       | yes      | See below                                                          |
-| `subject`    | yes      | Subject ID                                                         |
-| `actor`      | no       | A person subject. Never present for a device subject               |
-| `authority`  | no       | Non-empty list of distinct scopes. Present exactly when `actor` is |
-| `occurredAt` | yes      | Timestamp                                                          |
-| `origin`     | yes      | `app`, `core` or `gate`                                            |
-| `context`    | no       | `{ locale?, region? }` and nothing else                            |
+**Trace.** The page collects the interaction on itself only, from when it is shown until the
+press. Nothing is sent before a button is pressed. Samples are joined by `;`:
 
-Members per type. No other member is allowed, so an event cannot carry an IP address, a user
-agent or free text.
+| Sample               | Kinds                                                                                                                                                     |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<kind><dt>,<x>,<y>` | `m` pointer move, `d` pointer down, `u` pointer up, `a` touch start, `t` touch move, `e` touch end: the point. `s` scroll: the scroll offsets of the page |
+| `k<dt>,<class>`      | A key press. `<class>`: `t` Tab, `e` Enter, `s` Space, `a` arrow, `p` Page Up, Page Down, Home or End, `o` other. Which key was pressed is not recorded   |
 
-| Type                   | Further members                                     | Authority the actor needs |
-| ---------------------- | --------------------------------------------------- | ------------------------- |
-| `granted`, `withdrawn` | `purpose`, `revision`; optional `section`, `policy` | `consent.manage`          |
-| `objected`             | `purpose`, `revision`; optional `section`, `policy` | `privacy.manage`          |
-| `accepted`             | `document`, `policy`, `revision` (the document's)   | `terms.accept`            |
-| `notice_shown`         | `document`, `policy`                                | none                      |
-| `request_export`       | `request`, `deadline`                               | `data.request`            |
-| `request_erasure`      | `request`, `deadline`; optional `purpose`           | `data.request`            |
-| `request_completed`    | `request`                                           | none                      |
+`<dt>` is the time since the sample before (since the page was shown, for the first), in
+milliseconds. Numbers are decimal, without leading zeros, not negative. Example:
+`s400,0,600;m250,300,880;m16,310,900;d120,312,905;u85,312,905`.
 
-Document-level events have no `purpose` member at all. Events without an actor are allowed for
-any subject (core records `request_completed` that way); they need no authority.
+| Limit               | Value             |
+| ------------------- | ----------------- |
+| Length of the trace | 32 768 characters |
+| Samples             | 4096              |
+| Time of a sample    | 24 hours          |
+| Coordinate          | 1 000 000         |
 
-**Who may record what** (`recordRefusal`; applied by the SDK, by core's intake and by core's
-user API):
+A longer trace is thinned (`thinTrace`): every second sample of a run of moves or scrolls is
+dropped until it fits; presses, releases and key presses are kept.
 
-- `granted` for a person subject needs that person as the actor (`not_the_data_subject`).
-- `granted` and `withdrawn` are for `consent` purposes; `objected` is for `legitimate_interest`
-  and `source_terms` purposes (`wrong_instrument`).
-- `accepted` never names `privacy_notice` (`not_acceptable`).
+**Verification** (`verifyProof`) is pure and reproducible:
 
-The owner of a purpose (`person`, `organisation`) is not part of these rules.
+1. The proof has the shape above and the trace decodes.
+2. `summary` is the summary of the trace.
+3. The last sample is the press, at `pressedAt`: `u` for `pointer`, `e` for `touch`, a key press
+   of class `e` or `s` for `keyboard`.
+4. For `pointer` and `touch`, `landing` is the point of that sample and lies **within the
+   button's boundaries**, edges included; so does the pointer down or touch start before it.
+5. `endReached` is true exactly when `policyEnd` is not `null` and
+   `maxScrollY + viewport.height ≥ policyEnd`.
+
+A consent with very little interaction is valid: a keyboard or screen reader user may produce one
+key press. `verifyConsentProof` also checks that the proof's hash is the record's `proof` and
+that the choices fit the button: `allow_all` grants everything offered, `only_required` nothing.
+
+**Receipt.** The middleware signs each consent record: a JWS of type `consentedge-receipt+jws`
+with the payload `{ iss, iat, evt }`. `iss` is the site's origin, `evt` the event ID. The ID
+covers the party, the policy version, the root and block hashes, the choices and the proof hash,
+so they are signed together. A receipt does not expire.
 
 ### State
 
-The grant of one subject for one purpose is a function of the set of events
-(`computeGrant(events, { currentRevision, skewWindowMs })`). Two parties with the same events
-and the same inputs compute the same state, in any arrival order.
+`computeGrant` gives the state of one party for one declaration from the party's events:
 
-1. Take the `granted`, `withdrawn` and `objected` events of the pair. An ID counts once.
-2. Order by `occurredAt`, then by `id` (string comparison).
-3. A `granted` event is set aside if a `withdrawn` or `objected` event precedes it in that order
-   by at most the skew window (inclusive). The last event not set aside decides.
-4. If the deciding event is `granted` for a revision other than the current one, the state is
-   `outdated`. Withdrawals and objections hold whatever their revision.
+1. Take the records that name the declaration. A `consent` that offered it allows it if it is in
+   `granted` and declines it otherwise. A `withdrawn` that lists it withdraws it. A `merged`
+   that carries it allows it. Equal IDs count once.
+2. Order by `occurredAt`, then by `id`.
+3. An allowing record is set aside if a withdrawal precedes it by at most the skew window
+   (default 0). The last record not set aside decides.
 
-States: `granted`, `outdated`, `withdrawn`, `objected`, `none`. The skew window defaults to 5
-minutes and is a setting of the deployment; an app reads it from core (§10,
-`manifests/current`). So a withdrawal followed by a grant two minutes later stays withdrawn, and
-a further grant ten minutes later is granted again. At the same instant the withdrawal wins.
+| State       | The deciding record                                                             | Entitles |
+| ----------- | ------------------------------------------------------------------------------- | -------- |
+| `granted`   | allows the declaration at its current revision, and the consent has not expired | yes      |
+| `outdated`  | allows it for another revision                                                  | no       |
+| `expired`   | allows it, but the validity has run out                                         | no       |
+| `declined`  | is a consent that offered it and did not allow it                               | no       |
+| `withdrawn` | is a withdrawal                                                                 | no       |
+| `none`      | there is none. Not a refusal                                                    | no       |
 
-**Acceptance** (`computeAcceptance`) cannot be taken back: a document is `accepted` when any
-`accepted` event of the subject names the document's current revision, `outdated` when only
-other revisions are named, `none` otherwise.
+The state depends only on the set of events. Within one identity the latest record decides.
 
-## 7. Synchronisation
+**Consent version.** A counter per party: the number of the party's `consent`, `withdrawn` and
+`merged` events, each ID once. Two holders of the same records compute the same number. The
+subject digest (§9) stands beside it for validation.
 
-Core and each app hold the events of the app's subjects. Both sides offer events to each other
-until they hold the same set. Because state is a function of the set (§6), equal sets mean equal
+**Validity.** A consent lasts for one validity, set per site; the default is `P1Y`, counted as
+365 days. There is no validity per declaration. A grant reads `expired` when its consent was
+given at least the validity ago. The time counts from the consent record, and for a carried
+grant from the visitor's consent (`givenAt`). After expiry the party is asked again (§8).
+
+**Consent state.** What core answers and the middleware's cookies carry:
+
+```
+ConsentState = { subject, policyVersion: number | null, consentVersion, digest?,
+                 answered: { version, at } | null,     the party's latest consent record
+                 grants: { <declaration ID>: { state, revision?, since?, gpc? } } }
+```
+
+`since` is when the consent was given. `gpc: true` marks a grant given while the signal was set.
+
+### Identity merge
+
+An anonymous visitor signs in. `mergeConsent(anonymousRecords, accountRecords, currentPolicy)`
+decides; it records nothing. Only optional declarations whose owner is a person take part. Only
+`granted` is a grant, and only `withdrawn` is a refusal.
+
+| Visitor       | Account         | Policy versions of the two sides | Result                              |
+| ------------- | --------------- | -------------------------------- | ----------------------------------- |
+| `granted`     | `withdrawn`     | any                              | conflict `withdrawal_against_grant` |
+| `withdrawn`   | `granted`       | any                              | conflict `withdrawal_against_grant` |
+| `granted`     | `granted`       | any                              | nothing moves                       |
+| `granted`     | any other state | the same, or a side has none     | the grant is carried                |
+| `granted`     | any other state | different                        | conflict `different_versions`       |
+| anything else | any             | any                              | nothing moves                       |
+
+- The policy version of a side is the one its latest `consent` record names.
+- A merge only carries positives. "Never consented" and a declined offer are not refusals, and
+  a visitor's withdrawal is not carried.
+- The merge is its own record (`mergeRecord`): one `merged` event for the account that links the
+  visitor and names the carried grants. Nothing earlier is rewritten.
+- With conflicts the middleware asks the user. The confirmed answer is a new `consent` for the
+  account and the current policy version (`mergeAnswerRecord`) that offers exactly the
+  conflicting declarations. Being the latest record, it supersedes both sides. It has its own
+  proof.
+
+## 8. Entitlements
+
+`entitled` decides whether a declaration may run for **one party** now. Consent is **opt-in
+everywhere**: an optional declaration is off until the party allows it.
+
+| Order | Condition                                                                | Reason when it fails                                                                              |
+| ----- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| 1     | The policy version in force has the declaration                          | `declaration_not_offered`                                                                         |
+| 2     | The declaration's jurisdiction covers the party's                        | `not_in_jurisdiction`                                                                             |
+| 3     | A required declaration needs nothing more. An optional one needs a party | `consent_missing`                                                                                 |
+| 4     | The party's kind can consent for the declaration's owner                 | `wrong_party_kind`                                                                                |
+| 5     | Global Privacy Control does not refuse the declaration                   | `gpc_refused`                                                                                     |
+| 6     | The party's grant reads `granted` at the declaration's current revision  | `consent_missing`, `consent_declined`, `consent_outdated`, `consent_expired`, `consent_withdrawn` |
+| 7     | Every declaration it depends on is entitled, by the same rules           | `dependency_not_entitled`                                                                         |
+
+**Who can consent.** The declaration's owner decides.
+
+| Owner          | Who consents                                                                            |
+| -------------- | --------------------------------------------------------------------------------------- |
+| `person`       | The person, or the anonymous visitor                                                    |
+| `organisation` | The organisation, through an authorised representative (a member with `consent.manage`) |
+| `public`       | Nobody; such a declaration is required                                                  |
+
+Other members of an organisation are read-only: they are checked against the organisation's
+consent and have none of their own. An organisation never consents for a private person. An app
+that processes its members' personal data names them as persons.
+
+### Jurisdictions
+
+A **jurisdiction** is where a visitor is, and the regional rule for the place:
+`{ country, region, rule, gpc }`. `resolveJurisdiction({ country, region }, rules)`:
+
+1. The country is trimmed and upper-cased. Missing, not two letters, `XX` or `T1`: the location
+   is unknown. `country` and `region` are `null`, and the rule is the fallback rule.
+2. The region is upper-cased; `CA` and `US-CA` are both accepted for California.
+3. The rule is the first in list order that names the region; otherwise the first that names
+   the country; otherwise, when the region is unknown and some rule names a region of the
+   country, the fallback rule; otherwise the default rule.
+
+An unknown location gets the strictest rule and is **treated as the European Union**.
+
+A declaration's `jurisdiction` limits it to the places it names. An empty list means everywhere.
+
+| Selector    | Covers                                               |
+| ----------- | ---------------------------------------------------- |
+| `EU`, `EEA` | The countries of the group, and the unknown location |
+| `DE`        | That country, whatever the region                    |
+| `US-CA`     | Exactly that region                                  |
+
+Where no selector covers the visitor's jurisdiction, the declaration is not entitled and not
+shown: the feature is not available there.
+
+**Regional rules** are data: `{ id, countries, regions, fallback, default, gpc, review }`.
+`review` is `{ status, reviewedOn?, reviewBy?, sources }` and is shown in the admin dashboard.
+The list consentedge ships (`REGION_RULES`) is generated from the npm package `@c15t/schema`
+3.2.0 (Apache-2.0; see `NOTICE`). Only the country and region lists, the GPC category mapping
+and the sources and review data are taken. Consent models, prompts, validity, proof settings and
+IAB material are not: consentedge is opt-in everywhere. A deployment may use its own list.
+
+### Global Privacy Control
+
+The signal is the request header `Sec-GPC: 1`. `gpcRefused` lists what it refuses:
+
+- every optional declaration whose category behaves like one of the jurisdiction's `gpc`
+  categories (for California and the US privacy states: `measurement`, `marketing`);
+- except a declaration the party allowed while the signal was set (`gpc: true` on the grant).
+  The user may switch on a refused declaration in the privacy portal.
+
+The signal never creates consent. Its removal is not a withdrawal of a recorded refusal.
+
+### Prompting
+
+`promptDecision` says whether the consent page must be shown, and what it offers.
+
+1. `offer` is what remains to ask for: the optional declarations that apply in the jurisdiction,
+   that the party's kind can consent to, and that the signal does not refuse.
+2. If `offer` is empty, nothing is asked.
+3. If a declaration in `offer` reads `none`, `outdated` or `expired`, the party is asked.
+4. Otherwise, if the party's latest consent record names another policy version than the one in
+   force, it is asked again, whatever it answered before.
+5. Otherwise it is not asked. A party is never asked twice for the same policy version.
+
+A member who may not consent for the organisation is never asked.
+
+## 9. Synchronisation
+
+Core and each app hold the events of the app's parties. Both sides offer events to each other
+until they hold the same set. State is a function of the set (§7), so equal sets mean equal
 state.
 
-**Sending.** `POST /v1/events` (§10) is idempotent by event ID.
+**Sending.** `POST /v1/events` (§11) is idempotent by event ID. Consent records are sent with
+their proof (`POST /v1/apps/{app}/consents`); the proof is not part of sync.
 
 **Digests.** Each side keeps a three-level digest tree over its events of one app:
 
@@ -405,262 +821,153 @@ sender's digests.
    the ones missing locally and send the ones core lacks (`POST /v1/events`).
 
 An event from core is accepted only if its ID is the hash of its content and its subject is the
-one asked for. The `sync.poke` webhook (§10) shortens the wait: it names subjects to exchange at
-once.
+one asked for. The `sync.poke` webhook (§11) names subjects to exchange at once.
 
-## 8. Entitlements
-
-`entitled(input)` decides whether a purpose may run for a subject now. It takes resolved state,
-not events: the purpose as the published manifest declares it, whether the deployment has it
-enabled, the grant and the accepted document revision of each party, and the document's current
-revision. In order:
-
-1. The purpose must be in the published manifest (`purpose_unknown`).
-2. The deployment must have it enabled (`purpose_disabled`).
-3. The instrument's condition must hold:
-
-| Instrument                                     | Condition                                                      | Reasons when it fails                                                                    |
-| ---------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `consent`                                      | The grant is `granted` at the purpose's current revision       | `consent_missing`, `consent_outdated`, `consent_withdrawn`                               |
-| `contract`                                     | The terms were accepted at the document's current revision     | `terms_not_accepted`, `terms_outdated`                                                   |
-| `legitimate_interest`, `source_terms`          | The state is not `objected`                                    | `objected`                                                                               |
-| `processor_agreement`, `confidentiality_terms` | The organisation accepted the document at its current revision | `organisation_required`, `organisation_not_accepted`, `organisation_acceptance_outdated` |
-| `legal_obligation`                             | Always                                                         |                                                                                          |
-
-`consent_withdrawn` also covers an `objected` state on a consent purpose. The reason for success
-is `ok`.
-
-**A person within an organisation.** When the query names an organisation, the instrument's
-condition is evaluated for the organisation first and then for the person, and both must hold.
-For `processor_agreement` and `confidentiality_terms` the condition is about the organisation
-only: the subject itself if it is one, otherwise the organisation named. A failed decision names
-the `party` whose condition failed: `subject` or `organisation`.
-
-**Instrument to document.** `contract` rests on `terms`, `processor_agreement` on
-`processing_agreement`, `confidentiality_terms` on `data_use`. Core fixes this mapping; the SDK
-has the same default.
-
-**Enabled purposes.** When a manifest is published, purposes the deployment has no setting for
-get one: required purposes on, optional ones off. An app reads the enabled set from core (§10).
-
-**Prompts** are what a subject has yet to be asked or shown:
-
-| Kind         | Members                                             | When core lists it                                                                                                                          |
-| ------------ | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `consent`    | `purpose`, `revision`, optional `section`, `policy` | An enabled consent purpose is `consent_missing` or `consent_outdated`. A withdrawal does not prompt                                         |
-| `acceptance` | `document`, `revision`, `policy`                    | A purpose lacks the acceptance of a document that has a published version. Once per document                                                |
-| `notice`     | `document`, `policy`                                | The subject has seen no version of the document that took effect at or after its `noticeFrom`, and no acceptance prompt covers the document |
-
-The SDK computes prompts locally by the same rules and adds one kind of its own,
-`announcement`, which is not part of the protocol.
-
-**Entitlement token.** The decisions in signed form, for the gate: a JWT signed by core (§9)
-that lists the entitled purposes. It travels to an origin in the `Consentedge-Entitlements`
-header.
-
-## 9. Authentication
+## 10. Authentication
 
 Authentication is asymmetric throughout. There are no shared secrets.
 
-| Caller → callee      | Credential                                                           | Verified against                            |
-| -------------------- | -------------------------------------------------------------------- | ------------------------------------------- |
-| App server → core    | App token: `Authorization: Bearer <JWT>`                             | The app's JWKS                              |
-| CI → core            | GitHub Actions OIDC token as bearer token (RS256)                    | The issuer's JWKS and the app's trust rules |
-| Core → app           | Request signature in `Consentedge-Signature`                         | Core's JWKS                                 |
-| User → core          | Identity token minted by the app, as bearer token                    | The app's JWKS                              |
-| Administrator → core | Cloudflare Access JWT or OIDC ID token (RS256). Outside the protocol | The configured issuer's JWKS                |
+| Caller → callee      | Credential                                                           | Verified against             |
+| -------------------- | -------------------------------------------------------------------- | ---------------------------- |
+| App server → core    | App token: `Authorization: Bearer <JWT>`                             | The app's JWKS               |
+| Middleware → core    | Gate token as bearer token                                           | The middleware's JWKS (§12)  |
+| Core → app           | Request signature in `Consentedge-Signature`                         | Core's JWKS                  |
+| User → core          | Identity token minted by the app, as bearer token                    | The app's JWKS               |
+| App → middleware     | Identity assertion in `Consentedge-Identity` (§12)                   | The app's JWKS               |
+| Middleware → app     | Consent token in `Consentedge-Consent` (§12)                         | The middleware's JWKS        |
+| Administrator → core | Cloudflare Access JWT or OIDC ID token (RS256). Outside the protocol | The configured issuer's JWKS |
+
+Nothing authenticates a repository or CI to core: they do not talk.
 
 Every kind of token has its own `typ` header and is rejected as any other kind.
 
-| Token             | `typ`                          | Claims                                                                                                                                   |
-| ----------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| App token         | `consentedge-app+jwt`          | `iss` (app slug), `aud` (core's origin), `exp`; optional `iat`, `jti`                                                                    |
-| Identity token    | `consentedge-identity+jwt`     | `iss` (app slug), `sub` (the acting person), `sbj` (the subject), `auth` (authority scopes), `exp`, `jti`; optional `org`, `aud`, `iat`  |
-| Entitlement token | `consentedge-entitlements+jwt` | `iss` (core's origin), `sub` (the subject), `ent` (entitled purposes), `iat`, `exp`; optional `aud` (app slug), `org`, `manifest`, `jti` |
-| Request signature | `consentedge-request+jwt`      | `iss` (core's origin), `htm`, `htu`, `bh`, `iat`, `exp`, `jti`; optional `aud` (app slug)                                                |
+| Token              | `typ`                       | Claims                                                                                                                                                                           |
+| ------------------ | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App token          | `consentedge-app+jwt`       | `iss` (app slug), `aud` (core's origin), `exp`; optional `iat`, `jti`                                                                                                            |
+| Gate token         | `consentedge-gate+jwt`      | The same claims; `iss` is the slug of the app the middleware stands in front of                                                                                                  |
+| Identity token     | `consentedge-identity+jwt`  | `iss` (app slug), `sub` (the acting person), `sbj` (the party), `auth` (scopes, at least one), `exp`, `jti`; optional `aud`, `iat`                                               |
+| Identity assertion | `consentedge-assertion+jwt` | `iss` (app slug), `sub` (the acting person), `sbj` (the party: a person or an organisation), `auth` (scopes, may be empty), `exp`; optional `aud`, `iat`, `jti`                  |
+| Consent token      | `consentedge-consent+jwt`   | `iss` (site origin), `sub` (the party), `st` (consent state), `jur` (jurisdiction), `ent` (entitled declarations, sorted), `gpc`, `iat`, `exp`; optional `aud` (app slug), `jti` |
+| Visitor cookie     | `consentedge-visitor+jwt`   | `iss` (site origin), `sub` (a device subject), `st` (its consent state), `iat`, `exp`                                                                                            |
+| Party cookie       | `consentedge-party+jwt`     | `iss`, `sub` (a person or organisation), `st`, `iat`, `exp`                                                                                                                      |
+| Consent receipt    | `consentedge-receipt+jws`   | `iss` (site origin), `iat`, `evt` (event ID). No `exp` (§7)                                                                                                                      |
+| Request signature  | `consentedge-request+jwt`   | `iss` (core's origin), `htm`, `htu`, `bh`, `iat`, `exp`, `jti`; optional `aud` (app slug)                                                                                        |
 
 Rules:
 
-- **Lifetime.** App and identity tokens are valid for at most 5 minutes: `exp ≤ now + 300 s`,
-  with a clock tolerance of 30 seconds. `iat` is not required. An expired token is refused
-  (`expired`), a longer one too (`lifetime_too_long`).
-- **Audience.** Core requires `aud` of app tokens and identity tokens to be its own origin. The
-  identity token's schema leaves `aud` optional; core refuses a token without it.
-- **Identity token.** `sub`, `sbj` and `org` must belong to the issuing app. Core accepts a
-  token once (by `jti`). Authority is the app's assertion: core checks the scopes in the token,
-  not memberships. Scopes: `terms.accept`, `consent.manage`, `privacy.manage`, `data.request`.
+- **No `org` claim.** A token names one party. `sub` and `sbj` belong to the issuing app. For a
+  person party `sbj` equals `sub`.
+- **Lifetime.** App, gate and identity tokens, identity assertions and consent tokens are valid
+  for at most 5 minutes: `exp ≤ now + 300 s`, with a clock tolerance of 30 seconds.
+- **Audience.** Core requires `aud` of app, gate and identity tokens to be its own origin.
+- **Identity token.** Core accepts a token once (by `jti`). Authority is the app's assertion.
+  Scopes: `consent.manage`, `data.request`.
 - **Request signature.** A JWT that binds one request: `htm` is the method in upper case, `htu`
   the full URL including the query, `bh` the hash of the body bytes (of the empty string for no
   body). Lifetime 60 seconds by default; a verifier accepts at most 300. The receiver rejects a
   `jti` it has seen.
-- **CI token.** Claims `iss`, `aud`, `repository`, `ref`, `exp`; optional `environment`,
-  `repository_id`, `repository_owner_id`. A trust rule is
-  `{ repository, ref, environment?, repositoryId?, ownerId? }`. A token matches a rule in full
-  when `repository` matches without regard to case, `ref` is equal, `environment` is equal if
-  the rule names one, and the two IDs are equal if the rule pins them. It matches the rule's
-  repository when the name and the pinned IDs match. Core asks for a full match to submit a
-  manifest, and for a repository match to read (§10).
 - **Key sets** are fetched over `https:` (`http:` for the local machine), without following
   redirects.
 
 Verification failures have a code: `malformed`, `unsupported_algorithm`, `unknown_key`,
 `bad_signature`, `wrong_type`, `expired`, `not_yet_valid`, `lifetime_too_long`, `wrong_issuer`,
-`wrong_audience`, `invalid_claims`, `request_mismatch`, `jwks_unavailable`. Core passes it on as
-the problem's `code`.
+`wrong_audience`, `invalid_claims`, `request_mismatch`, `jwks_unavailable`.
 
-## 10. Endpoints and webhooks
+## 11. Endpoints and webhooks
 
 Route parameters are written `{name}` here and `:name` in `ROUTES`. Shapes are named after
 their schema in `packages/schema/src/api/`; a schema `XSchema` parses to the type `X`.
 
 ### Endpoints of core
 
-| Method and path                         | Caller                           | Request                 | Response                          |
-| --------------------------------------- | -------------------------------- | ----------------------- | --------------------------------- |
-| `POST /v1/events`                       | app                              | `EventsBatchRequest`    | `EventsBatchResponse`             |
-| `GET /v1/sync/root`                     | app                              |                         | `SyncRootResponse`                |
-| `GET /v1/sync/buckets/{n}`              | app                              |                         | `SyncBucketResponse`              |
-| `GET /v1/subjects/{subject}/events`     | app                              |                         | `SubjectEventsResponse`           |
-| `GET /v1/entitlements`                  | app                              | query `subject`, `org?` | `EntitlementsResponse`            |
-| `GET /v1/entitlements/token`            | app                              | query `subject`, `org?` | `EntitlementTokenResponse`        |
-| `POST /v1/apps/{app}/manifests`         | CI, full match                   | `ManifestSubmitRequest` | `ManifestSubmitResponse`          |
-| `GET /v1/apps/{app}/manifests/current`  | CI, repository match; or the app |                         | `ManifestCurrentResponse`         |
-| `GET /v1/apps/{app}/manifests/base`     | CI, repository match; or the app |                         | `ManifestBaseResponse`            |
-| `GET /v1/apps/{app}/policy-versions`    | CI, repository match; or the app |                         | `PublishedPolicyVersionsResponse` |
-| `POST /v1/policy-versions/{id}/approve` | the privacy contact              | `{}`                    | `PolicyVersionApproveResponse`    |
-| `POST /v1/requests/{id}/status`         | app                              | `RequestStatusReport`   | `RequestStatusReportResponse`     |
-| `GET /.well-known/jwks.json`            | anyone                           |                         | JWKS                              |
+| Method and path                                        | Caller              | Request                 | Response                      |
+| ------------------------------------------------------ | ------------------- | ----------------------- | ----------------------------- |
+| `POST /v1/events`                                      | app, middleware     | `EventsBatchRequest`    | `EventsBatchResponse`         |
+| `GET /v1/sync/root`                                    | app                 |                         | `SyncRootResponse`            |
+| `GET /v1/sync/buckets/{n}`                             | app                 |                         | `SyncBucketResponse`          |
+| `GET /v1/subjects/{subject}/events`                    | app                 |                         | `SubjectEventsResponse`       |
+| `POST /v1/apps/{app}/policy/observed`                  | middleware          | `PolicyObservedRequest` | `PolicyObservedResponse`      |
+| `GET /v1/apps/{app}/policy`                            | middleware, app     |                         | `PolicyInForceResponse`       |
+| `GET /v1/apps/{app}/policy/versions`                   | middleware, app     |                         | `PolicyVersionsResponse`      |
+| `GET /v1/apps/{app}/policy/versions/{number}`          | middleware, app     |                         | `PolicyVersionRecord`         |
+| `POST /v1/apps/{app}/policy/authored`                  | administrator       | `PolicyAuthoredRequest` | `PolicyObservedResponse`      |
+| `POST /v1/apps/{app}/policy/versions/{number}/approve` | the privacy contact | `PolicyApproveRequest`  | `PolicyDecisionResponse`      |
+| `POST /v1/apps/{app}/policy/versions/{number}/reject`  | the privacy contact | `{}`                    | `PolicyDecisionResponse`      |
+| `POST /v1/apps/{app}/consents`                         | middleware          | `ConsentRequest`        | `ConsentResponse`             |
+| `GET /v1/apps/{app}/consents/{id}/proof`               | administrator       |                         | `ConsentProofResponse`        |
+| `GET /v1/apps/{app}/subjects/{subject}/consent`        | middleware, app     |                         | `ConsentStateResponse`        |
+| `POST /v1/apps/{app}/merges`                           | middleware          | `MergeRequest`          | `MergeResponse`               |
+| `POST /v1/apps/{app}/findings`                         | middleware          | `FindingsRequest`       | `ReportResponse`              |
+| `POST /v1/apps/{app}/drift`                            | middleware          | `DriftRequest`          | `ReportResponse`              |
+| `POST /v1/apps/{app}/csp-reports`                      | middleware          | `CspReportsRequest`     | `ReportResponse`              |
+| `POST /v1/requests/{id}/status`                        | app                 | `RequestStatusReport`   | `RequestStatusReportResponse` |
+| `GET /.well-known/jwks.json`                           | anyone              |                         | JWKS                          |
 
-**`POST /v1/events`**
+Request bodies are strict: an unknown member is refused.
 
-```
-request:  { events: [Event without id, …] }          1 to 500 events
-response: { results: [{ id, status: "stored" | "duplicate" }
-                    | { id, status: "rejected", reason }, …] }   in request order
-```
+**`POST /v1/events`** takes 1 to 500 events without `id` and answers one result per event, in
+request order: `stored`, `duplicate`, or `rejected` with a reason. The receiver computes the
+IDs. A malformed event refuses the whole batch (`invalid_event`).
 
-The receiver computes the IDs. A malformed event refuses the whole batch (`invalid_event`).
-Well-formed events are judged one by one:
+| Reason                                                                       | Meaning                                                        | Final |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------- | ----- |
+| `foreign_app`                                                                | The event's app is not the caller's                            | yes   |
+| `proof_required`                                                             | A `consent`: it goes to `POST /v1/apps/{app}/consents`         | yes   |
+| `origin_not_allowed`                                                         | The caller may not record this origin or type (§7)             | yes   |
+| `missing_authority`                                                          | The actor's authority does not cover the event type            | yes   |
+| `in_the_future`                                                              | `occurredAt` is ahead of now by more than the skew window      | no    |
+| `unknown_declaration`                                                        | Core does not know the policy version or a declaration named   | no    |
+| `not_the_data_subject`, `actor_required`, `not_optional`, `wrong_party_kind` | §7, who may record what                                        | yes   |
+| `deadline_too_late`                                                          | A request's `deadline` is more than 31 days after `occurredAt` | yes   |
 
-| Reason                 | Meaning                                                                 | Final |
-| ---------------------- | ----------------------------------------------------------------------- | ----- |
-| `foreign_app`          | Subject, actor or purpose of another app                                | yes   |
-| `origin_not_allowed`   | The caller may not record this origin (an app server: `app` only)       | yes   |
-| `missing_authority`    | The actor's authority does not cover the event type                     | yes   |
-| `in_the_future`        | `occurredAt` is ahead of now by more than the skew window               | no    |
-| `unknown_purpose`      | No manifest of the app declared the purpose, or the document is unknown | no    |
-| `not_the_data_subject` | §6, who may record what                                                 | yes   |
-| `wrong_instrument`     | §6, who may record what                                                 | yes   |
-| `not_acceptable`       | §6, who may record what                                                 | yes   |
-| `deadline_too_late`    | A request's `deadline` is more than 31 days after `occurredAt`          | yes   |
+**`POST /v1/apps/{app}/policy/observed`** takes `{ content, observedAt }`: the `PRIVACY.md` as
+the app served it. The answer is `{ status: "known", version }` when the content is the app's
+latest version, `{ status: "created", version }` when it is new, and
+`{ status: "invalid", issues: [{ code, line, message }] }` when it does not parse.
 
-A sender offers an event again after a reason that is not final. A rejected event is not stored.
+**`GET /v1/apps/{app}/policy`** answers `{ version, content, pending }`: the version in force
+with its text, the variable values it was approved with (`version.variables`), and the number of
+the latest version that awaits approval. 404 while no version is in force. The middleware
+renders the policy from this (§4).
 
-**`GET /v1/sync/root`** answers `{ root, buckets }` with exactly 256 bucket digests.
+**`POST …/approve`** takes `{ variables, effectiveAt? }`. Every variable the policy uses needs a
+value. It answers the version, or `invalid_transition`.
 
-**`GET /v1/sync/buckets/{n}`**, `n` from 0 to 255 without leading zeros, answers
-`{ bucket, digest, subjects: [{ subject, digest }] }`, subjects sorted by ID.
+**`POST /v1/apps/{app}/consents`** takes `{ event, proof, receipt }`: one `consent` record, its
+proof and the middleware's receipt. Core verifies the receipt and the proof (§7) and answers
+`{ id, status: "stored" | "duplicate", state }`. `invalid_proof` otherwise.
 
-**`GET /v1/subjects/{subject}/events`** answers `{ subject, digest, events }`: all events of the
-subject with their IDs, ordered by `occurredAt`, then `id`. Empty for a subject without events;
-403 for another app's subject.
+**`GET /v1/apps/{app}/subjects/{subject}/consent`** answers the party's `ConsentState` against
+the policy version in force.
 
-**`GET /v1/entitlements?subject=&org=`**
+**`POST /v1/apps/{app}/merges`** takes `{ anonymous, account, occurredAt, answer? }`.
 
-```
-response: {
-  subject, org?,
-  manifest: Hash | null,          // the published manifest; null if none
-  decisions: [{ purpose, instrument, revision, entitled, reason, party? }],
-  prompts: [Prompt],              // §8
-  evaluatedAt
-}
-```
+- Without conflicts core records the merge and answers `{ status: "merged", events, state }`.
+- With conflicts and no `answer`, core records nothing and answers
+  `{ status: "conflict", conflicts, carry }`.
+- The middleware asks the user and sends the request again with `answer`: a consent record made
+  with `mergeAnswerRecord`, its proof and its receipt. Core then records both.
 
-**`GET /v1/entitlements/token`** takes the same query and answers `{ token, expiresAt }`.
+**Reports.** `POST …/findings` takes `{ findings: [Finding] }`, `POST …/drift` takes
+`{ reports: [DriftReport] }`, `POST …/csp-reports` takes `{ reports: [CspViolation], receivedAt }`
+(§12). Each takes 1 to 500 entries and answers `{ accepted }`.
 
-**`POST /v1/apps/{app}/manifests`**
-
-```
-request:  { manifest, sections: [{ hash, text }], tier, effectiveAt? }
-response: {
-  manifest: Hash,
-  tier: { declared, minimum },
-  policyVersions: [{ id, version, state, revision }],
-  review: { loweringProcessors: [name] }
-}
-```
-
-`sections` carries the text of every section the manifest references, at most 200,000
-characters each; each `hash` must be the section hash of its `text`. Core compares with the
-base (below), refuses a violated revision rule and a declared tier below the minimum, and
-creates pending policy versions. It answers 201 when versions were created and 200 for a repeat
-of the base manifest. `effectiveAt` defaults to now and is not earlier than the latest
-effective date among the app's approved versions.
-
-Refusals of kind `invalid_manifest` carry `code`: `invalid` (with `issues`), `app_mismatch`,
-`section_hash_mismatch`, `missing_section`, `no_document`, `unresolved_variable` (with
-`variables`), `revision_rule` (with `errors`). `tier_too_low` carries `declared`, `minimum` and
-`reasons`.
-
-**`GET /v1/apps/{app}/manifests/current`**
-
-```
-response: {
-  manifest, hash, publishedAt,
-  deployment: { enabledPurposes: [purpose], skewWindowSeconds },
-  revisions: { <purpose>: highest revision ever published }
-}
-```
-
-404 while nothing is published. `deployment` holds what both sides must agree on to compute the
-same state (§6, §8). `revisions` is the `history` of §4.
-
-**`GET /v1/apps/{app}/manifests/base`** answers what core compares the app's next submission
-with: the manifest approved to come into force last, otherwise the published one.
-
-```
-response: { manifest: Manifest | null, hash: Hash | null, inForce: boolean, revisions }
-```
-
-`inForce` is `true` when the base is the published manifest. `manifest` is `null` while the app
-has neither.
-
-**`GET /v1/apps/{app}/policy-versions`** lists, per document, locale and region, the version
-that came into force last. Empty while nothing is published.
-
-```
-response: { policyVersions: [{ policy, document, locale, region, revision,
-                               manifest, effectiveAt, tier, noticeFrom }] }
-```
-
-`tier` is the tier of the change that created the version. `noticeFrom` is the effective date
-of the document's last version that was not an editorial change, or of its first version: a
-subject who has seen no version that took effect at or after it is due a notice.
-
-**`POST /v1/policy-versions/{id}/approve`** has an empty body; the approver is the
-authenticated caller. It answers the version record with `approvedAt`, or `invalid_transition`.
-
-**`POST /v1/requests/{id}/status`** lets the app report the status of a data-subject request
-instead of waiting to be asked. `{id}` is core's request ID. The body is the document of
-`GET /requests/{id}` (below). The answer is the request as core holds it:
-`{ id, kind, status, deadline, completedAt }`, with `completedAt` `null` until core has recorded
-the completion.
+**`POST /v1/requests/{id}/status`** lets the app report the status of a data-subject request.
+The body is the document of `GET /requests/{id}` (below).
 
 ### Endpoints the app implements
 
-Under the base URL the app registers at core. Core signs every call (§9).
+Under the base URL the app registers at core. Core signs every call (§10).
 
-| Method and path              | Request                                    | Response                |
-| ---------------------------- | ------------------------------------------ | ----------------------- |
-| `POST /export`               | `{ request, subject, deadline }`           | `{ id }`                |
-| `POST /erase`                | `{ request, subject, purpose?, deadline }` | `{ id }`                |
-| `GET /requests/{id}`         |                                            | `RequestStatusResponse` |
-| `POST /webhooks`             | A webhook (below)                          | any 2xx                 |
-| `GET /.well-known/jwks.json` |                                            | JWKS                    |
+| Method and path              | Request                                        | Response                |
+| ---------------------------- | ---------------------------------------------- | ----------------------- |
+| `POST /export`               | `{ request, subject, deadline }`               | `{ id }`                |
+| `POST /erase`                | `{ request, subject, declaration?, deadline }` | `{ id }`                |
+| `GET /requests/{id}`         |                                                | `RequestStatusResponse` |
+| `POST /webhooks`             | A webhook (below)                              | any 2xx                 |
+| `GET /.well-known/jwks.json` |                                                | JWKS                    |
 
-`request` is core's request ID. `{ id }` is the ID under which the app tracks the request; it
-may reuse core's. An erasure with `purpose` erases only the data stored for that purpose.
+An erasure with `declaration` erases only the data labelled with that declaration.
 
 ```
 RequestStatusResponse: {
@@ -674,73 +981,382 @@ RequestStatusResponse: {
 `download.url` is an `https:` URL of at most 2048 characters (`http:` only for `localhost`,
 `127.0.0.1` and `[::1]`).
 
+The app also serves three paths for the middleware (§12).
+
 ### Webhooks
 
 A webhook is a signed `POST` to `/webhooks` under the app's base URL. The envelope is
-`{ v: 0, id, sentAt, type, … }`. `id` (1 to 128 characters) is the same on every delivery
-attempt; the app ignores an ID it has handled.
+`{ v: 0, id, sentAt, type, … }`. `id` is the same on every delivery attempt.
 
-| `type`             | Further members                                                                                       | The app                                                                                                   |
-| ------------------ | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `sync.poke`        | `subjects: [subject]`                                                                                 | Exchanges those subjects (§7). An empty list means: read the manifest and the deployment's switches again |
-| `policy.published` | `policy`, `document`, `locale`, `region`, `revision`, `manifest`, `effectiveAt`, `tier`, `noticeFrom` | Stores the version in force and reads the manifest                                                        |
-| `request.created`  | `request`, `kind`, `subject`, `deadline`; optional `purpose`                                          | Records the request                                                                                       |
+| `type`            | Further members                                                  | The app                       |
+| ----------------- | ---------------------------------------------------------------- | ----------------------------- |
+| `sync.poke`       | `subjects: [subject]`                                            | Exchanges those subjects (§9) |
+| `policy.in_force` | `app`, `number`, `root`, `effectiveAt`, `tier`                   | Reads the policy in force     |
+| `request.created` | `request`, `kind`, `subject`, `deadline`; optional `declaration` | Records the request           |
 
-A lost webhook loses time only: `GET /v1/apps/{app}/policy-versions` lists what
-`policy.published` would have announced, the scheduled sync finds changed events, and core
-calls `/export` or `/erase` itself.
+A lost webhook loses time only.
 
-## 11. Versioning
+## 12. The middleware
 
-- The protocol version is the integer in `v` of manifests, policy versions, events and webhooks
-  and in the `Consentedge-Protocol` header. It is `0`.
+The middleware is a Worker on the site's routes, in front of the app. It serves the consent.
+No page view waits for core: the middleware decides from signed state it holds, and reports to
+core after the response.
+
+### Names
+
+| Name                                     | Direction                      | Content                                                   |
+| ---------------------------------------- | ------------------------------ | --------------------------------------------------------- |
+| `Consentedge-Identity` header            | app → middleware, on responses | An identity assertion, or `none` when nobody is signed in |
+| `Consentedge-Processed` header           | app → middleware, on responses | The declarations the request actually processed           |
+| `Consentedge-Consent` header             | middleware → app, on requests  | A consent token                                           |
+| `__Host-consentedge` cookie              | middleware ↔ browser           | The visitor cookie                                        |
+| `__Host-consentedge-party` cookie        | middleware ↔ browser           | The signed-in party's consent state                       |
+| `__Host-consentedge-identity` cookie     | middleware ↔ browser           | The last identity assertion                               |
+| `data-consentedge-declaration` attribute | app's HTML                     | Ties a script tag to a declaration                        |
+
+The middleware removes the three headers at its border: a `Consentedge-Consent` a client sent
+never reaches the app, and the two response headers never reach the browser. On a plain `http:`
+site (the local machine) the cookies are named without `__Host-`.
+
+| Path                                      | Served by  | Content                                                                  |
+| ----------------------------------------- | ---------- | ------------------------------------------------------------------------ |
+| `/.well-known/consentedge/PRIVACY.md`     | app        | The policy, `text/markdown; charset=utf-8`                               |
+| `/.well-known/consentedge/routes.json`    | app        | The route map (§13), `application/json`                                  |
+| `/.well-known/consentedge/identity`       | app        | `{ assertion }` for the cookies of the request, or `{ assertion: null }` |
+| `/.well-known/consentedge/gate-jwks.json` | middleware | The middleware's public keys                                             |
+| `/.well-known/consentedge/consent`        | middleware | The consent page, and where it posts the choice                          |
+| `/.well-known/consentedge/policy`         | middleware | The policy as served to this party                                       |
+| `/.well-known/consentedge/merge`          | middleware | The identity merge prompt                                                |
+| `/.well-known/consentedge/csp-report`     | middleware | Intake of Content-Security-Policy reports                                |
+| `/.well-known/consentedge/report`         | middleware | Intake of the page script's reports                                      |
+| `/.well-known/consentedge/gate.js`        | middleware | The page script                                                          |
+
+The middleware answers its own paths and never forwards them. The query parameter `return`
+carries the page to go back to after a choice.
+
+### Identity
+
+The app says who the party of a request is with an **identity assertion** (§10): `sbj` is the
+party, `sub` the person acting, `auth` what the person may do for the party. A member who is not
+an authorised representative has an empty `auth`.
+
+- The app sets `Consentedge-Identity` on responses. The middleware keeps the last assertion in
+  its identity cookie.
+- When the middleware holds no valid assertion, it asks the app's identity path, forwarding the
+  request's cookies.
+- Without an assertion the party is the anonymous visitor of the visitor cookie, or nobody.
+
+### The visitor cookie
+
+| Attribute  | Value                                                                                   |
+| ---------- | --------------------------------------------------------------------------------------- |
+| Name       | `__Host-consentedge`: first-party, bound to the site's exact host, no `Domain`          |
+| Attributes | `Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax; Secure`                              |
+| Value      | A JWT of type `consentedge-visitor+jwt`, signed by the middleware (§10)                 |
+| Payload    | `sub`: `device:` and 128 random bits; `st`: the consent state, with the consent version |
+| Set        | Only when the visitor makes a choice. Renewed whenever it is set                        |
+
+- The ID is random. It is not derived from the IP address, the user agent or any fingerprint.
+- `Max-Age` is 400 days, so the cookie outlives the default validity of a consent.
+- The state in the cookie is refreshed for expiry before use (`refreshConsentState`).
+- **Key rotation.** The middleware verifies against its own key set, which lists the current key
+  and retired keys still accepted. A cookie signed with a retired key is signed again with the
+  current one on the same response. A cookie that does not verify is ignored: the visitor is new.
+- An erasure request removes the cookie.
+
+The party cookie keeps the signed-in party's state the same way, for one hour; the middleware
+renews it from core after responses.
+
+### The consent header
+
+For every forwarded request the middleware sets `Consentedge-Consent` to a consent token (§10):
+the party, its consent state, its jurisdiction (`jur`), the declarations it is entitled to for
+this request (`ent`) and whether the signal was set (`gpc`). The app verifies it against the
+middleware's key set. `iss` is the site's origin, `aud` the app slug.
+
+### Validation before forwarding
+
+`clientRequestKind` tells a web page from an API request:
+
+1. If the request has `Sec-Fetch-Mode`: a page exactly when the value is `navigate`.
+2. Otherwise a page when the method is `GET` or `HEAD` and `Accept` names `text/html` or
+   `application/xhtml+xml` with a quality above 0. A wildcard does not count.
+3. Everything else is an API request.
+
+The middleware looks the request up in the route map (`declarationsForRequest`, §13), decides
+each declaration (§8) and acts (`routeAction`):
+
+| Situation                                                                                               | API request                                   | Web page                                  |
+| ------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------- |
+| A declaration is not offered by any approved version                                                    | Problem `declaration_not_offered`, status 503 | Forwarded; the page shows a warning       |
+| Consent is missing, and the consent page can ask for it                                                 | Problem `consent_required`, status 403        | The consent page                          |
+| Consent is missing, and nothing can be asked (the signal refuses it, or the party cannot consent to it) | Problem `consent_required`, status 403        | Forwarded; the app leaves the feature out |
+| A declaration is not available in the jurisdiction                                                      | Forwarded; the app leaves the feature out     | The same                                  |
+| Everything is entitled                                                                                  | Forwarded                                     | Forwarded                                 |
+
+The two problems carry `declarations` (sorted); `consent_required` also carries `consent`, the
+path of the consent page.
+
+**Before approval.** Until a new policy version is approved, the previous one stays in force and
+the app keeps working with existing permissions. Only an endpoint that needs a permission no
+approved version offers fails or warns.
+
+### Verification after
+
+The app lists the declarations a request actually processed in `Consentedge-Processed`: IDs,
+each once, sorted, joined by `, `. An absent header means the app did not say; an empty one means
+nothing was processed. The middleware removes the header and compares (`compareProcessed`):
+
+| Drift kind                | Meaning                                                      |
+| ------------------------- | ------------------------------------------------------------ |
+| `processed_unmapped`      | A declaration the route map does not list for the route      |
+| `processed_not_entitled`  | A declaration the party was not entitled to                  |
+| `processed_missing`       | The response has no header                                   |
+| `route_unmapped`          | The route map has no entry for the request                   |
+| `declaration_not_offered` | The route can reach a declaration no approved version offers |
+
+A `DriftReport` is `{ kind, method, path, declarations, policyVersion, count, seenAt }`. `path`
+is the route pattern if the map has the route, otherwise the path without query.
+
+### The consent page
+
+A full page of the middleware. It shows the policy as rendered (§4) with every optional box
+**unselected**. The buttons stand below the policy, at its end; reaching them is the proof of
+read.
+
+| Button           | Grants                       | Prominence |
+| ---------------- | ---------------------------- | ---------- |
+| `allow_all`      | Every offered declaration    | primary    |
+| `only_required`  | Nothing                      | primary    |
+| `allow_selected` | The boxes the party selected | secondary  |
+
+"Allow all" and "Only required" are equally prominent. `consentChoices` gives what a press
+grants; a selected declaration whose offered dependency is not selected is left out. The page
+records the proof of consent (§7). The middleware makes the consent record, signs the receipt,
+sets the cookie and sends record, proof and receipt to core after the response.
+
+The middleware also shows the identity merge prompt (§7) and offers a permanent link to the
+privacy portal.
+
+### Cookies and storage
+
+Every cookie name must match a cookie pattern of a declaration the party is entitled to.
+`cookieDecision` and `storageDecision` decide a name:
+
+| Decision  | When                                                               | Effect                      |
+| --------- | ------------------------------------------------------------------ | --------------------------- |
+| `own`     | A cookie of the middleware (`__Host-consentedge*`, `consentedge*`) | Kept                        |
+| `allowed` | A pattern of an entitled declaration matches                       | Kept                        |
+| `blocked` | Patterns match, but of no entitled declaration                     | Removed; a finding          |
+| `unknown` | No pattern matches                                                 | Removed; a finding, flagged |
+
+Where several patterns match, any entitled declaration allows the name. The decision names the
+declaration with the most specific pattern; ties go to the lower ID.
+
+The middleware applies the decision to `Set-Cookie` headers of the app, to the cookies of
+requests it forwards, and, through the page script, to writes to `document.cookie` and to local
+storage.
+
+**Withdrawal** takes effect at once. `withdrawalScope` says what to expire: a cookie or storage
+key goes when a pattern of a withdrawn declaration matches it and no pattern of a declaration
+still entitled does. An erasure request removes everything, the middleware's own cookies
+included.
+
+### Scripts and hosts
+
+`scriptDecision` decides a script tag:
+
+1. A tag with `data-consentedge-declaration` is allowed exactly when the party is entitled to
+   that declaration. This is how an inline script is tied to a declaration.
+2. An inline script without the attribute is allowed.
+3. A script with `src` is decided by the script patterns, like a cookie name.
+
+A blocked or unknown script tag is removed from the HTML. `hostDecision` decides a host by the
+host patterns and by the hosts of the script patterns.
+
+`computeCsp` computes the `Content-Security-Policy` of a response from the consent state, so
+that the browser also blocks what scripts inject at run time:
+
+| Directive     | Sources                                                                               |
+| ------------- | ------------------------------------------------------------------------------------- |
+| `default-src` | `'self' data: blob:`, the host patterns and script hosts of the entitled declarations |
+| `script-src`  | `'self'`, then `'nonce-<nonce>'` or `'unsafe-inline'`, then the script hosts          |
+| `style-src`   | `'self' 'unsafe-inline'`, the same hosts as `default-src`                             |
+| `report-uri`  | The middleware's report path                                                          |
+| `report-to`   | `consentedge`, named by the `Reporting-Endpoints` header                              |
+
+- The mode is per site. A site starts in `report-only`
+  (`Content-Security-Policy-Report-Only`) and is switched to `enforce`
+  (`Content-Security-Policy`) when its declarations are complete.
+- The path of a script pattern is not part of the header; it is applied to script tags.
+- Lists are sorted, so equal states give equal headers.
+
+**Report intake.** `parseCspReport` reads both forms browsers send (`application/csp-report`
+and `application/reports+json`) and keeps
+`{ directive, host?, path?, keyword?, page, enforced }`: the directive, the blocked host, the
+path of a blocked script, and the path of the page. Query strings, the referrer and script
+samples are dropped. The middleware forwards violations to core in batches.
+
+### Findings
+
+Every violation is a **finding** and is tracked in the admin dashboard.
+
+```
+Finding = { kind: "cookie" | "storage" | "script" | "host",
+            decision: "unknown" | "blocked",
+            name?,                     the cookie name, the storage key, or a script's path
+            pattern?, declaration?,    for "blocked": what covers it
+            host?,                     the script's or connection's host
+            where: { path, source, directive? },
+            count, seenAt }
+```
+
+`source` is `set_cookie`, `request_cookie`, `document_cookie`, `local_storage`, `html` or `csp`.
+A finding names no party and no cookie value. It carries what a lookup in a catalogue of
+declaration templates needs: kind, name or pattern, host, and where it was seen.
+
+## 13. Data paths and the route map
+
+The static analysis in the app's repository builds **one data structure** of all data paths.
+
+```
+DataGraph = { v: 0, app,
+  nodes: [ { kind: "input",  id, labels, at?, source, name?, sdk }
+         | { kind: "step",   id, labels, at? }
+         | { kind: "output", id, labels, at?, sink, target? } ],
+  edges: [ { from, to } ],
+  entries: [ { kind: "api" | "page", method, path, inputs: [node ID] } ] }
+```
+
+| Member   | Meaning                                                                                                  |
+| -------- | -------------------------------------------------------------------------------------------------------- |
+| `labels` | The declarations the data at the node is labelled with, sorted                                           |
+| `at`     | A file and a symbol, without line numbers, so that moving code is no difference                          |
+| `source` | `body`, `query`, `params`, `headers`, `cookies`, `store`, `external`                                     |
+| `sdk`    | Whether the input is read through the SDK                                                                |
+| `sink`   | `response`, `store`, `host`, `cookie`, `storage`                                                         |
+| `method` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, or `ALL`                                     |
+| `path`   | A route pattern: `/`, or segments of literal text, `:name` for one segment, and a final `*` for the rest |
+
+A step with one incoming edge transforms; with several it merges.
+
+**Canonical form.** Nodes by ID, edges by `from` then `to`, entries by path then method; labels
+and inputs sorted; equal edges once. The graph hash is the canonical hash of that. **hash**
+
+**Lock file.** `consentedge.lock.json` in the repository holds
+`{ v: 0, graph, declarations: [snapshot] }`: the graph and the declarations as they last agreed.
+`formatLock` writes it with every object's members in RFC 8785 order, two spaces of indentation
+and one final `LF`.
+
+**Validity** (`validateGraph`), on every run:
+
+| Code                                                                                                 | Rule                                                                                                                                         |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unlabelled`                                                                                         | Every node has a label: every path is labelled                                                                                               |
+| `unknown_label`                                                                                      | Every label names a declaration                                                                                                              |
+| `label_dropped`                                                                                      | A node carries every label of the nodes that lead into it. Labels are consistent where paths merge, and a label cannot be dropped on the way |
+| `input_around_sdk`                                                                                   | No input is read around the SDK                                                                                                              |
+| `duplicate_node`, `unknown_node`, `self_edge`, `wrong_direction`, `duplicate_entry`, `unknown_input` | The structure is sound                                                                                                                       |
+
+**Change detection is the structural difference.** `diffGraph(stored, current)` compares nodes
+by ID, edges by their ends and entries by method and path, and lists every element that was
+added, removed or changed, with the declarations it **touches**: the labels of the node before
+and after, of both ends of an edge, of the inputs of an entry. It knows nothing else.
+
+**Drift** is any difference not matched by a corresponding difference in the declarations.
+`detectDrift(graphDiff, declarationDiff)` applies one rule to every difference:
+
+1. A difference that touches no declaration is drift (`unlabelled`).
+2. For each declaration it touches: drift if neither policy has it (`unknown_declaration`),
+   drift if the declaration did not change (`declaration_unchanged`), matched otherwise.
+3. What it weighs follows from what it touches: a removal is `editorial`; anything else is
+   `breaking` where it touches an optional declaration, an unknown one or none, and `additive`
+   where it touches a required one.
+4. A matched difference that weighs `breaking` needs the declaration's change to be breaking.
+   Where it is less, the declaration is listed in `raise`: the analyzer raises its revision.
+
+`declarationDiff` is the result of `compareDeclarations` between the lock's declarations and the
+current ones (§5).
+
+### Route map
+
+`routeMap(graph)` projects the graph onto its entries. The app serves the result next to its
+`PRIVACY.md` (§12).
+
+```
+RouteMap = { v: 0, app, graph: <graph hash>,
+  routes: [ { kind, method, path,
+              inputs: [ { id, source, name?, declarations } ],
+              declarations } ] }           sorted by path, then method
+```
+
+The declarations an input can reach are the labels of the input and of every node reachable from
+it along the edges. A route's `declarations` are the union over its inputs.
+
+`declarationsForRequest(routeMap, method, path)`:
+
+- The path is taken up to `?` or `#` and is not decoded. One final `/` is ignored.
+- A pattern matches when every segment matches: literal text the equal segment, `:name` any one
+  segment, a final `*` the rest of the path, also when nothing is left.
+- `ALL` matches every method. A `HEAD` request matches `GET` entries.
+- The most specific route wins: segment by segment, literal before parameter before wildcard;
+  then the exact method before `GET` for `HEAD` before `ALL`.
+- No match: `undefined`. The map does not know the request (`route_unmapped`).
+
+**Declaration IDs as a type.** `DeclarationIdOf<T>` is the union of the declaration IDs of a
+build's `as const` data: of `{ declarations: [{ id: "a" }, …] }`, of a list of declarations, or
+of a list of IDs. The SDK's `declaration(id)` takes its ID type from it.
+
+## 14. Versioning
+
+- The protocol version is the integer in `v` of policies, policy versions, events, proofs,
+  graphs, route maps and webhooks and in the `Consentedge-Protocol` header. It is `0`.
 - Version 0 makes no compatibility promise. A change that alters an ID or a digest invalidates
   stored records and needs a migration plan before it is made.
 - Because hashed objects are strict (§1), every party must know a new member before any party
-  sends it: release the schema package first, deploy core, then the apps.
-- Additions to unhashed shapes (responses, webhooks, problem extensions) are compatible:
-  receivers ignore members they do not know. Removing or renaming a member is not. Request
-  bodies (`POST /v1/events`, manifest submission, `/export`, `/erase`) are strict like hashed
-  objects: an unknown member is refused.
-- The declaration format under `privacy/` and the plugin API are versioned on their own; see
-  [CONTRIBUTING.md](CONTRIBUTING.md) and `packages/plugin-api`.
+  sends it: release the schema package first, deploy core, then the middleware and the apps.
+- Additions to unhashed shapes (responses, webhooks, problem extensions, token claims) are
+  compatible: receivers ignore members they do not know. Removing or renaming a member is not.
+- consentedge's own section has its own version (§4). The regional rules name the version of
+  the package they were generated from.
 
 ## Glossary
 
-| Term               | Meaning                                                                                                                   |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| Actor              | The person who performed an act. Always a person subject                                                                  |
-| App                | A product covered by a deployment, known by its slug                                                                      |
-| Authority          | The scopes an actor holds for a subject, as the app asserts them                                                          |
-| Catalogue          | Purposes and texts of third-party vendors, `cat/<vendor>/<name>`                                                          |
-| Core               | The Worker that holds a deployment's records and answers this protocol                                                    |
-| Data class         | `personal`, `confidential` or `public`                                                                                    |
-| Data item          | A named piece of data, such as `contact.email`                                                                            |
-| Data owner         | Whose data a purpose handles: a `person`, an `organisation`, or `public`                                                  |
-| Declaration        | The machine-readable description of one purpose                                                                           |
-| Deployment         | One installation of core, run by one deployer for one or more apps                                                        |
-| Derived store      | A store whose content is computed from other stores                                                                       |
-| Document           | A legal text made of sections: privacy notice, terms, processing agreement, data-use terms                                |
-| Entitlement        | The decision that a purpose may run for a subject now                                                                     |
-| Event              | An immutable record of one act                                                                                            |
-| Feature            | A capability of an app that needs one or more purposes. Entitled when all of them are                                     |
-| Gate               | Edge middleware that enforces entitlements in front of an origin. Not built                                               |
-| Grant              | The current state of one subject for one purpose, computed from events                                                    |
-| Instrument         | What permits a purpose: consent, contract, and the others of §3                                                           |
-| Lowering processor | Code that turns data into a less sensitive form, such as an aggregate                                                     |
-| Manifest           | An app's declarations and section hashes at one commit                                                                    |
-| Operation          | What a purpose does with a data item: `collect`, `store`, `use`, `share`                                                  |
-| Policy version     | An immutable snapshot of a document for one locale and region                                                             |
-| Privacy contact    | The administrator who approves policy versions                                                                            |
-| Prompt             | Something a subject has yet to be asked or shown                                                                          |
-| Purpose            | One reason for which an app processes data                                                                                |
-| Request            | A data-subject request: export or erasure                                                                                 |
-| Revision           | A counter on a purpose or a document. Raised only by a breaking change; grants and acceptances are valid for one revision |
-| Section            | The text of one purpose, or a block a deployer adds to a document                                                         |
-| Skew window        | The time within which a grant after a withdrawal does not count                                                           |
-| Store              | A place where data rests                                                                                                  |
-| Subject            | Whom a record is about: a device, a person or an organisation                                                             |
-| Tier               | The weight of a change: `editorial`, `additive`, `breaking`                                                               |
+| Term             | Meaning                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------- |
+| Actor            | The person who performed an act. Always a person subject                                          |
+| App              | A site or product covered by a deployment, known by its slug                                      |
+| Authority        | The scopes an actor holds for a party, as the app asserts them                                    |
+| Block            | The text of one declaration: what the user reads and consents to                                  |
+| Category         | A group of declarations. One of five base categories, or one that behaves like a base category    |
+| Consent version  | A counter per party: the number of its consent, withdrawal and merge records                      |
+| Core             | The Worker that holds a deployment's records and policy versions                                  |
+| Data item        | A named piece of data, such as `contact.email`                                                    |
+| Data owner       | Whose data a declaration handles: a `person`, an `organisation`, or `public`. Exactly one         |
+| Declaration      | The unit of consent: an ID, a definition and a text block. Called "purpose" in earlier versions   |
+| Deployment       | One installation of core, run by one deployer for one or more apps                                |
+| Drift            | A difference in the data paths that no difference in the declarations matches                     |
+| Entitlement      | The decision that a declaration may run for a party now                                           |
+| Event            | An immutable record of one act                                                                    |
+| Finding          | A cookie, storage key, script or host that the declarations do not allow                          |
+| Gate             | The origin name of the middleware in records, and its name in the code                            |
+| Grant            | The current state of one party for one declaration, computed from events                          |
+| Jurisdiction     | Where a visitor is, with the regional rule for the place; and the places a declaration applies to |
+| Middleware       | The Worker in front of a site that serves the consent page and enforces consent                   |
+| Operation        | What a declaration does with a data item: `collect`, `store`, `use`, `share`                      |
+| Party            | A person or an organisation, named by the app's opaque ID, or an anonymous visitor                |
+| Policy           | The content of a `PRIVACY.md`: free text and declarations                                         |
+| Policy version   | One content of an app's policy, with its number, hashes and lifecycle                             |
+| Privacy contact  | The administrator who approves policy versions                                                    |
+| Proof of consent | The interaction on the page that asked, kept beside the consent record                            |
+| Receipt          | The middleware's signature over a consent record                                                  |
+| Request          | A data-subject request: export or erasure                                                         |
+| Revision         | A counter on a declaration. Raised only by a breaking change; a grant is valid for one revision   |
+| Route map        | Every endpoint and page of an app with the declarations it can reach                              |
+| Skew window      | The time within which a grant after a withdrawal does not count                                   |
+| Subject          | A party as records name it: a device, a person or an organisation                                 |
+| Tier             | The weight of a change: `editorial`, `additive`, `breaking`                                       |
+| Validity         | How long a consent lasts before the party is asked again. One per site                            |
 
 ## Test vectors
 
@@ -751,7 +1367,7 @@ check these values; they were computed with a separate implementation.
 | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | Canonical hash of `{}`                                                                                    | `sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a` |
 | Hash of the empty string (empty bucket)                                                                   | `sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
-| Section hash of `"Wir nutzen KI.\n\nZeile zweié"`                                                         | `sha256:25d51d567d72b333087de7fdf05067f089355b2b75382622942331f7fad1326e` |
+| Block hash of `"Wir nutzen KI.\n\nZeile zweié"`                                                           | `sha256:25d51d567d72b333087de7fdf05067f089355b2b75382622942331f7fad1326e` |
 | Subject digest of `[h(a)]`                                                                                | `sha256:9f447b1b473d359884f2b8541a1ad0b7d194ed59b79e8eee48047ec4830564fd` |
 | Subject digest of `[h(b), h(a)]`                                                                          | `sha256:cb6e5d6424eb09d95d48672779cf707c2500440d8775f27db011b948086bb9c2` |
 | Bucket of `person:example/8841`, `org:example/inst_5512`, `device:sub_3kTm`                               | 177, 79, 249                                                              |
@@ -759,20 +1375,46 @@ check these values; they were computed with a separate implementation.
 | Root of 256 empty buckets                                                                                 | `sha256:9166145287acc1d78ecd4799d341106e83e43643f3a3e583f3c953d09c8276eb` |
 | Root for the two subjects above plus `device:sub_3kTm` with `h(c)`                                        | `sha256:4482674eb33958c66378b4bd2ed5be5ccc511a42434fb7508df5e744e7e8d0b1` |
 
-An event. Its canonical form is the following line, with `h(e)` and `h(5)` written out:
+**The example policy of §3.**
+
+| Hash                                         | Result                                                                    |
+| -------------------------------------------- | ------------------------------------------------------------------------- |
+| Block hash of the free text before `account` | `sha256:80fae873a4817051dc97d1862fa1ce2b79267fa3f6f1435b1862eb84b8744598` |
+| Block hash of `account`                      | `sha256:8eb0c9d751ca2e6246513f78d3f2b315e9e9f4379967b0ee6341723ee01e2d76` |
+| Definition hash of `account`                 | `sha256:9165943bad03f1364e29c1eafd567d3ec2245459563ba9ea35719520c62f606b` |
+| Block hash of `performance-tracking`         | `sha256:c8c1326490eee31a201b557e329bbbe6d5b70ad6f7c53398d31854b7b2b78344` |
+| Definition hash of `performance-tracking`    | `sha256:f17ad048ee212dd8027e470a31a2ddbee7cc8dace1f6e573792b82b5c317fc36` |
+| Root                                         | `sha256:c651de83a5e4af40f1b026cc00de043ccf7f1fe1bb9416b8a612eaca942894f4` |
+
+The canonical definition of `account` is this line:
 
 ```
-{"actor":"person:example/8841","authority":["consent.manage"],"context":{"locale":"de","region":"DE"},"occurredAt":"2026-11-28T17:00:00.000Z","origin":"app","policy":"h(e)","purpose":"example/newsletter","revision":1,"section":"h(5)","subject":"person:example/8841","type":"granted","v":0}
+{"category":"necessary","cookies":["session"],"data":{"account.email":["collect","store","use"]},"dependsOn":[],"hosts":[],"id":"account","jurisdiction":[],"optional":false,"owner":"person","recipients":[],"retention":"P2Y","revision":1,"scripts":[],"storage":[]}
 ```
 
-Its ID is `sha256:d273ec03a966f75b7f1158a8a1086cf4d9386166c6b4140f694c76bd422865ca`.
-
-A policy version:
+**A consent record.** Its canonical form is the following line, with `h(a)`, `h(e)`, `h(5)` and
+`h(6)` written out:
 
 ```
-{ "v": 0, "document": "privacy_notice", "locale": "de", "region": "EU",
-  "sections": [h(a), h(1), h(c)], "manifest": h(7), "catalogue": "3a9f0c1",
-  "effectiveAt": "2026-12-15T00:00:00.000Z" }
+{"actor":"person:example/8841","app":"example","authority":["consent.manage"],"context":{"gpc":false,"locale":"de","region":"DE"},"granted":["performance-tracking"],"occurredAt":"2026-11-28T17:00:00.000Z","offered":{"newsletter":{"block":"h(5)","revision":1},"performance-tracking":{"block":"h(6)","revision":2}},"origin":"gate","policy":"h(e)","proof":"h(a)","subject":"person:example/8841","type":"consent","v":0,"version":3}
 ```
 
-Its ID is `sha256:bf8864bbca1e5362be9b8ecb7f537fa5abc36eeb6d2abc43e9f34d26e9d400b4`.
+Its ID is `sha256:9e71d8b8da47bc288d1e2c37285ae551dc2bcf1a8853cecaf90b7accd2288c44`.
+
+**A proof of consent.**
+
+```
+{ "v": 0, "surface": "consent_page",
+  "trace": "s400,0,600;m250,300,880;m16,310,900;d120,312,905;u85,312,905", "dropped": 0,
+  "summary": { "durationMs": 871, "samples": 5, "pointerMoves": 2, "touchMoves": 0,
+               "scrolls": 1, "keys": 0, "longestGapMs": 400, "maxScrollY": 600,
+               "inputs": ["pointer"] },
+  "viewport": { "width": 1280, "height": 720 }, "policyEnd": 1200, "endReached": true,
+  "button": { "id": "allow_selected", "text": "Allow selected",
+              "rect": { "x": 280, "y": 890, "width": 160, "height": 40 } },
+  "activation": "pointer", "landing": { "x": 312, "y": 905 }, "pressedAt": 871 }
+```
+
+It verifies: the landing point (312, 905) lies within the button (280 to 440, 890 to 930), and
+600 + 720 ≥ 1200. Its hash is
+`sha256:76fd183182ee8128c0bd83ad7c80c44e2de23547eafabc4c19a898e12d61246a`.

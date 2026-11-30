@@ -1,355 +1,367 @@
 import * as v from "valibot";
 import { describe, expect, test } from "vitest";
 import {
-  canonicalize,
   EVENT_TYPES,
   eventId,
   EventSchema,
   hasRequiredAuthority,
-  hashCanonical,
-  isDocumentEvent,
-  isGrantEvent,
+  isConsentEvent,
   isRequestEvent,
+  MAX_DECLARATIONS_PER_EVENT,
   parseEvent,
+  recordRefusal,
   REQUIRED_AUTHORITY,
   StoredEventSchema,
   verifyEventId,
   withEventId,
   type EventInput,
 } from "../src/index.ts";
-import { event, exampleEvent, h } from "./fixtures.ts";
+import { event, exampleConsent, h } from "./fixtures.ts";
 
 const base = {
   v: 0,
+  app: "example",
   subject: "person:example/8841",
-  actor: "person:example/8841",
   occurredAt: "2026-11-28T17:00:00.000Z",
-  origin: "app",
+  origin: "gate",
 } as const;
+const acting = { actor: "person:example/8841", authority: ["consent.manage" as const] };
 
-/** One valid event of every type. */
-const samples: Record<(typeof EVENT_TYPES)[number], EventInput> = {
-  notice_shown: {
+const EXAMPLES: Record<(typeof EVENT_TYPES)[number], EventInput> = {
+  consent: exampleConsent(),
+  withdrawn: { ...base, type: "withdrawn", declarations: ["newsletter", "performance-tracking"] },
+  merged: {
     ...base,
-    type: "notice_shown",
-    authority: ["privacy.manage"],
-    document: "privacy_notice",
-    policy: h("e"),
-  },
-  accepted: {
-    ...base,
-    type: "accepted",
-    authority: ["terms.accept"],
-    document: "terms",
-    policy: h("e"),
-    revision: 3,
-  },
-  granted: exampleEvent(),
-  withdrawn: { ...exampleEvent(), type: "withdrawn" },
-  objected: {
-    ...base,
-    type: "objected",
-    authority: ["privacy.manage"],
-    purpose: "example/analytics",
-    revision: 1,
+    ...acting,
+    type: "merged",
+    from: "device:sub_3kTm",
+    carried: {
+      newsletter: {
+        revision: 1,
+        version: 3,
+        policy: h("e"),
+        block: h("5"),
+        consent: h("c"),
+        givenAt: "2026-11-01T10:00:00.000Z",
+      },
+    },
   },
   request_export: {
     ...base,
     type: "request_export",
-    authority: ["data.request"],
-    origin: "core",
-    request: "req_01HZX",
+    request: "req_1",
     deadline: "2026-12-28T17:00:00.000Z",
   },
   request_erasure: {
     ...base,
     type: "request_erasure",
-    authority: ["data.request"],
-    origin: "core",
-    request: "req_01HZY",
+    request: "req_2",
     deadline: "2026-12-28T17:00:00.000Z",
-    purpose: "example/newsletter",
+    declaration: "newsletter",
   },
-  request_completed: {
-    v: 0,
-    type: "request_completed",
-    subject: "person:example/8841",
-    occurredAt: "2026-12-01T09:00:00.000Z",
-    origin: "core",
-    request: "req_01HZX",
-  },
+  request_completed: { ...base, origin: "core", type: "request_completed", request: "req_1" },
 };
 
-describe("event schema (§6)", () => {
-  test("accepts an example", () => {
-    expect(parseEvent(exampleEvent())).toEqual({ ok: true, event: exampleEvent() });
+function issuesOf(input: unknown): string[] {
+  const result = parseEvent(input);
+  return result.ok ? [] : result.issues.map((issue) => issue.path);
+}
+
+describe("event schema (§7)", () => {
+  test("there are exactly six types", () => {
+    expect(EVENT_TYPES).toEqual([
+      "consent",
+      "withdrawn",
+      "merged",
+      "request_export",
+      "request_erasure",
+      "request_completed",
+    ]);
   });
 
   test.each(EVENT_TYPES)("accepts a %s event", (type) => {
-    const result = parseEvent(samples[type]);
-    expect(result).toEqual({ ok: true, event: samples[type] });
+    expect(parseEvent(EXAMPLES[type])).toEqual({ ok: true, event: EXAMPLES[type] });
   });
 
-  test("there are exactly eight types", () => {
-    expect(EVENT_TYPES).toHaveLength(8);
-    expect(parseEvent({ ...exampleEvent(), type: "revoked" }).ok).toBe(false);
+  test("readers reject versions and types they do not know", () => {
+    expect(issuesOf({ ...EXAMPLES.withdrawn, v: 1 })).toEqual(["v"]);
+    expect(issuesOf({ ...EXAMPLES.withdrawn, type: "granted" })).toEqual(["type"]);
+    expect(issuesOf({ ...EXAMPLES.withdrawn, type: "notice_shown" })).toEqual(["type"]);
+    expect(parseEvent(null).ok).toBe(false);
+    expect(parseEvent("consent").ok).toBe(false);
   });
 
-  test("readers reject versions they do not know (§11)", () => {
-    expect(parseEvent({ ...exampleEvent(), v: 1 }).ok).toBe(false);
-    expect(parseEvent({ ...exampleEvent(), v: "0" }).ok).toBe(false);
+  test.each<[string, Record<string, unknown>]>([
+    ["an IP address", { ip: "203.0.113.7" }],
+    ["a user agent", { userAgent: "Mozilla/5.0" }],
+    ["free text", { note: "asked by phone" }],
+    ["the trace itself", { trace: "m1,2,3" }],
+  ])("an event cannot carry %s", (_name, extra) => {
+    for (const type of EVENT_TYPES) {
+      expect(parseEvent({ ...EXAMPLES[type], ...extra }).ok, type).toBe(false);
+    }
+    expect(parseEvent({ ...exampleConsent(), context: { locale: "de", ...extra } }).ok).toBe(false);
   });
 
-  test("a device event has no actor and no authority", () => {
-    const device: EventInput = {
-      v: 0,
-      type: "granted",
-      subject: "device:sub_3kTm",
-      purpose: "cat/google/analytics",
-      revision: 1,
-      occurredAt: "2026-11-28T17:00:00.000Z",
-      origin: "gate",
-    };
-    expect(parseEvent(device).ok).toBe(true);
+  test("the context is locale, place and the GPC signal, nothing else", () => {
+    expect(parseEvent({ ...exampleConsent(), context: {} }).ok).toBe(true);
+    expect(parseEvent({ ...exampleConsent(), context: { region: "US-CA", gpc: true } }).ok).toBe(
+      true,
+    );
+    expect(issuesOf({ ...exampleConsent(), context: { region: "California" } })).toEqual([
+      "context.region",
+    ]);
+    expect(issuesOf({ ...exampleConsent(), context: { gpc: "1" } })).toEqual(["context.gpc"]);
+  });
+
+  test("a device has no actor; actor and authority appear only together", () => {
+    const device = { ...exampleConsent(), subject: "device:sub_3kTm" };
+    expect(parseEvent(device).ok).toBe(false);
+    const { actor: _actor, authority: _authority, ...anonymous } = device;
+    expect(parseEvent(anonymous).ok).toBe(true);
+    const { authority: _dropped, ...withoutAuthority } = exampleConsent();
+    expect(parseEvent(withoutAuthority).ok).toBe(false);
+    expect(parseEvent({ ...exampleConsent(), actor: "org:example/1" }).ok).toBe(false);
+    expect(parseEvent({ ...exampleConsent(), authority: [] }).ok).toBe(false);
     expect(
-      parseEvent({ ...device, actor: "person:example/8841", authority: ["consent.manage"] }).ok,
+      parseEvent({ ...exampleConsent(), authority: ["consent.manage", "consent.manage"] }).ok,
     ).toBe(false);
   });
 
-  test("actor and authority appear only together", () => {
-    const { authority: _authority, ...withoutAuthority } = exampleEvent();
-    const { actor: _actor, ...withoutActor } = exampleEvent();
-    expect(parseEvent(withoutAuthority).ok).toBe(false);
-    expect(parseEvent(withoutActor).ok).toBe(false);
+  test("an organisation's consent is given by a person acting for it", () => {
+    expect(parseEvent({ ...exampleConsent(), subject: "org:example/inst_5512" }).ok).toBe(true);
   });
 
-  test("an organisation's event is performed by a person", () => {
-    const org = { ...samples.accepted, subject: "org:example/inst_5512" };
-    expect(parseEvent(org).ok).toBe(true);
-    expect(parseEvent({ ...org, actor: "org:example/inst_5512" }).ok).toBe(false);
-    expect(parseEvent({ ...org, actor: "device:x" }).ok).toBe(false);
+  test("subject and actor belong to the event's app", () => {
+    expect(parseEvent({ ...exampleConsent(), app: "other" }).ok).toBe(false);
+    expect(parseEvent({ ...exampleConsent(), actor: "person:other/1" }).ok).toBe(false);
+    expect(parseEvent({ ...EXAMPLES.withdrawn, subject: "device:x", app: "other" }).ok).toBe(true);
   });
 
-  describe("document-level and purpose-level events", () => {
-    test("purpose-level events need purpose and revision and take no document", () => {
-      for (const type of ["granted", "withdrawn", "objected"] as const) {
-        const sample = samples[type] as Record<string, unknown>;
-        const { purpose: _purpose, ...withoutPurpose } = sample;
-        const { revision: _revision, ...withoutRevision } = sample;
-        expect(parseEvent(withoutPurpose).ok, type).toBe(false);
-        expect(parseEvent(withoutRevision).ok, type).toBe(false);
-        expect(parseEvent({ ...sample, document: "terms" }).ok, type).toBe(false);
-      }
-    });
-
-    test("document-level events name a document and a policy and take no purpose", () => {
-      for (const type of ["notice_shown", "accepted"] as const) {
-        const sample = samples[type] as Record<string, unknown>;
-        const { document: _document, ...withoutDocument } = sample;
-        const { policy: _policy, ...withoutPolicy } = sample;
-        expect(parseEvent(withoutDocument).ok, type).toBe(false);
-        expect(parseEvent(withoutPolicy).ok, type).toBe(false);
-        expect(parseEvent({ ...sample, purpose: "example/newsletter" }).ok, type).toBe(false);
-        expect(parseEvent({ ...sample, purpose: "" }).ok, type).toBe(false);
-      }
-    });
-
-    test("accepted names the document revision; notice_shown does not", () => {
-      const { revision: _revision, ...withoutRevision } = samples.accepted as Record<
-        string,
-        unknown
-      >;
-      expect(parseEvent(withoutRevision).ok).toBe(false);
-      expect(parseEvent({ ...samples.notice_shown, revision: 1 }).ok).toBe(false);
-    });
-
-    test("request events name a request; only erasure may name a purpose", () => {
-      const { request: _request, ...withoutRequest } = samples.request_export as Record<
-        string,
-        unknown
-      >;
-      const { deadline: _deadline, ...withoutDeadline } = samples.request_export as Record<
-        string,
-        unknown
-      >;
-      const { purpose: _purpose, ...wholeSubject } = samples.request_erasure as Record<
-        string,
-        unknown
-      >;
-      expect(parseEvent(withoutRequest).ok).toBe(false);
-      expect(parseEvent(withoutDeadline).ok).toBe(false);
-      expect(parseEvent(wholeSubject).ok).toBe(true);
-      expect(parseEvent({ ...samples.request_export, purpose: "example/newsletter" }).ok).toBe(
-        false,
-      );
-      expect(parseEvent({ ...samples.request_completed, deadline: base.occurredAt }).ok).toBe(
-        false,
-      );
-    });
-
-    test("type guards", () => {
-      const kinds = EVENT_TYPES.map((type) => {
-        const sample = event(samples[type]);
-        return [isGrantEvent(sample), isDocumentEvent(sample), isRequestEvent(sample)];
-      });
-      expect(kinds).toEqual([
-        [false, true, false],
-        [false, true, false],
-        [true, false, false],
-        [true, false, false],
-        [true, false, false],
-        [false, false, true],
-        [false, false, true],
-        [false, false, true],
-      ]);
-    });
+  test("a consent names the version, what was offered, what was granted and its proof", () => {
+    const consent = exampleConsent();
+    for (const member of ["version", "policy", "offered", "granted", "proof"] as const) {
+      const { [member]: _removed, ...rest } = consent;
+      expect(issuesOf(rest), member).toEqual([member]);
+    }
+    expect(parseEvent({ ...consent, granted: [] }).ok).toBe(true);
+    expect(parseEvent({ ...consent, granted: ["newsletter", "performance-tracking"] }).ok).toBe(
+      true,
+    );
+    expect(parseEvent({ ...consent, granted: ["performance-tracking", "newsletter"] }).ok).toBe(
+      false,
+    );
+    expect(parseEvent({ ...consent, granted: ["other"] }).ok).toBe(false);
+    expect(parseEvent({ ...consent, offered: {}, granted: [] }).ok).toBe(false);
+    expect(
+      parseEvent({
+        ...consent,
+        offered: { newsletter: { revision: 1, block: h("5"), text: "x" } },
+        granted: [],
+      }).ok,
+    ).toBe(false);
+    expect(
+      issuesOf({
+        ...consent,
+        offered: { "Not An ID": { revision: 1, block: h("5") } },
+        granted: [],
+      }),
+    ).not.toEqual([]);
+    expect(issuesOf({ ...consent, version: 0 })).toEqual(["version"]);
+    expect(issuesOf({ ...consent, proof: "trace" })).toEqual(["proof"]);
   });
 
-  describe("no IP address, user agent or free text", () => {
-    test.each([
-      ["ip", "203.0.113.7"],
-      ["ipAddress", "2001:db8::1"],
-      ["userAgent", "Mozilla/5.0"],
-      ["user_agent", "Mozilla/5.0"],
-      ["note", "called support"],
-      ["reason", "no longer interested"],
-      ["email", "jane@example.com"],
-      ["name", "Jane"],
-      ["id", h("a")],
-      ["document", "terms"],
-    ])("rejects the extra member %s on every purpose-level event", (key, value) => {
-      const result = parseEvent({ ...exampleEvent(), [key]: value });
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.issues.map((issue) => issue.path)).toContain(key);
-    });
-
-    test.each(EVENT_TYPES)("rejects an extra member on %s", (type) => {
-      expect(parseEvent({ ...samples[type], userAgent: "Mozilla/5.0" }).ok).toBe(false);
-    });
-
-    test("rejects extra members in context", () => {
-      const result = parseEvent({
-        ...exampleEvent(),
-        context: { locale: "de", region: "DE", ip: "203.0.113.7" },
-      });
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.issues[0]?.path).toBe("context.ip");
-      expect(parseEvent({ ...exampleEvent(), context: { userAgent: "x" } }).ok).toBe(false);
-    });
-
-    test.each<[string, Record<string, unknown>]>([
-      ["subject", { subject: "Jane Doe" }],
-      ["subject with an email address", { subject: "person:example/jane@example.com" }],
-      ["actor", { actor: "the admin" }],
-      ["authority", { authority: ["admin"] }],
-      ["repeated authority", { authority: ["consent.manage", "consent.manage"] }],
-      ["empty authority", { authority: [] }],
-      ["purpose", { purpose: "send me the newsletter" }],
-      ["revision", { revision: "latest" }],
-      ["revision 0", { revision: 0 }],
-      ["section", { section: "Section 4" }],
-      ["policy", { policy: "v2" }],
-      ["occurredAt", { occurredAt: "yesterday" }],
-      ["occurredAt with offset", { occurredAt: "2026-11-28T18:00:00.000+01:00" }],
-      ["origin", { origin: "browser" }],
-      ["locale", { context: { locale: "German (Germany)" } }],
-      ["region", { context: { region: "Bavaria" } }],
-      ["context", { context: "at home" }],
-    ])("rejects free text in %s", (_name, change) => {
-      expect(parseEvent({ ...exampleEvent(), ...change }).ok).toBe(false);
-    });
-
-    test("rejects free text in document and request", () => {
-      expect(parseEvent({ ...samples.accepted, document: "Terms of Service" }).ok).toBe(false);
-      expect(parseEvent({ ...samples.request_export, request: "please export my data" }).ok).toBe(
-        false,
-      );
-    });
+  test("a consent offers at most 256 declarations", () => {
+    const offered: Record<string, { revision: number; block: string }> = {};
+    for (let index = 0; index <= MAX_DECLARATIONS_PER_EVENT; index++) {
+      offered[`d${index}`] = { revision: 1, block: h("5") };
+    }
+    expect(parseEvent({ ...exampleConsent(), offered, granted: [] }).ok).toBe(false);
   });
 
-  test("rejects what is not an object", () => {
-    expect(parseEvent(null).ok).toBe(false);
-    expect(parseEvent("granted").ok).toBe(false);
-    expect(parseEvent([]).ok).toBe(false);
+  test("a withdrawal is its own record and lists what is withdrawn", () => {
+    expect(parseEvent({ ...EXAMPLES.withdrawn, declarations: [] }).ok).toBe(false);
+    expect(parseEvent({ ...EXAMPLES.withdrawn, declarations: ["b", "a"] }).ok).toBe(false);
+    expect(parseEvent({ ...EXAMPLES.withdrawn, version: 3 }).ok).toBe(false);
+  });
+
+  test("a merge is recorded for a person and links a device", () => {
+    expect(parseEvent({ ...EXAMPLES.merged, from: "person:example/1" }).ok).toBe(false);
+    expect(parseEvent({ ...EXAMPLES.merged, subject: "org:example/1" }).ok).toBe(false);
+    expect(parseEvent({ ...EXAMPLES.merged, carried: {} }).ok).toBe(true);
+    const { carried: _carried, ...withoutCarried } = EXAMPLES.merged as Record<string, unknown>;
+    expect(issuesOf(withoutCarried)).toEqual(["carried"]);
+  });
+
+  test("requests", () => {
+    const { declaration: _declaration, ...whole } = EXAMPLES.request_erasure as Record<
+      string,
+      unknown
+    >;
+    expect(parseEvent(whole).ok).toBe(true);
+    expect(parseEvent({ ...EXAMPLES.request_export, declaration: "newsletter" }).ok).toBe(false);
+    expect(issuesOf({ ...EXAMPLES.request_export, request: "a b" })).toEqual(["request"]);
+    expect(isRequestEvent(event(EXAMPLES.request_export))).toBe(true);
+    expect(isRequestEvent(event(EXAMPLES.consent))).toBe(false);
+  });
+
+  test("consent, withdrawal and merge make a consent version", () => {
+    expect(EVENT_TYPES.filter((type) => isConsentEvent({ type }))).toEqual([
+      "consent",
+      "withdrawn",
+      "merged",
+    ]);
   });
 });
 
-describe("eventId (§6)", () => {
+describe("eventId (§7)", () => {
   test("is the SHA-256 of the canonical event (fixed vector)", async () => {
-    expect(canonicalize(exampleEvent())).toBe(
-      `{"actor":"person:example/8841","authority":["consent.manage"],"context":{"locale":"de","region":"DE"},"occurredAt":"2026-11-28T17:00:00.000Z","origin":"app","policy":"${h("e")}","purpose":"example/newsletter","revision":1,"section":"${h("5")}","subject":"person:example/8841","type":"granted","v":0}`,
-    );
-    expect(await eventId(exampleEvent())).toBe(
-      "sha256:d273ec03a966f75b7f1158a8a1086cf4d9386166c6b4140f694c76bd422865ca",
+    expect(await eventId(exampleConsent())).toBe(
+      "sha256:9e71d8b8da47bc288d1e2c37285ae551dc2bcf1a8853cecaf90b7accd2288c44",
     );
   });
 
-  test("id is not part of the hashed content", async () => {
-    const stored = await withEventId(event(exampleEvent()));
-    expect(stored.id).toBe(await eventId(exampleEvent()));
+  test("id is not part of the hashed content, and key order does not matter", async () => {
+    const stored = await withEventId(event(exampleConsent()));
     expect(await eventId(stored)).toBe(stored.id);
-    expect(await eventId({ ...stored, id: h("0") })).toBe(stored.id);
-    expect(stored.id).not.toBe(await hashCanonical(stored));
-  });
-
-  test("does not depend on key order", async () => {
-    const reversed = Object.fromEntries(Object.entries(exampleEvent()).toReversed());
-    expect(await eventId(reversed as EventInput)).toBe(await eventId(exampleEvent()));
-  });
-
-  test("every member is part of the identity", async () => {
-    const id = await eventId(exampleEvent());
-    const variants: EventInput[] = [
-      { ...exampleEvent(), type: "withdrawn" },
-      { ...exampleEvent(), occurredAt: "2026-11-28T17:00:00.001Z" },
-      { ...exampleEvent(), origin: "core" },
-      { ...exampleEvent(), context: { locale: "de" } },
-      { ...exampleEvent(), authority: ["consent.manage", "privacy.manage"] },
-    ];
-    const ids = await Promise.all(variants.map((variant) => eventId(variant)));
-    expect(new Set([id, ...ids]).size).toBe(variants.length + 1);
-  });
-
-  test("verifyEventId detects a changed event", async () => {
-    const stored = await withEventId(event(exampleEvent()));
     expect(await verifyEventId(stored)).toBe(true);
-    expect(await verifyEventId({ ...stored, origin: "core" })).toBe(false);
+    const reversed = Object.fromEntries(Object.entries(exampleConsent()).toReversed());
+    expect(await eventId(reversed as EventInput)).toBe(stored.id);
   });
 
-  test("the stored form requires a well-formed id and stays strict", async () => {
-    const stored = await withEventId(event(exampleEvent()));
+  test("every member is part of the identity, the proof included", async () => {
+    const id = await eventId(exampleConsent());
+    const changes: Partial<ReturnType<typeof exampleConsent>>[] = [
+      { subject: "person:example/8842", actor: "person:example/8842" },
+      { occurredAt: "2026-11-28T17:00:00.001Z" },
+      { version: 4 },
+      { policy: h("d") },
+      { granted: [] },
+      { proof: h("b") },
+      { context: { locale: "de", region: "DE", gpc: true } },
+      { offered: { ...exampleConsent().offered, newsletter: { revision: 2, block: h("5") } } },
+    ];
+    for (const change of changes) {
+      expect(await eventId({ ...exampleConsent(), ...change }), JSON.stringify(change)).not.toBe(
+        id,
+      );
+    }
+  });
+
+  test("verifyEventId detects a changed event; the stored form stays strict", async () => {
+    const stored = await withEventId(event(exampleConsent()));
+    expect(await verifyEventId({ ...stored, granted: [] } as typeof stored)).toBe(false);
     expect(v.is(StoredEventSchema, stored)).toBe(true);
-    expect(v.is(StoredEventSchema, exampleEvent())).toBe(false);
-    expect(v.is(StoredEventSchema, { ...stored, id: "9f2c" })).toBe(false);
+    expect(v.is(StoredEventSchema, { ...stored, id: "abc" })).toBe(false);
     expect(v.is(StoredEventSchema, { ...stored, ip: "203.0.113.7" })).toBe(false);
     expect(v.is(EventSchema, stored)).toBe(false);
   });
 });
 
-describe("authority per event type", () => {
-  test("mapping", () => {
+describe("authority and who may record what (§7)", () => {
+  test("the scope each type needs", () => {
     expect(REQUIRED_AUTHORITY).toEqual({
-      notice_shown: null,
-      accepted: "terms.accept",
-      granted: "consent.manage",
+      consent: "consent.manage",
       withdrawn: "consent.manage",
-      objected: "privacy.manage",
+      merged: "consent.manage",
       request_export: "data.request",
       request_erasure: "data.request",
       request_completed: null,
     });
+    expect(hasRequiredAuthority(event(exampleConsent()))).toBe(true);
+    expect(
+      hasRequiredAuthority({
+        type: "consent",
+        actor: "person:example/1",
+        authority: ["data.request"],
+      }),
+    ).toBe(false);
+    expect(hasRequiredAuthority({ type: "consent" })).toBe(true);
+    expect(
+      hasRequiredAuthority({
+        type: "request_completed",
+        actor: "person:example/1",
+        authority: ["data.request"],
+      }),
+    ).toBe(true);
   });
 
-  test("an actor needs the scope of the event type", () => {
-    expect(hasRequiredAuthority(event(exampleEvent()))).toBe(true);
-    expect(hasRequiredAuthority(event({ ...exampleEvent(), authority: ["terms.accept"] }))).toBe(
-      false,
+  const declarations = [
+    { id: "account", optional: false, owner: "person" as const },
+    { id: "newsletter", optional: true, owner: "person" as const },
+    { id: "team-insights", optional: true, owner: "organisation" as const },
+  ];
+  const person = "person:example/8841";
+  const consent = (overrides: Record<string, unknown> = {}) => ({
+    type: "consent" as const,
+    origin: "gate" as const,
+    subject: person,
+    actor: person,
+    offered: { newsletter: {} },
+    ...overrides,
+  });
+
+  test("nothing speaks against a person's own consent on the middleware's page", () => {
+    expect(recordRefusal(consent(), declarations)).toBeNull();
+    expect(recordRefusal(consent({ origin: "core" }), declarations)).toBeNull();
+    expect(
+      recordRefusal(consent({ subject: "device:x", actor: undefined }), declarations),
+    ).toBeNull();
+  });
+
+  test.each<[string, Record<string, unknown>, string]>([
+    ["an app cannot record a consent", { origin: "app" }, "origin_not_allowed"],
+    ["nobody consents for a person", { actor: "person:example/1" }, "not_the_data_subject"],
+    ["a consent without anybody", { actor: undefined }, "not_the_data_subject"],
+    [
+      "an organisation needs a representative",
+      { subject: "org:example/1", actor: undefined, offered: { "team-insights": {} } },
+      "actor_required",
+    ],
+    ["an unknown declaration", { offered: { other: {} } }, "unknown_declaration"],
+    ["a required declaration", { offered: { account: {} } }, "not_optional"],
+    [
+      "a person cannot consent for an organisation's data",
+      { offered: { "team-insights": {} } },
+      "wrong_party_kind",
+    ],
+    [
+      "an organisation cannot consent for a person's data",
+      { subject: "org:example/1", offered: { newsletter: {} } },
+      "wrong_party_kind",
+    ],
+  ])("%s", (_name, overrides, refusal) => {
+    expect(recordRefusal(consent(overrides), declarations)).toBe(refusal);
+  });
+
+  test("a representative consents for the organisation", () => {
+    expect(
+      recordRefusal(
+        consent({ subject: "org:example/1", offered: { "team-insights": {} } }),
+        declarations,
+      ),
+    ).toBeNull();
+  });
+
+  test("merges and withdrawals", () => {
+    const merged = {
+      type: "merged" as const,
+      origin: "gate" as const,
+      subject: person,
+      actor: person,
+    };
+    expect(recordRefusal(merged)).toBeNull();
+    expect(recordRefusal({ ...merged, origin: "app" })).toBe("origin_not_allowed");
+    expect(recordRefusal({ ...merged, actor: "person:example/1" })).toBe("not_the_data_subject");
+    const withdrawn = { type: "withdrawn" as const, origin: "app" as const, subject: person };
+    expect(recordRefusal({ ...withdrawn, declarations: ["newsletter"] }, declarations)).toBeNull();
+    expect(recordRefusal({ ...withdrawn, declarations: ["account"] }, declarations)).toBe(
+      "not_optional",
     );
-    expect(hasRequiredAuthority(event(samples.notice_shown))).toBe(true);
-  });
-
-  test("events without an actor need none", () => {
-    expect(hasRequiredAuthority(event(samples.request_completed))).toBe(true);
-    expect(hasRequiredAuthority({ type: "granted" })).toBe(true);
+    expect(recordRefusal({ ...withdrawn, declarations: ["gone"] }, declarations)).toBe(
+      "unknown_declaration",
+    );
+    expect(recordRefusal({ ...withdrawn, declarations: ["gone"] })).toBeNull();
+    expect(recordRefusal({ type: "request_export", origin: "app", subject: person })).toBeNull();
   });
 });

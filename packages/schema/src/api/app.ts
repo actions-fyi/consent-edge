@@ -4,7 +4,7 @@
  */
 import * as v from "valibot";
 import { RequestIdSchema } from "../events.ts";
-import { PurposeIdSchema, SubjectSchema } from "../identifiers.ts";
+import { DeclarationIdSchema, SubjectSchema } from "../identifiers.ts";
 import { TimestampSchema } from "../time.ts";
 
 /** Kinds of data-subject requests (glossary: Request). */
@@ -30,13 +30,13 @@ export const ExportRequestSchema = v.strictObject({
 export type ExportRequest = v.InferOutput<typeof ExportRequestSchema>;
 
 /**
- * Valibot schema for the request of `POST /erase`: like an export, with an optional `purpose` to
- * erase only the data stored for that purpose.
+ * Valibot schema for the request of `POST /erase`: like an export, with an optional `declaration`
+ * to erase only the data labelled with that declaration.
  */
 export const EraseRequestSchema = v.strictObject({
   request: RequestIdSchema,
   subject: SubjectSchema,
-  purpose: v.exactOptional(PurposeIdSchema),
+  declaration: v.exactOptional(DeclarationIdSchema),
   deadline: TimestampSchema,
 });
 /** Request body of `POST /erase`. */

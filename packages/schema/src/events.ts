@@ -5,9 +5,12 @@ import * as v from "valibot";
 import { AuthoritySchema, OriginSchema, type AuthorityScope, type EventType } from "./enums.ts";
 import { hashCanonical, HashSchema, type Hash } from "./hash.ts";
 import {
+  AppSlugSchema,
+  DeclarationIdListSchema,
+  DeclarationIdSchema,
   DeviceSubjectSchema,
   PersonSubjectSchema,
-  PurposeIdSchema,
+  subjectApp,
   SubjectSchema,
   subjectKind,
 } from "./identifiers.ts";
@@ -15,13 +18,11 @@ import { LocaleSchema, RegionSchema } from "./locale.ts";
 import { TimestampSchema } from "./time.ts";
 import { PROTOCOL_VERSION } from "./version.ts";
 
-/** Declaration-level event types: they name a `purpose` and decide the grant (protocol §7). */
-export const GRANT_EVENT_TYPES = ["granted", "withdrawn"] as const;
 /**
  * The event types that make a new consent version of a party (protocol §7, "Consent version"):
  * every consent, every withdrawal and every identity merge.
  */
-export const CONSENT_EVENT_TYPES = ["granted", "withdrawn", "merged"] as const;
+export const CONSENT_EVENT_TYPES = ["consent", "withdrawn", "merged"] as const;
 /** Request event types: they name a data-subject `request` (protocol §11). */
 export const REQUEST_EVENT_TYPES = [
   "request_export",
@@ -29,24 +30,65 @@ export const REQUEST_EVENT_TYPES = [
   "request_completed",
 ] as const;
 
+/** Most declarations one event names. */
+export const MAX_DECLARATIONS_PER_EVENT = 256;
+
 /** Valibot schema for the ID of a data-subject request: 1 to 64 of `A-Z a-z 0-9 _ -`. */
 export const RequestIdSchema = v.pipe(
   v.string(),
   v.regex(/^[A-Za-z0-9_-]{1,64}$/, "Expected a request ID"),
 );
 
-/** Valibot schema for an event's `context`. Only locale and region; nothing about the client. */
+/**
+ * Valibot schema for an event's `context`: the locale the party was served, the place it was
+ * resolved to (a country such as `DE` or a region such as `US-CA`), and whether the request
+ * carried the Global Privacy Control signal. Nothing else about the client.
+ */
 export const EventContextSchema = v.strictObject({
   locale: v.exactOptional(LocaleSchema),
   region: v.exactOptional(RegionSchema),
+  gpc: v.exactOptional(v.boolean()),
 });
 
 const revision = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
-/** The number of a policy version of the app (protocol §7). */
+/** The number of a policy version of the app (protocol §6). */
 const version = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
+
+function limited<S extends v.GenericSchema<Record<string, unknown>>>(schema: S) {
+  return v.pipe(
+    schema,
+    v.check(
+      (value) => Object.keys(value).length <= MAX_DECLARATIONS_PER_EVENT,
+      `At most ${MAX_DECLARATIONS_PER_EVENT} declarations`,
+    ),
+  );
+}
+
+/** Valibot schema for what a consent record keeps of an optional declaration it offered. */
+export const OfferedBlockSchema = v.strictObject({
+  /** The declaration's revision in the policy version. */
+  revision,
+  /** The hash of the declaration's text block. */
+  block: HashSchema,
+});
+
+/** Valibot schema for a grant an identity merge carries from the anonymous visitor. */
+export const CarriedGrantSchema = v.strictObject({
+  revision,
+  /** The policy version the visitor consented to, and its root hash. */
+  version,
+  policy: HashSchema,
+  /** The hash of the declaration's text block in that version. */
+  block: HashSchema,
+  /** The ID of the visitor's consent record. Its proof stays the proof of this grant. */
+  consent: HashSchema,
+  /** When the visitor gave the consent. The validity counts from here. */
+  givenAt: TimestampSchema,
+});
 
 const common = {
   v: v.literal(PROTOCOL_VERSION),
+  app: AppSlugSchema,
   subject: SubjectSchema,
   actor: v.exactOptional(PersonSubjectSchema),
   authority: v.exactOptional(AuthoritySchema),
@@ -56,30 +98,33 @@ const common = {
 };
 
 const members = {
-  notice_shown: { ...common, version, policy: HashSchema },
-  granted: {
+  consent: {
     ...common,
-    purpose: PurposeIdSchema,
-    revision,
     version,
     policy: HashSchema,
-    section: HashSchema,
+    offered: limited(v.record(DeclarationIdSchema, OfferedBlockSchema)),
+    granted: DeclarationIdListSchema,
+    proof: HashSchema,
   },
   withdrawn: {
     ...common,
-    purpose: PurposeIdSchema,
-    revision,
-    version: v.exactOptional(version),
-    policy: v.exactOptional(HashSchema),
-    section: v.exactOptional(HashSchema),
+    declarations: v.pipe(
+      DeclarationIdListSchema,
+      v.minLength(1),
+      v.maxLength(MAX_DECLARATIONS_PER_EVENT),
+    ),
   },
-  merged: { ...common, from: DeviceSubjectSchema },
+  merged: {
+    ...common,
+    from: DeviceSubjectSchema,
+    carried: limited(v.record(DeclarationIdSchema, CarriedGrantSchema)),
+  },
   request_export: { ...common, request: RequestIdSchema, deadline: TimestampSchema },
   request_erasure: {
     ...common,
     request: RequestIdSchema,
     deadline: TimestampSchema,
-    purpose: v.exactOptional(PurposeIdSchema),
+    declaration: v.exactOptional(DeclarationIdSchema),
   },
   request_completed: { ...common, request: RequestIdSchema },
 };
@@ -95,10 +140,30 @@ function actorRules(event: {
 const ACTOR_RULES_MESSAGE =
   "A device subject has no actor, and actor and authority appear only together";
 
-function mergeRules(event: { type: string; subject: string }): boolean {
-  return event.type !== "merged" || subjectKind(event.subject) === "person";
+function appRules(event: { app: string; subject: string; actor?: string | undefined }): boolean {
+  return [event.subject, event.actor].every((subject) => {
+    const app = subject === undefined ? undefined : subjectApp(subject);
+    return app === undefined || app === event.app;
+  });
 }
-const MERGE_RULES_MESSAGE = "An identity merge is recorded for a person subject";
+const APP_RULES_MESSAGE = "Subject and actor must belong to the event's app";
+
+function typeRules(event: {
+  type: string;
+  subject: string;
+  offered?: Record<string, unknown>;
+  granted?: readonly string[];
+}): boolean {
+  if (event.type === "merged") return subjectKind(event.subject) === "person";
+  if (event.type !== "consent" || !event.offered) return true;
+  const offered = event.offered;
+  return (
+    Object.keys(offered).length > 0 &&
+    (event.granted ?? []).every((id) => Object.hasOwn(offered, id))
+  );
+}
+const TYPE_RULES_MESSAGE =
+  "A consent offers at least one declaration and grants only offered ones; a merge is recorded for a person";
 
 const id = { id: HashSchema };
 
@@ -109,20 +174,22 @@ const id = { id: HashSchema };
  * an event cannot carry an IP address, a user agent or free text. Every string member is an
  * identifier, a hash, a timestamp, a locale or region tag, or one of a closed list.
  *
- * - `granted` names one declaration (`purpose`) and its `revision`, the policy version the party
- *   saw (`version`, its root hash `policy`) and the hash of the declaration's text block
- *   (`section`). One act that allows several declarations is one event per declaration.
- * - `withdrawn` names the declaration and its revision; the three references are optional.
- * - `notice_shown` names the policy version shown.
- * - `merged` links an anonymous visitor (`from`, a device) to the account in `subject`.
+ * - `consent` is one act on a consent page: the policy version the party saw (`version`, its
+ *   root hash `policy`), every optional declaration the page offered with its revision and the
+ *   hash of its text block (`offered`), the ones the party allowed (`granted`, sorted), and the
+ *   hash of the proof of consent (`proof`). An offered declaration that is not granted is
+ *   declined.
+ * - `withdrawn` names the declarations withdrawn (sorted).
+ * - `merged` links an anonymous visitor (`from`, a device) to the account in `subject` and names
+ *   the grants carried over (`carried`).
  * - `request_export`, `request_erasure` name a `request` and its `deadline`; `request_erasure`
- *   optionally one `purpose`. `request_completed` names the `request`.
+ *   optionally one `declaration`. `request_completed` names the `request`.
  * - `actor` is absent for device subjects; `actor` and `authority` appear only together.
+ * - Person and organisation IDs in `subject` and `actor` belong to `app`.
  */
 export const EventSchema = v.pipe(
   v.variant("type", [
-    v.strictObject({ type: v.literal("notice_shown"), ...members.notice_shown }),
-    v.strictObject({ type: v.literal("granted"), ...members.granted }),
+    v.strictObject({ type: v.literal("consent"), ...members.consent }),
     v.strictObject({ type: v.literal("withdrawn"), ...members.withdrawn }),
     v.strictObject({ type: v.literal("merged"), ...members.merged }),
     v.strictObject({ type: v.literal("request_export"), ...members.request_export }),
@@ -130,14 +197,14 @@ export const EventSchema = v.pipe(
     v.strictObject({ type: v.literal("request_completed"), ...members.request_completed }),
   ]),
   v.check((event) => actorRules(event), ACTOR_RULES_MESSAGE),
-  v.check((event) => mergeRules(event), MERGE_RULES_MESSAGE),
+  v.check((event) => appRules(event), APP_RULES_MESSAGE),
+  v.check((event) => typeRules(event), TYPE_RULES_MESSAGE),
 );
 
 /** Valibot schema for an event together with its `id`, as stored and as exchanged in sync. */
 export const StoredEventSchema = v.pipe(
   v.variant("type", [
-    v.strictObject({ type: v.literal("notice_shown"), ...id, ...members.notice_shown }),
-    v.strictObject({ type: v.literal("granted"), ...id, ...members.granted }),
+    v.strictObject({ type: v.literal("consent"), ...id, ...members.consent }),
     v.strictObject({ type: v.literal("withdrawn"), ...id, ...members.withdrawn }),
     v.strictObject({ type: v.literal("merged"), ...id, ...members.merged }),
     v.strictObject({ type: v.literal("request_export"), ...id, ...members.request_export }),
@@ -145,7 +212,8 @@ export const StoredEventSchema = v.pipe(
     v.strictObject({ type: v.literal("request_completed"), ...id, ...members.request_completed }),
   ]),
   v.check((event) => actorRules(event), ACTOR_RULES_MESSAGE),
-  v.check((event) => mergeRules(event), MERGE_RULES_MESSAGE),
+  v.check((event) => appRules(event), APP_RULES_MESSAGE),
+  v.check((event) => typeRules(event), TYPE_RULES_MESSAGE),
 );
 
 /** An event as it is hashed, without `id` (glossary: Event; protocol §7). */
@@ -154,19 +222,14 @@ export type EventRecord = v.InferOutput<typeof EventSchema>;
 export type EventInput = v.InferInput<typeof EventSchema>;
 /** An event together with its `id`. */
 export type StoredEvent = v.InferOutput<typeof StoredEventSchema>;
-/** A declaration-level event: `granted` or `withdrawn`. */
-export type GrantEvent = Extract<EventRecord, { type: (typeof GRANT_EVENT_TYPES)[number] }>;
+/** A consent record. */
+export type ConsentEvent = Extract<EventRecord, { type: "consent" }>;
+/** A consent record before parsing. */
+export type ConsentEventInput = Extract<EventInput, { type: "consent" }>;
 /** A request event: `request_export`, `request_erasure` or `request_completed`. */
 export type RequestEvent = Extract<EventRecord, { type: (typeof REQUEST_EVENT_TYPES)[number] }>;
 
-/** True for `granted` and `withdrawn` events. */
-export function isGrantEvent<E extends { type: EventType }>(
-  event: E,
-): event is Extract<E, { type: (typeof GRANT_EVENT_TYPES)[number] }> {
-  return (GRANT_EVENT_TYPES as readonly string[]).includes(event.type);
-}
-
-/** True for the events that make a new consent version: `granted`, `withdrawn`, `merged`. */
+/** True for the events that make a new consent version: `consent`, `withdrawn`, `merged`. */
 export function isConsentEvent<E extends { type: EventType }>(
   event: E,
 ): event is Extract<E, { type: (typeof CONSENT_EVENT_TYPES)[number] }> {
@@ -232,8 +295,7 @@ export async function verifyEventId(event: StoredEvent): Promise<boolean> {
  * The scopes are in the glossary (Authority); this mapping is in protocol §7.
  */
 export const REQUIRED_AUTHORITY: Readonly<Record<EventType, AuthorityScope | null>> = {
-  notice_shown: null,
-  granted: "consent.manage",
+  consent: "consent.manage",
   withdrawn: "consent.manage",
   merged: "consent.manage",
   request_export: "data.request",

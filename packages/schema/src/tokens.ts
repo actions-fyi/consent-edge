@@ -6,9 +6,12 @@ import { AuthError } from "./auth-error.ts";
 import { base64UrlEncode } from "./base64url.ts";
 import { ConsentStateSchema, type ConsentState } from "./consent.ts";
 import { AuthorityScopeSchema, AuthoritySchema } from "./enums.ts";
-import { VISITOR_COOKIE_MAX_AGE_SEC } from "./gate.ts";
+import { eventId, type EventInput, type EventRecord, type StoredEvent } from "./events.ts";
+import { PARTY_COOKIE_MAX_AGE_SEC, VISITOR_COOKIE_MAX_AGE_SEC } from "./gate.ts";
+import { HashSchema } from "./hash.ts";
 import {
   AppSlugSchema,
+  DeclarationIdListSchema,
   DeviceSubjectSchema,
   OrganisationSubjectSchema,
   PersonSubjectSchema,
@@ -17,8 +20,9 @@ import {
   SubjectSchema,
   type SubjectId,
 } from "./identifiers.ts";
-import { verifyWithJwks, type JwksSource } from "./jwks.ts";
-import { signJwt, type JwtCheckOptions } from "./jws.ts";
+import { JurisdictionSchema } from "./jurisdiction.ts";
+import { verifyJwsWithJwks, verifyWithJwks, type JwksSource } from "./jwks.ts";
+import { parseClaims, signJws, signJwt, type JwtCheckOptions } from "./jws.ts";
 import { withoutReceived } from "./problem.ts";
 
 /** Longest lifetime of app and identity tokens: 5 minutes (protocol §10). */
@@ -32,6 +36,8 @@ export const TOKEN_TYPES = {
   assertion: "consentedge-assertion+jwt",
   consent: "consentedge-consent+jwt",
   visitor: "consentedge-visitor+jwt",
+  party: "consentedge-party+jwt",
+  receipt: "consentedge-receipt+jws",
   request: "consentedge-request+jwt",
 } as const;
 
@@ -132,15 +138,16 @@ export const IdentityResponseSchema = v.object({ assertion: v.nullable(v.string(
 /** The answer of an app's identity path. */
 export type IdentityResponse = v.InferOutput<typeof IdentityResponseSchema>;
 
-const stateOfSubject = v.check(
-  (claims: { sub: string; st: { subject: string } }) => claims.st.subject === claims.sub,
-  "The state must be the one of sub",
-);
+function stateOfSubject(claims: { sub: string; st: { subject: string } }): boolean {
+  return claims.st.subject === claims.sub;
+}
+const STATE_OF_SUBJECT_MESSAGE = "The state must be the one of sub";
 
 /**
- * Valibot schema for the claims of the consent token (protocol §12): the party's consent state,
- * signed by the middleware for the app. `iss` is the site's origin, `aud` the app slug, `sub`
- * the party, `st` its state.
+ * Valibot schema for the claims of the consent token (protocol §12): what the middleware tells
+ * the app about the party of a request. `iss` is the site's origin, `aud` the app slug, `sub` the
+ * party, `st` its consent state, `jur` its jurisdiction, `ent` the declarations it is entitled to
+ * for this request (sorted), `gpc` whether the request carried the Global Privacy Control signal.
  */
 export const ConsentTokenClaimsSchema = v.pipe(
   v.object({
@@ -148,11 +155,14 @@ export const ConsentTokenClaimsSchema = v.pipe(
     aud: v.exactOptional(v.string()),
     sub: SubjectSchema,
     st: ConsentStateSchema,
+    jur: JurisdictionSchema,
+    ent: DeclarationIdListSchema,
+    gpc: v.boolean(),
     iat: numericDate,
     exp: numericDate,
     jti: v.exactOptional(jti),
   }),
-  stateOfSubject,
+  v.check((claims) => stateOfSubject(claims), STATE_OF_SUBJECT_MESSAGE),
 );
 /** Claims of the consent token. */
 export type ConsentTokenClaims = v.InferOutput<typeof ConsentTokenClaimsSchema>;
@@ -170,10 +180,27 @@ export const VisitorCookieClaimsSchema = v.pipe(
     iat: numericDate,
     exp: numericDate,
   }),
-  stateOfSubject,
+  v.check((claims) => stateOfSubject(claims), STATE_OF_SUBJECT_MESSAGE),
 );
 /** Payload of the visitor cookie. */
 export type VisitorCookieClaims = v.InferOutput<typeof VisitorCookieClaimsSchema>;
+
+/**
+ * Valibot schema for the payload of the party cookie (protocol §12): the consent state of the
+ * signed-in party, a person or an organisation, as the middleware last had it from core.
+ */
+export const PartyCookieClaimsSchema = v.pipe(
+  v.object({
+    iss: v.string(),
+    sub: v.union([PersonSubjectSchema, OrganisationSubjectSchema]),
+    st: ConsentStateSchema,
+    iat: numericDate,
+    exp: numericDate,
+  }),
+  v.check((claims) => stateOfSubject(claims), STATE_OF_SUBJECT_MESSAGE),
+);
+/** Payload of the party cookie. */
+export type PartyCookieClaims = v.InferOutput<typeof PartyCookieClaimsSchema>;
 
 /**
  * A new anonymous visitor: `device:` and 128 random bits in base64url (protocol §12). Nothing
@@ -184,7 +211,10 @@ export function newVisitorSubject(): SubjectId {
 }
 
 /** Parses verified claims with a schema; throws {@link AuthError} `invalid_claims`. */
-function parseClaimsWith<S extends v.GenericSchema>(schema: S, claims: unknown): v.InferOutput<S> {
+function parseClaimsWith<S extends v.GenericSchema<unknown, Record<string, unknown>>>(
+  schema: S,
+  claims: unknown,
+): v.InferOutput<S> {
   const parsed = v.safeParse(schema, claims);
   if (!parsed.success) {
     const issue = parsed.issues[0];
@@ -344,7 +374,7 @@ export interface VisitorCookieOptions extends TokenSigner {
 
 /**
  * Signs the value of the visitor cookie (protocol §12): a JWT with the visitor's consent state.
- * `exp` is 180 days ahead, like the cookie's `Max-Age`.
+ * `exp` is 400 days ahead, like the cookie's `Max-Age`.
  */
 export async function signVisitorCookie(
   state: ConsentState,
@@ -386,4 +416,97 @@ export async function verifyVisitorCookie(
     typ: TOKEN_TYPES.visitor,
   });
   return { claims: parseClaimsWith(VisitorCookieClaimsSchema, claims), kid: header.kid };
+}
+
+/**
+ * Signs the value of the party cookie (protocol §12): a JWT with the signed-in party's consent
+ * state. `exp` is one hour ahead, like the cookie's `Max-Age`.
+ */
+export async function signPartyCookie(
+  state: ConsentState,
+  options: VisitorCookieOptions,
+): Promise<string> {
+  const iat = Math.floor(new Date(options.now ?? Date.now()).getTime() / 1000);
+  const valid = parseClaimsWith(PartyCookieClaimsSchema, {
+    iss: options.issuer,
+    sub: state.subject,
+    st: state,
+    iat,
+    exp: iat + PARTY_COOKIE_MAX_AGE_SEC,
+  });
+  return signJwt(valid, options.privateKey, { kid: options.kid, typ: TOKEN_TYPES.party });
+}
+
+/**
+ * Verifies the value of the party cookie (protocol §12) against the middleware's own key set.
+ * The middleware uses the state only for the party its identity assertion names (`claims.sub`).
+ */
+export async function verifyPartyCookie(
+  token: string,
+  keys: JwksSource,
+  options: JwtCheckOptions = {},
+): Promise<{ claims: PartyCookieClaims; kid: string | undefined }> {
+  const { header, claims } = await verifyWithJwks(token, keys, {
+    ...options,
+    typ: TOKEN_TYPES.party,
+  });
+  return { claims: parseClaimsWith(PartyCookieClaimsSchema, claims), kid: header.kid };
+}
+
+/**
+ * Valibot schema for the payload of a consent receipt (protocol §7, "Proof of consent"): the
+ * middleware's signature over a consent record. `iss` is the site's origin, `iat` the time of
+ * signing, `evt` the ID of the record. The ID is the hash of the record, which names the party,
+ * the policy version, the root and block hashes, the choices and the hash of the proof: one
+ * signature covers them together.
+ */
+export const ConsentReceiptSchema = v.object({
+  iss: v.string(),
+  iat: numericDate,
+  evt: HashSchema,
+});
+/** Payload of a consent receipt. */
+export type ConsentReceipt = v.InferOutput<typeof ConsentReceiptSchema>;
+
+/**
+ * Signs a consent receipt (protocol §7) for a consent record: a compact JWS with the type
+ * `consentedge-receipt+jws`. It does not expire: it is kept with the record as evidence.
+ */
+export async function signConsentReceipt(
+  event: EventRecord | EventInput | StoredEvent,
+  options: VisitorCookieOptions,
+): Promise<string> {
+  if (event.type !== "consent") throw new TypeError("A receipt is signed for a consent record");
+  const payload: ConsentReceipt = {
+    iss: options.issuer,
+    iat: Math.floor(new Date(options.now ?? Date.now()).getTime() / 1000),
+    evt: await eventId(event),
+  };
+  return signJws(JSON.stringify(payload), options.privateKey, {
+    kid: options.kid,
+    typ: TOKEN_TYPES.receipt,
+  });
+}
+
+/**
+ * Verifies a consent receipt (protocol §7) against the middleware's keys: the signature, the
+ * type, that `evt` is the ID of the given record, and `iss` if `options.issuer` is given. The
+ * caller verifies the proof against the record (`verifyConsentProof`). Throws {@link AuthError};
+ * `request_mismatch` when the receipt is for another record.
+ */
+export async function verifyConsentReceipt(
+  receipt: string,
+  event: EventRecord | EventInput | StoredEvent,
+  keys: JwksSource,
+  options: { issuer?: string } = {},
+): Promise<ConsentReceipt> {
+  const { payload } = await verifyJwsWithJwks(receipt, keys, { typ: TOKEN_TYPES.receipt });
+  const claims = parseClaimsWith(ConsentReceiptSchema, parseClaims(payload));
+  if (options.issuer !== undefined && claims.iss !== options.issuer) {
+    throw new AuthError("wrong_issuer", "The receipt is from another site");
+  }
+  if (event.type !== "consent" || claims.evt !== (await eventId(event))) {
+    throw new AuthError("request_mismatch", "The receipt is for another record");
+  }
+  return claims;
 }

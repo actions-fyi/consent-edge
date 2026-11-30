@@ -1,7 +1,7 @@
 {
   "name": "@consentedge/schema",
   "version": "0.0.0",
-  "description": "The consentedge protocol: identifiers, manifest, events, sync digests, entitlements, tokens and API shapes",
+  "description": "The consentedge protocol: identifiers, the PRIVACY.md format, policy versions, consent records, sync digests, entitlements, tokens, the middleware contract, the data-path graph and API shapes",
   "license": "Apache-2.0",
   "files": [
     "src"
@@ -13,12 +13,14 @@
   },
   "scripts": {
     "typecheck": "tsgo --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "regions": "node scripts/generate-regions.mjs && pnpm -w exec oxfmt packages/schema/src/regions.generated.ts"
   },
   "dependencies": {
     "valibot": "catalog:"
   },
   "devDependencies": {
+    "@c15t/schema": "catalog:",
     "@typescript/native-preview": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

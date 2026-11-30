@@ -1,12 +1,17 @@
 import * as v from "valibot";
 import {
   EventSchema,
-  ManifestSchema,
+  eventId,
+  parsePrivacyMd,
+  resolveJurisdiction,
+  snapshotDeclarations,
+  type ConsentEventInput,
+  type DeclarationSnapshot,
   type EventInput,
   type EventRecord,
   type Hash,
-  type Manifest,
-  type ManifestInput,
+  type Jurisdiction,
+  type Policy,
   type StoredEvent,
 } from "../src/index.ts";
 
@@ -15,107 +20,195 @@ export function h(digit: string): Hash {
   return `sha256:${digit.repeat(64)}` as Hash;
 }
 
-/** The manifest example of protocol §3, with full hashes. */
-export function exampleManifest(): ManifestInput {
-  return {
-    v: 0,
-    app: "example",
-    commit: "4f1c2ab",
-    purposes: [
-      {
-        id: "example/ai-summaries",
-        class: "confidential",
-        owner: "organisation",
-        instrument: "confidentiality_terms",
-        optional: true,
-        revision: 2,
-        data: { "repo.commit_titles": ["use", "share"], "repo.summary": ["store"] },
-        recipients: ["anthropic"],
-        retention: "P90D",
-        routes: ["/api/summaries/*"],
-        section: { path: "sections/ai-summaries.md", hash: h("1") },
-      },
-    ],
-    stores: [
-      {
-        id: "d1:summaries",
-        subjectKey: "installation_id",
-        items: { "repo.summary": ["example/ai-summaries"] },
-        derivedFrom: ["github:commits"],
-      },
-    ],
-    lowering: [
-      { processor: "stats.count-users", to: "aggregate", reason: "Count only, no identifiers" },
-    ],
-  };
+/** The example `PRIVACY.md` of protocol §3. */
+export const EXAMPLE_PRIVACY_MD = `<!-- consentedge:policy
+app: example
+locale: en
+category: performance = measurement "Performance"
+-->
+
+# Privacy policy
+
+Example Ltd runs this site. Questions go to {{contact.name}} at {{contact.email}}.
+
+<!-- consentedge:declaration
+id: account
+revision: 1
+optional: false
+owner: person
+data: account.email = collect, store, use
+retention: P2Y
+cookies: session
+-->
+
+## Your account
+
+We keep your email address to sign you in.
+
+<!-- /consentedge:declaration -->
+
+<!-- consentedge:declaration
+id: performance-tracking
+revision: 2
+optional: true
+owner: person
+category: performance
+jurisdiction: EU, US-CA
+depends-on: account
+data: usage.page_views = collect, use
+recipients: example-analytics
+hosts: *.analytics.example
+scripts: cdn.analytics.example/tag/*.js
+retention: P90D
+cookies: _perf_*
+storage: perf.*
+-->
+
+## Performance measurement
+
+We measure which pages are used.
+
+{{#if jurisdiction US-CA}}
+California residents can also opt out of the sale of this data.
+{{/if}}
+
+<!-- /consentedge:declaration -->
+`;
+
+/** The parsed example policy. */
+export function examplePolicy(source: string = EXAMPLE_PRIVACY_MD): Policy {
+  const result = parsePrivacyMd(source);
+  if (!result.ok) throw new Error(JSON.stringify(result.issues));
+  return result.policy;
 }
 
-/** Parses a manifest input, applying `change` to a copy of the example first. */
-export function manifest(change: (draft: ManifestInput) => void = () => {}): Manifest {
-  const draft = exampleManifest();
-  change(draft);
-  return v.parse(ManifestSchema, draft);
+/** A policy made from a list of declaration comments, each with the same one-line text. */
+export function policyOf(
+  declarations: readonly string[],
+  header = "app: example\nlocale: en",
+): string {
+  const blocks = declarations.map(
+    (attributes) =>
+      `<!-- consentedge:declaration\n${attributes}\n-->\nText.\n<!-- /consentedge:declaration -->`,
+  );
+  return `<!-- consentedge:policy\n${header}\n-->\n\n# Policy\n\n${blocks.join("\n\n")}\n`;
 }
 
-/** The first purpose of a manifest input. */
-export function firstPurpose(draft: ManifestInput): ManifestInput["purposes"][number] {
-  const purpose = draft.purposes[0];
-  if (!purpose) throw new Error("No purpose");
-  return purpose;
+/** The snapshots of the declarations of a `PRIVACY.md`. */
+export async function snapshots(source: string): Promise<DeclarationSnapshot[]> {
+  return snapshotDeclarations(examplePolicy(source));
 }
 
-/** The first store of a manifest input. */
-export function firstStore(draft: ManifestInput): ManifestInput["stores"][number] {
-  const store = draft.stores[0];
-  if (!store) throw new Error("No store");
-  return store;
-}
-
-/** The event example of protocol §6, with full hashes. */
-export function exampleEvent(): Extract<EventInput, { type: "granted" }> {
-  return {
-    v: 0,
-    type: "granted",
-    subject: "person:example/8841",
-    actor: "person:example/8841",
-    authority: ["consent.manage"],
-    purpose: "example/newsletter",
-    revision: 1,
-    section: h("5"),
-    policy: h("e"),
-    occurredAt: "2026-11-28T17:00:00.000Z",
-    origin: "app",
-    context: { locale: "de", region: "DE" },
-  };
-}
+/** Common jurisdictions. */
+export const DE: Jurisdiction = resolveJurisdiction({ country: "DE" });
+export const US_CA: Jurisdiction = resolveJurisdiction({ country: "US", region: "CA" });
+export const JP: Jurisdiction = resolveJurisdiction({ country: "JP" });
+export const UNKNOWN: Jurisdiction = resolveJurisdiction({});
 
 /** Parses an event input. */
 export function event(input: EventInput): EventRecord {
   return v.parse(EventSchema, input);
 }
 
+/** A timestamp `seconds` after 2026-11-28T17:00:00Z. */
+export function at(seconds: number): string {
+  return new Date(Date.UTC(2026, 10, 28, 17, 0, 0) + seconds * 1000).toISOString();
+}
+
 let counter = 0;
 
-/**
- * A stored grant-level event with a chosen ID, for state tests. `at` is seconds after
- * 2026-11-28T17:00:00Z.
- */
-export function grantEvent(
-  type: "granted" | "withdrawn" | "objected",
-  at: number,
-  options: { id?: Hash; revision?: number; subject?: string; purpose?: string } = {},
-): StoredEvent {
+function nextId(): Hash {
   counter += 1;
+  return `sha256:${counter.toString(16).padStart(64, "0")}` as Hash;
+}
+
+/** Options of the stored-event builders. */
+export interface RecordOptions {
+  id?: Hash;
+  subject?: string;
+  /** Declarations offered beside the granted ones. */
+  declined?: readonly string[];
+  revision?: number;
+  version?: number;
+  gpc?: boolean;
+}
+
+/** A stored `consent` record that grants `granted` and declines `options.declined`. */
+export function consented(
+  granted: readonly string[],
+  seconds: number,
+  options: RecordOptions = {},
+): Extract<StoredEvent, { type: "consent" }> {
+  const subject = options.subject ?? "person:example/8841";
+  const offered: Record<string, { revision: number; block: Hash }> = {};
+  for (const id of [...granted, ...(options.declined ?? [])]) {
+    offered[id] = { revision: options.revision ?? 1, block: h("b") };
+  }
   return {
-    id: options.id ?? (`sha256:${counter.toString(16).padStart(64, "0")}` as Hash),
+    id: options.id ?? nextId(),
     v: 0,
-    type,
-    subject: options.subject ?? "person:example/8841",
-    purpose: options.purpose ?? "example/newsletter",
-    revision: options.revision ?? 1,
-    occurredAt: new Date(Date.UTC(2026, 10, 28, 17, 0, 0) + at * 1000).toISOString(),
-    origin: "app",
+    type: "consent",
+    app: "example",
+    subject,
+    ...(subject.startsWith("device:")
+      ? {}
+      : { actor: subject, authority: ["consent.manage" as const] }),
+    occurredAt: at(seconds),
+    origin: "gate",
+    ...(options.gpc === undefined ? {} : { context: { gpc: options.gpc } }),
+    version: options.version ?? 1,
+    policy: h("e"),
+    offered,
+    granted: granted.toSorted(),
+    proof: h("f"),
   };
+}
+
+/** A stored `withdrawn` record. */
+export function withdrew(
+  declarations: readonly string[],
+  seconds: number,
+  options: RecordOptions = {},
+): Extract<StoredEvent, { type: "withdrawn" }> {
+  return {
+    id: options.id ?? nextId(),
+    v: 0,
+    type: "withdrawn",
+    app: "example",
+    subject: options.subject ?? "person:example/8841",
+    occurredAt: at(seconds),
+    origin: "gate",
+    declarations: declarations.toSorted(),
+  };
+}
+
+/** The consent record example of protocol §7. */
+export function exampleConsent(): ConsentEventInput {
+  return {
+    v: 0,
+    type: "consent",
+    app: "example",
+    subject: "person:example/8841",
+    actor: "person:example/8841",
+    authority: ["consent.manage"],
+    occurredAt: "2026-11-28T17:00:00.000Z",
+    origin: "gate",
+    context: { locale: "de", region: "DE", gpc: false },
+    version: 3,
+    policy: h("e"),
+    offered: {
+      newsletter: { revision: 1, block: h("5") },
+      "performance-tracking": { revision: 2, block: h("6") },
+    },
+    granted: ["performance-tracking"],
+    proof: h("a"),
+  };
+}
+
+/** Stores an event input: parses it and computes its ID. */
+export async function stored(input: EventInput): Promise<StoredEvent> {
+  const parsed = event(input);
+  return { ...parsed, id: await eventId(parsed) } as StoredEvent;
 }
 
 /** A deterministic pseudo-random generator (mulberry32). */

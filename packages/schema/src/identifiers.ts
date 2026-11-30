@@ -1,5 +1,5 @@
 /**
- * Identifiers: app slug, party (subject), declaration and purpose (protocol §2).
+ * Identifiers: app slug, party (subject) and declaration (protocol §2).
  *
  * The exact character sets are listed in the table of protocol §2.
  */
@@ -12,21 +12,15 @@ const APP_PATTERN = new RegExp(`^${SLUG}$`);
 const SUBJECT_PATTERN = new RegExp(
   `^(?:device:(${OPAQUE_ID})|(person|org):(${SLUG})/(${OPAQUE_ID}))$`,
 );
-const PURPOSE_PATTERN = new RegExp(`^(${SLUG})/(${SLUG})(?:/(${SLUG}))?$`);
-
-/** The first segment of catalogue purposes, `cat/<vendor>/<name>`. Not available as an app slug. */
-export const CATALOGUE_PREFIX = "cat";
 
 /** An app slug, e.g. `example`. */
 export type AppSlug = string;
 /** A subject ID, e.g. `device:sub_3kTm`, `person:example/8841`, `org:example/inst_5512`. */
 export type SubjectId = string;
-/** A purpose ID, e.g. `example/ai-summaries` or `cat/vendor/analytics`. */
-export type PurposeId = string;
 
-/** True for an app slug: 1 to 64 of `a-z`, `0-9`, `-`, not starting or ending with `-`, not `cat`. */
+/** True for an app slug: 1 to 64 of `a-z`, `0-9`, `-`, not starting or ending with `-`. */
 export function isAppSlug(value: unknown): value is AppSlug {
-  return typeof value === "string" && APP_PATTERN.test(value) && value !== CATALOGUE_PREFIX;
+  return typeof value === "string" && APP_PATTERN.test(value);
 }
 
 /** Valibot schema for an app slug (protocol §2). */
@@ -105,47 +99,6 @@ export const OrganisationSubjectSchema = v.pipe(
   v.check((value) => subjectKind(value) === "organisation", "Expected an organisation subject ID"),
 );
 
-/** The parts of a purpose ID. */
-export type ParsedPurpose =
-  | { catalogue: false; app: AppSlug; name: string }
-  | { catalogue: true; vendor: string; name: string };
-
-/**
- * Parses a purpose ID (protocol §2). Returns `undefined` if it is not well-formed.
- *
- * Forms: `<app>/<name>` and `cat/<vendor>/<name>`. Vendor and name are slugs like the app slug.
- */
-export function parsePurpose(value: string): ParsedPurpose | undefined {
-  const match = PURPOSE_PATTERN.exec(value);
-  if (!match) return undefined;
-  const [, first, second, third] = match;
-  if (first === undefined || second === undefined) return undefined;
-  if (first === CATALOGUE_PREFIX) {
-    return third === undefined ? undefined : { catalogue: true, vendor: second, name: third };
-  }
-  return third === undefined ? { catalogue: false, app: first, name: second } : undefined;
-}
-
-/** Formats a purpose ID from its parts (protocol §2). Throws a `TypeError` if a part is invalid. */
-export function formatPurpose(purpose: ParsedPurpose): PurposeId {
-  const value = purpose.catalogue
-    ? `${CATALOGUE_PREFIX}/${purpose.vendor}/${purpose.name}`
-    : `${purpose.app}/${purpose.name}`;
-  if (!isPurpose(value)) throw new TypeError(`Not a valid purpose: ${value}`);
-  return value;
-}
-
-/** True for a well-formed purpose ID (protocol §2). */
-export function isPurpose(value: unknown): value is PurposeId {
-  return typeof value === "string" && parsePurpose(value) !== undefined;
-}
-
-/** Valibot schema for a purpose ID (protocol §2). */
-export const PurposeIdSchema = v.pipe(
-  v.string(),
-  v.check((value: string) => isPurpose(value), "Expected a purpose ID"),
-);
-
 /**
  * The declaration ID consentedge keeps for its own section (protocol §4). An app's policy cannot
  * declare it.
@@ -166,19 +119,11 @@ export const DeclarationIdSchema = v.pipe(
   v.check((value: string) => isDeclarationId(value), "Expected a declaration ID"),
 );
 
-/**
- * The purpose ID under which records name a declaration: `<app>/<declaration>` (protocol §2).
- * Throws a `TypeError` if a part is invalid.
- */
-export function declarationPurpose(app: AppSlug, declaration: DeclarationId): PurposeId {
-  return formatPurpose({ catalogue: false, app, name: declaration });
-}
-
-/**
- * The declaration a purpose ID names, when the purpose belongs to `app`; `undefined` for another
- * app's purpose, a catalogue purpose or an invalid ID.
- */
-export function purposeDeclaration(app: AppSlug, purpose: string): DeclarationId | undefined {
-  const parsed = parsePurpose(purpose);
-  return parsed && !parsed.catalogue && parsed.app === app ? parsed.name : undefined;
-}
+/** Valibot schema for a sorted list of distinct declaration IDs. */
+export const DeclarationIdListSchema = v.pipe(
+  v.array(DeclarationIdSchema),
+  v.check(
+    (ids) => ids.every((id, index) => index === 0 || (ids[index - 1] as string) < id),
+    "Declaration IDs must be distinct and sorted",
+  ),
+);
