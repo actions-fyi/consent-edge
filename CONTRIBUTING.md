@@ -22,10 +22,18 @@ pnpm lint           # oxlint + scripts/check-store-boundary.mjs
 pnpm format         # oxfmt, writes; pnpm format:check only verifies
 pnpm typecheck      # tsgo in every package; wrangler types and svelte-check where needed
 pnpm test           # Vitest in every package
-pnpm test:e2e       # Playwright for the dashboards, then core and the example app together
+pnpm test:e2e       # Playwright: the dashboards, the middleware, the example app behind both
 ```
 
-Run `pnpm test:e2e` after a change that crosses packages. It needs the ports 8795 to 8799.
+Run `pnpm test:e2e` after a change that crosses packages. Three suites run one after the
+other: core's dashboards, the middleware, and the example app behind the real middleware and the
+real core. They need the ports 8785 to 8787 (middleware) and 8795 to 8798 (core, example app).
+Environment variables move the ports; each package's README names them.
+
+After changing `workers/core/src/store/schema.ts`: `pnpm --filter @consentedge/core db:generate`.
+After changing `workers/gate/page/`: `pnpm --filter @consentedge/gate page`.
+After changing `PRIVACY.md` or the data paths of `examples/app`:
+`pnpm --filter @consentedge/example-app privacy:update`.
 
 One package: `pnpm --filter @consentedge/schema test`. One file:
 `pnpm --filter @consentedge/schema exec vitest run test/grant.test.ts`.
@@ -52,22 +60,32 @@ One package: `pnpm --filter @consentedge/schema test`. One file:
 
 ### Rules that hold everywhere
 
-1. **Protocol types come only from `@consentedge/schema`.** Do not redeclare event, manifest,
-   policy version, token or API shapes, routes, header names, hashing or digest logic anywhere
-   else.
+1. **Protocol types come only from `@consentedge/schema`.** Do not redeclare event, policy,
+   declaration, policy version, proof, token, graph, route map or API shapes, routes, header and
+   cookie names, hashing, digests or decisions anywhere else.
 2. **Store access only inside `workers/core/src/store/`.** Nothing else in `workers/core/src`
    imports `drizzle-orm` or `drizzle-kit`, touches `env.DB` or names a D1 type. `pnpm lint`
    enforces it. The rest of core uses the `Store` interface.
 3. **No IP addresses, user agents or free text in records or logs.** The event schema is strict
-   and stays strict. Do not log request headers, query strings or tokens.
+   and stays strict. Do not log request headers, query strings, cookies or tokens.
 4. **No fakes for bindings in tests, no mocks of crypto.** See "Tests".
 5. **No shared secrets.** Authentication is asymmetric.
-6. **No request path of an app depends on core being reachable.** In the SDK only
-   `core-client.ts` sends requests to core, and request-path modules must not import it.
+6. **No request path of an app depends on core being reachable,** and no page view waits for
+   core in the middleware. In the SDK only `core-client.ts` sends requests to core, and
+   request-path modules must not import it. The middleware reports to core after the response.
 7. **The schema package is pure:** WebCrypto and web APIs only, no `node:` imports, no I/O
    except an injected `fetch`.
 8. **Where the protocol is silent, choose the simplest thing and write it down** in
    [PROTOCOL.md](PROTOCOL.md).
+9. **The middleware never trusts the app's response.** It checks the processed declarations
+   against the route map, and every cookie, script and host against the declarations the party
+   consented to.
+10. **Change detection is generic.** It is the structural difference of the one data graph
+    (`diffGraph`) set against the difference of the declarations (`detectDrift`). Do not write a
+    detector for a particular kind of change, in the analyzer, the CLI or anywhere else.
+11. **Nothing connects a repository to core.** The CLI talks to no server and needs no token.
+12. **Only consentedge fills template variables,** when it serves an approved version. The CLI
+    and the SDK leave `{{…}}` as written.
 
 ### Commits
 
@@ -76,12 +94,15 @@ package as scope where one applies.
 
 ```
 feat(sdk): report finished requests to core
-fix(core): reject a batch with a superseded member
+fix(gate): expire cookies of a withdrawn declaration on deeper paths
 docs: describe the sync procedure
 ```
 
 Types: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `ci`. A change that breaks the
 protocol or a public API has `!` after the scope and says in the body what breaks.
+
+Scopes are the package names without the prefix: `schema`, `core`, `gate`, `sdk`, `analyzer`,
+`cli`, `plugin-api`, `example-app`.
 
 ### Tests
 
@@ -89,9 +110,10 @@ protocol or a public API has `!` after the scope and says in the body what break
 - Worker code is tested in workerd through `@cloudflare/vitest-plugin` against real local D1,
   KV, queues, R2 and Durable Objects. Nothing stands in for a binding.
 - Crypto is WebCrypto with keys generated per run.
-- A remote party may be played: core's tests answer `https://<app>.test` as an app would, and
-  the SDK's tests use a protocol double of core built from the schema package. Both verify
-  signatures for real.
+- A remote party may be played by a double that follows the protocol: core's tests answer
+  `https://<app>.test` as an app and its middleware would, the SDK's tests use a double of core,
+  and the middleware's tests run a double of core and a test origin as real Workers. All are
+  built from the schema package and verify signatures for real.
 - Time is injected (`now`), not mocked globally.
 - Tests of one file share storage. Do not rely on what another test left behind.
 
@@ -109,27 +131,32 @@ protocol or a public API has `!` after the scope and says in the body what break
 
 Core applies migrations at runtime, while the previous deployment's code may still be serving.
 A migration must work with that code: add columns and tables first, remove in a later release.
-Never change a migration that has been released.
+Generate additions and removals as two migrations; one that does both makes `drizzle-kit` ask
+whether something was renamed. Never change a migration that has been released.
 
 ### Change the SDK's tables
 
 Append a migration to `MIGRATIONS` in `packages/sdk/src/db/migrations.ts`. Never edit an
-existing entry. Migrations run from several isolates at once; a statement that is not
-idempotent (`ALTER TABLE`) is safe only because a batch that fails after another isolate applied
-it is tolerated, so keep each migration in one batch with its version row.
+existing entry once something is deployed. Migrations run from several isolates at once, so
+keep each migration in one batch with its version row.
 
 ### Add an endpoint to core
 
-1. **A protocol endpoint** (under `/v1/`, called by apps or CI) starts in the schema package:
-   add the route to `ROUTES` in `packages/schema/src/routes.ts`, the request and response
-   schemas under `src/api/`, and tests. Then describe it in [PROTOCOL.md](PROTOCOL.md) §10.
+1. **A protocol endpoint** (under `/v1/`, called by an app's server or a middleware) starts in
+   the schema package: add the route to `ROUTES` in `packages/schema/src/routes.ts`, the request
+   and response schemas under `src/api/`, and tests. Then describe it in
+   [PROTOCOL.md](PROTOCOL.md) §11.
 2. Write or extend a route module in `workers/core/src/routes/` that returns a `Hono<CoreEnv>`.
    Mount it in `src/app.ts` after `withStore()`.
-3. Put the authentication middleware on its paths: `requireApp()`, `requireCi()`,
-   `requireAdmin()` or `requireUser()`.
+3. Put the authentication on its paths: `requireCaller("app")`, `requireCaller("gate")` or
+   both, `requireAdmin()` or `requireUser()`. A route with `:app` must refuse another app's
+   token.
 4. Parse input with the schema (`parseInput`, `jsonBody`). Throw `HttpProblem` for errors.
 5. Read and write through `c.var.store`. Never call an app from a handler: enqueue.
 6. Test it in `workers/core/test/` through the real Worker.
+7. If the middleware calls it, add the call in `workers/gate/src/` and the answer to its core
+   double (`workers/gate/test/workers/core-double.ts`). If the SDK calls it, add it to
+   `packages/sdk/src/core-client.ts` and to `packages/sdk/test/support/core-double.ts`.
 
 Admin endpoints go into a module under `src/admin/` and are mounted in `src/routes/admin.ts`;
 user endpoints go into `src/routes/user.ts`. Their response types live in `src/admin/types.ts`
@@ -139,45 +166,85 @@ and `src/user/types.ts`, free of bindings, because the dashboards import them.
 
 First decide whether the field is part of hashed content.
 
-- **A member of a manifest, policy version or event** changes hashes for every object that
-  carries it. These schemas are strict, so a party that does not know the member rejects the
+- **A member of a policy, policy version, event, proof, data graph, route map or lock file** is
+  hashed. These schemas are strict, so a party that does not know the member rejects the
   object.
   1. Add it to the schema in `packages/schema/src` as `v.exactOptional`, so that objects
      without it keep their hash. Add tests, including that old vectors still hold.
-  2. For a manifest member, decide what a change to it means for the tier (`tiers.ts`) and
-     add the member to the declaration format (below).
-  3. Update [PROTOCOL.md](PROTOCOL.md): the member table, and mark the change **hash** if
+  2. Update [PROTOCOL.md](PROTOCOL.md): the member table, and mark the change **hash** if
      existing IDs or digests change.
-  4. Deploy in order: core first, then apps. An app that sends the member to an older core
-     gets `invalid_event` or `invalid_manifest`.
-- **A member of a response, a webhook or a problem** is not hashed. Add it to the schema under
-  `src/api/`, update core, then the SDK or CLI, and PROTOCOL.md. Receivers ignore members they
-  do not know, so an added member is compatible. A removed or renamed one is not.
+  3. Deploy in order: core first, then the middleware and the apps. A party that sends the
+     member to an older core is refused.
+- **A member of a response, a webhook, a problem or a token's claims** is not hashed. Add it to
+  the schema, update core, then the middleware, the SDK or the CLI, and PROTOCOL.md. Receivers
+  ignore members they do not know, so an added member is compatible. A removed or renamed one
+  is not.
 
 A required member, or a change to canonicalisation, timestamps, hashing or digests, is a new
 protocol version. Do not make one inside version 0 without a plan for stored records.
 
-### Change the declaration format
+### Change the `PRIVACY.md` format
 
-The files under an app's `privacy/` are defined by `packages/cli/src/format/schemas.ts`.
+The format is part of the protocol (§3). It is defined in `packages/schema/src`, nowhere else.
 
-- **How it is versioned.** The format has no version marker of its own. It is versioned with
-  the `@consentedge/cli` package: a release of the CLI defines the format it reads. What two
-  parties exchange is the manifest the files compile to, and that carries the protocol
-  version (`v`). Before 1.0 the format may change with any release.
-- **Compatibility.** The file schemas reject unknown members. A file that uses a new member
-  fails with an older CLI (exit code 3), so apps pin the CLI version. Adding an optional member
-  keeps existing files valid. Renaming or removing one breaks them; do it only with a
-  migration note in the CLI's README.
-- **Stable output.** The same declarations must compile to the same manifest hash across CLI
-  releases, or every app would see a change it did not make. Keep the ordering rules of
-  `compile.ts` and leave empty optional lists out.
+1. **Syntax and model:** `privacy-md.ts` (`parsePrivacyMd`, `formatPrivacyMd`) and
+   `declaration.ts`. Rules across declarations: `policy-validate.ts`.
+2. **Hashes:** `policy-hash.ts`. A new attribute must leave the hash of a policy that does not
+   use it unchanged.
+3. **What a change of the attribute means:** `policy-compare.ts` gives it a tier (editorial,
+   additive, breaking). Breaking changes raise a revision.
+4. **Rendering:** `template.ts` and `render.ts` if the text or what is shown changes.
+5. **Enforcement:** if the middleware acts on the attribute, the decision goes into
+   `enforcement.ts` or `entitlements.ts`, and `workers/gate` only applies it.
+6. Describe it in PROTOCOL.md §3, and in §4, §5 or §12 where they are touched.
+7. Follow it through the users of the format: the example in `consentedge init`
+   (`packages/cli/src/init/templates.ts`), the declaration form of the admin dashboard
+   (`workers/core/dashboard/`), and the SDK if labels or stores are concerned.
+8. Regenerate what is built from a `PRIVACY.md`. Tests fail while any of these is stale.
 
-After a change: `pnpm --filter @consentedge/cli schemas` regenerates the JSON Schemas under
-`packages/cli/schemas/`, then `pnpm format`. If the sample app's declarations or the module
-renderer changed, rebuild its module (`node ../../bin/consentedge.js build` in
-`packages/cli/fixtures/sample-app`) and the example app's (`pnpm privacy:build` in
-`examples/app`). Tests fail while any of these is stale.
+   ```sh
+   pnpm --filter @consentedge/sdk fixture                    # the SDK's test build
+   (cd packages/analyzer/fixtures/clean && node ../../../cli/bin/consentedge.js update)
+   pnpm --filter @consentedge/example-app privacy:update     # the example app
+   pnpm format
+   ```
+
+The files stay valid Markdown: everything consentedge reads is in HTML comments. Adding an
+optional attribute keeps existing files valid. Renaming or removing one breaks every app's
+file, and changes hashes.
+
+### Change the data graph
+
+The data graph (protocol §13) is the one structure of all data paths of an app. The schema
+package defines and judges it; the analyzer only builds it.
+
+- **Its shape or its rules:** `packages/schema/src/graph.ts` (`DataGraphSchema`, the canonical
+  form, `validateGraph`, `diffGraph`, `detectDrift`, the lock file) and `route-map.ts`. The
+  graph is hashed, so follow "Add a protocol field". Update PROTOCOL.md §13.
+- **What the analyzer reads:** `packages/analyzer/src/`. `sdk-api.ts` is the table of the SDK
+  calls it knows; a test fails when a name in it is not an export of the SDK. When the SDK
+  gains or changes a call that reads, transforms or writes data, change both that table and the
+  section "What the analyzer relies on" of the SDK's README.
+- **No detector per case.** A new kind of change must be reported by the structural difference
+  that exists. Show it with an overlay fixture under
+  `packages/analyzer/fixtures/differences/`, not with new detection code. A new validity rule
+  is a rule of `validateGraph` over the graph, with an overlay under `fixtures/invalid/`.
+- **Regenerate** the lock files, route maps and build modules as in step 8 above. A change to
+  node IDs or to the canonical form changes every app's lock file: say so in the commit.
+
+### Change the middleware's pages or page scripts
+
+The two browser scripts are in `workers/gate/page/`. After changing them run
+`pnpm --filter @consentedge/gate page`, which bundles them into
+`src/pages/assets.generated.ts`. `pnpm test` fails while that file is stale. The scripts and
+pages load nothing from another origin. Texts are in `src/pages/` in English and German.
+
+### Change the regional rules
+
+`packages/schema/src/regions.generated.ts` is generated from the pinned dev dependency
+`@c15t/schema`. After changing the pinned version in the catalog run
+`pnpm --filter @consentedge/schema regions`, and update [NOTICE](NOTICE) with the version and
+what was taken. Do not edit the generated file by hand.
 
 ### Change a dashboard
 
