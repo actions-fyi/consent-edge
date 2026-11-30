@@ -2,10 +2,9 @@
  * The command line: parses arguments, runs a command, maps errors to exit codes.
  */
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { buildCommand } from "./commands/build.ts";
 import { checkCommand } from "./commands/check.ts";
 import { initCommand } from "./commands/init.ts";
-import { pushCommand } from "./commands/push.ts";
+import { updateCommand } from "./commands/update.ts";
 import { CliError, UsageError } from "./errors.ts";
 import { EXIT, type ExitCode } from "./exit-codes.ts";
 import type { CliIo } from "./io.ts";
@@ -14,54 +13,39 @@ import type { CliIo } from "./io.ts";
 export const USAGE = `Usage: consentedge <command> [options]
 
 Commands:
-  init     Scaffold privacy/, a GitHub Actions workflow and a CODEOWNERS hint
-  check    Validate the declarations and judge the declared tier against the last published manifest
-  build    Write privacy/.generated/manifest.json and the TypeScript module the app imports
-  push     Submit the manifest and its sections to core
+  init     Scaffold PRIVACY.md with a commented example, and a workflow that runs the check
+  check    Compare the code's data paths and PRIVACY.md with consentedge.lock.json; report drift
+  update   Raise the revisions that must be raised; write the lock file, the route map and the
+           build module
+
+No command needs a token or reaches anything outside the repository.
 
 Options for every command:
-  --root <dir>           The project root, which holds privacy/ (default: the working directory)
-  -h, --help             Show this text
+  --root <dir>        The project root, which holds PRIVACY.md (default: the working directory)
+  -h, --help          Show this text
 
 init:
-  --app <slug>           The app's slug (default: from the directory name)
-  --core <url>           Core's base URL
-  --force                Overwrite existing files
+  --app <slug>        The app's slug (default: from the directory name)
+  --force             Overwrite existing files
+
+check and update:
+  --tsconfig <file>   The tsconfig.json of the app, relative to the root (default: tsconfig.json)
+  --module <file>     Where consentedge.build.ts is, relative to the root (default: the one the
+                      project has, else beside PRIVACY.md)
 
 check:
-  --tier <tier>          The declared tier: editorial, additive or breaking (default: "tier" in
-                         privacy/consentedge.yaml)
-  --base <file>          Compare with a manifest in a JSON file instead of asking core
-  --base-ref <ref>       Compare with the declarations at a git ref
-  --no-base              Compare with nothing: every purpose is new
-  --commit <sha>         The commit to stamp the manifest with (default: GITHUB_SHA, else HEAD)
-  --token <token>        Bearer token for core (default: CONSENTEDGE_TOKEN, else GitHub OIDC if
-                         the job may request it, else none)
-  --json                 Print the report as JSON
-  --summary              Append a Markdown report to $GITHUB_STEP_SUMMARY; print it if unset
+  --json              Print the report as JSON
+  --summary           Append a Markdown report to $GITHUB_STEP_SUMMARY; print it if unset
 
-build:
-  --module <path>        Where to write the module (default: "build.module" in
-                         privacy/consentedge.yaml, else src/consentedge.generated.ts)
-  --commit <sha>         The commit to stamp the manifest with (default: 0000000)
-  --check                Write nothing; fail if the generated files are stale
-
-push:
-  --tier <tier>          The declared tier (default: "tier" in privacy/consentedge.yaml)
-  --commit <sha>         The commit to stamp the manifest with (default: GITHUB_SHA, else HEAD)
-  --token <token>        Bearer token (default: CONSENTEDGE_TOKEN, else a GitHub Actions OIDC
-                         token requested with core's URL as audience)
-  --audience <value>     Audience of the OIDC token (default: "core" in privacy/consentedge.yaml)
-  --effective-at <time>  When the policy versions take effect, e.g. 2026-12-15T00:00:00.000Z
-  --dry-run              Print the request body; send nothing
-  --json                 Print core's answer as JSON
+update:
+  --check             Write nothing; fail if a revision is to be raised or a file is stale
 
 Exit codes:
-  0  success
-  1  check failed: tier missing or too low, revision rule violated, or generated file stale
+  0  success: nothing is left to do
+  1  not in line: drift, a revision that must be raised, or a stale generated file
   2  wrong usage
-  3  invalid declarations (the messages name file and line)
-  4  core, the token endpoint, the base manifest or the git ref is unavailable
+  3  invalid: PRIVACY.md (the messages name the line), the lock file, the TypeScript project, or
+     the data paths (no label, an unknown label, an input read around the SDK)
 `;
 
 type Options = NonNullable<ParseArgsConfig["options"]>;
@@ -71,44 +55,20 @@ const COMMON = {
   help: { type: "boolean", short: "h" },
 } as const satisfies Options;
 
+const PROJECT = {
+  ...COMMON,
+  tsconfig: { type: "string" },
+  module: { type: "string" },
+} as const satisfies Options;
+
 const OPTIONS = {
-  init: {
-    ...COMMON,
-    app: { type: "string" },
-    core: { type: "string" },
-    force: { type: "boolean" },
-  },
-  check: {
-    ...COMMON,
-    tier: { type: "string" },
-    base: { type: "string" },
-    "base-ref": { type: "string" },
-    "no-base": { type: "boolean" },
-    commit: { type: "string" },
-    token: { type: "string" },
-    json: { type: "boolean" },
-    summary: { type: "boolean" },
-  },
-  build: {
-    ...COMMON,
-    module: { type: "string" },
-    commit: { type: "string" },
-    check: { type: "boolean" },
-  },
-  push: {
-    ...COMMON,
-    tier: { type: "string" },
-    commit: { type: "string" },
-    token: { type: "string" },
-    audience: { type: "string" },
-    "effective-at": { type: "string" },
-    "dry-run": { type: "boolean" },
-    json: { type: "boolean" },
-  },
+  init: { ...COMMON, app: { type: "string" }, force: { type: "boolean" } },
+  check: { ...PROJECT, json: { type: "boolean" }, summary: { type: "boolean" } },
+  update: { ...PROJECT, check: { type: "boolean" } },
 } as const satisfies Record<string, Options>;
 
 /** The commands of the CLI. */
-export const COMMANDS = ["init", "check", "build", "push"] as const;
+export const COMMANDS = ["init", "check", "update"] as const;
 /** The name of a command. */
 export type CommandName = (typeof COMMANDS)[number];
 
@@ -126,30 +86,10 @@ async function dispatch(io: CliIo, command: string, args: string[]): Promise<Exi
     io.stdout(USAGE);
     return EXIT.ok;
   }
-  switch (command) {
-    case "init":
-      return initCommand(io, parse("init", args));
-    case "check": {
-      const values = parse("check", args);
-      return checkCommand(io, {
-        ...values,
-        baseRef: values["base-ref"],
-        noBase: values["no-base"],
-      });
-    }
-    case "build":
-      return buildCommand(io, parse("build", args));
-    case "push": {
-      const values = parse("push", args);
-      return pushCommand(io, {
-        ...values,
-        effectiveAt: values["effective-at"],
-        dryRun: values["dry-run"],
-      });
-    }
-    default:
-      throw new UsageError(`Unknown command: ${command}`);
-  }
+  if (command === "init") return initCommand(io, parse("init", args));
+  if (command === "check") return checkCommand(io, parse("check", args));
+  if (command === "update") return updateCommand(io, parse("update", args));
+  throw new UsageError(`Unknown command: ${command}`);
 }
 
 /**

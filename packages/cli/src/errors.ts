@@ -21,9 +21,9 @@ export class UsageError extends CliError {
   }
 }
 
-/** Core, the token endpoint, a base manifest or git could not deliver (exit code 4). */
-export class UnavailableError extends CliError {
+/** A file the command needs is missing or cannot be read as what it should be (exit code 3). */
+export class InvalidError extends CliError {
   constructor(message: string) {
-    super(message, EXIT.unavailable);
+    super(message, EXIT.invalid);
   }
 }

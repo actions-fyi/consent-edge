@@ -1,6 +1,6 @@
 /**
  * Everything a command touches besides the file system, injected so that tests can run commands
- * in process.
+ * in process. There is no `fetch`: no command talks to anything outside the repository.
  */
 
 /** The surroundings of one invocation. */
@@ -13,8 +13,6 @@ export interface CliIo {
   stdout(text: string): void;
   /** Writes text to standard error, as it is. */
   stderr(text: string): void;
-  /** The `fetch` used for core and for the GitHub token endpoint. */
-  fetch: typeof fetch;
 }
 
 /** The real surroundings of the process. */
@@ -24,6 +22,5 @@ export function processIo(): CliIo {
     env: process.env,
     stdout: (text) => void process.stdout.write(text),
     stderr: (text) => void process.stderr.write(text),
-    fetch: globalThis.fetch,
   };
 }

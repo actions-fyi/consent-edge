@@ -1,39 +1,32 @@
 {
   "name": "@consentedge/cli",
   "version": "0.0.0",
-  "description": "Repo tooling: init, check, build and push declarations",
+  "description": "Repository tooling: init, check and update for an app's PRIVACY.md and data paths",
   "license": "Apache-2.0",
   "bin": {
     "consentedge": "./bin/consentedge.js"
   },
   "files": [
     "bin",
-    "dist",
-    "schemas",
     "src"
   ],
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts",
-    "./schemas/*": "./schemas/*"
+    ".": "./src/index.ts"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "schemas": "node scripts/generate-schemas.ts",
     "typecheck": "tsgo --noEmit -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
-    "@consentedge/schema": "workspace:*",
-    "valibot": "catalog:",
-    "yaml": "catalog:"
+    "@consentedge/analyzer": "workspace:*",
+    "@consentedge/schema": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
-    "@valibot/to-json-schema": "catalog:",
-    "typescript": "catalog:",
+    "valibot": "catalog:",
     "vitest": "catalog:"
   },
   "engines": {

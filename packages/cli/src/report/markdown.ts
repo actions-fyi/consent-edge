@@ -1,70 +1,101 @@
 /**
- * The check report as GitHub-flavoured Markdown, for the job summary.
+ * The report of a check as Markdown, for the summary of a GitHub Actions job.
  */
-import type { CheckReport } from "../check/evaluate.ts";
-import { formatDiagnostic } from "../diagnostics.ts";
-import { describeBase, describeReason, reasonTarget } from "./describe.ts";
+import type { CheckReport } from "./report.ts";
+import { statusLine } from "./text.ts";
 
-/** Escapes text for a Markdown table cell. */
+/** Escapes what would break a table cell. */
 function cell(text: string): string {
-  return text.replace(/[\\|`*_<>[\]]/g, "\\$&").replace(/\s*\n\s*/g, " ");
+  return text.replaceAll("|", "\\|").replaceAll("\n", " ");
 }
 
 function code(text: string): string {
-  return `\`${text.replace(/`/g, "")}\``;
+  return `\`${text.replaceAll("`", "'")}\``;
 }
 
-/** Renders a check report as GitHub-flavoured Markdown. */
-export function renderCheckMarkdown(report: CheckReport): string {
-  const lines = [
-    `## consentedge check: ${report.ok ? "passed" : "failed"}`,
-    "",
-    "| | |",
-    "| --- | --- |",
-    `| App | ${code(report.app)} |`,
-    `| Minimum tier | **${report.tier.minimum}** |`,
-    `| Declared tier | ${report.tier.declared === null ? "_none_" : `**${report.tier.declared}**`} |`,
-    `| Manifest | ${code(report.manifest)} |`,
-    `| Base | ${cell(describeBase(report.base))} |`,
+function table(head: string[], rows: string[][]): string[] {
+  return [
+    `| ${head.join(" | ")} |`,
+    `| ${head.map(() => "---").join(" | ")} |`,
+    ...rows.map((row) => `| ${row.map(cell).join(" | ")} |`),
     "",
   ];
-  if (!report.ok) {
-    lines.push(
-      "### Problems",
-      "",
-      ...report.problems.map((problem) => `- ${cell(problem.message)}`),
+}
+
+/** Renders the report as Markdown. */
+export function markdownReport(report: CheckReport): string {
+  const out: string[] = [
+    `## consentedge check${report.app === undefined ? "" : `: ${report.app}`}`,
+    "",
+  ];
+  out.push(`**${statusLine(report)}**`, "");
+  if (report.graph) {
+    const { nodes, edges, entries } = report.graph;
+    out.push(
+      `${nodes} nodes, ${edges} edges, ${entries} entries. Graph ${code(report.graph.hash)}.`,
       "",
     );
   }
-  if (report.review.loweringProcessors.length > 0) {
-    lines.push(
-      "> [!WARNING]",
-      `> Review needed: new or changed lowering processors: ${report.review.loweringProcessors.map(code).join(", ")}`,
+  if (report.invalid.length > 0) {
+    out.push("### Invalid", "");
+    out.push(
+      ...table(
+        ["Where", "Code", "Message"],
+        report.invalid.map((entry) => [
+          [entry.file, entry.line].filter((part) => part !== undefined && part !== "").join(":"),
+          code(entry.code),
+          entry.message,
+        ]),
+      ),
+    );
+  }
+  if (report.declarations.length > 0) {
+    out.push("### Changed declarations", "");
+    out.push(
+      ...table(
+        ["Declaration", "Change", "Tier", "Reasons"],
+        report.declarations.map((entry) => [
+          code(entry.declaration),
+          entry.status,
+          entry.tier,
+          entry.reasons.map((reason) => reason.code).join(", "),
+        ]),
+      ),
+    );
+  }
+  if (report.drift.length > 0) {
+    out.push("### Drift", "", "The data paths changed and the declarations did not.", "");
+    out.push(
+      ...table(
+        ["Where", "Difference", "Reason", "Declaration", "Tier"],
+        report.drift.map((entry) => [
+          entry.file === undefined ? "" : `${entry.file}:${entry.line}`,
+          `${entry.element} ${entry.change}: ${code(entry.key)}`,
+          entry.reason,
+          entry.declaration === undefined ? "" : code(entry.declaration),
+          entry.tier,
+        ]),
+      ),
+    );
+  }
+  if (report.raise.length > 0) {
+    out.push("### Revisions to raise", "");
+    out.push(
+      ...report.raise.map((entry) => `- ${code(entry.declaration)}: ${entry.from} to ${entry.to}`),
       "",
     );
   }
-  lines.push("### Changes", "");
-  if (report.reasons.length === 0) {
-    lines.push("No changes to the declarations.", "");
-  } else {
-    lines.push("| Tier | Purpose or feature | Change |", "| --- | --- | --- |");
-    for (const reason of report.reasons) {
-      lines.push(
-        `| ${reason.tier} | ${code(reasonTarget(reason))} | ${cell(describeReason(reason))} |`,
-      );
-    }
-    lines.push("");
+  if (report.stale.length > 0) {
+    out.push("### Stale files", "", ...report.stale.map((file) => `- ${code(file)}`), "");
   }
   if (report.warnings.length > 0) {
-    lines.push(
-      "### Warnings",
-      "",
-      ...report.warnings.map((w) => `- ${cell(formatDiagnostic(w))}`),
+    out.push("### Warnings", "", ...report.warnings.map((warning) => `- ${warning}`), "");
+  }
+  if (report.status === "failed") {
+    out.push(
+      "Run `consentedge update` after bringing `PRIVACY.md` in line, and commit the result.",
       "",
     );
   }
-  if (report.notes.length > 0) {
-    lines.push(...report.notes.map((note) => `- ${cell(note)}`), "");
-  }
-  return lines.join("\n");
+  return out.join("\n");
 }

@@ -1,7 +1,0 @@
-# yaml-language-server: $schema=../../../schemas/features.schema.json
-# App capabilities and the purposes each needs. A feature is entitled when all of them are.
-features:
-  - id: summaries
-    purposes: [example/ai-summaries]
-  - id: digest-email
-    purposes: [example/ai-summaries, example/newsletter]

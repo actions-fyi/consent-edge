@@ -1,678 +1,442 @@
+/**
+ * `consentedge check`, end to end on the analyzer's fixture projects.
+ */
+import { readdirSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PROTOCOL_HEADER, type TierReason } from "@consentedge/schema";
-import { beforeAll, expect, test } from "vitest";
+import { expect, test } from "vitest";
+import { EXIT } from "../src/index.ts";
 import {
-  compileDeclarations,
-  EXIT,
-  fileSystemReader,
-  type CheckReport,
-  type Compiled,
-} from "../src/index.ts";
-import { cli, edit, git, httpServer, json, SAMPLE_APP, sampleApp, tempDir } from "./helpers.ts";
+  cli,
+  contents,
+  edit,
+  fixture,
+  FIXTURES,
+  GENERATED,
+  lineOf,
+  report,
+  touch,
+} from "./helpers.ts";
 
-/** The sample app as published: the base every case below is compared with. */
-let published: Compiled;
+const DIFFERENCES = readdirSync(path.join(FIXTURES, "differences")).filter(
+  (name) => name !== "static-route",
+);
+const INVALID = readdirSync(path.join(FIXTURES, "invalid"));
 
-beforeAll(async () => {
-  const compiled = await compileDeclarations({ reader: fileSystemReader(SAMPLE_APP) });
-  if (!compiled.ok) throw new Error("The sample app does not compile");
-  published = compiled;
-});
-
-/** A copy of the sample app with the published manifest beside it as `base.json`. */
-async function project(): Promise<string> {
-  const root = await sampleApp();
-  await writeFile(path.join(root, "base.json"), JSON.stringify(published.manifest));
-  return root;
-}
-
-async function checkJson(
-  root: string,
-  ...args: string[]
-): Promise<{ code: number; report: CheckReport; stderr: string }> {
-  const result = await cli(["check", "--base", "base.json", "--json", ...args], { cwd: root });
-  return {
-    code: result.code,
-    report: JSON.parse(result.stdout) as CheckReport,
-    stderr: result.stderr,
-  };
-}
-
-type Edit = [file: string, from: string, to: string];
-
-async function apply(root: string, edits: readonly Edit[]): Promise<void> {
-  for (const [file, from, to] of edits) {
-    await edit(root, `privacy/${file}`, (text) => text.replace(from, to));
-  }
-}
-
-const NEW_PURPOSE = `class: personal
-owner: person
-instrument: legitimate_interest
-optional: true
-revision: 1
-data:
-  search.query: [collect, use]
-`;
-
-interface Row {
-  name: string;
-  edits: Edit[];
-  /** Files to create, relative to `privacy/`. */
-  create?: Record<string, string>;
-  expected: Pick<TierReason, "code" | "tier"> & Partial<TierReason>;
-}
-
-/** Protocol §4, first row. */
-const EDITORIAL: Row[] = [
-  {
-    name: "only section text changed, revision unchanged",
-    edits: [["sections/newsletter.md", "product news", "news about the product"]],
-    expected: { tier: "editorial", code: "section_text_changed", purpose: "example/newsletter" },
-  },
-];
-
-/** Protocol §4, second row. */
-const ADDITIVE: Row[] = [
-  {
-    name: "new purpose",
-    edits: [],
-    create: { "purposes/search.yaml": NEW_PURPOSE },
-    expected: { tier: "additive", code: "purpose_added", purpose: "example/search" },
-  },
-  {
-    name: "new optional feature",
-    edits: [
-      [
-        "features.yaml",
-        "features:\n",
-        "features:\n  - id: news\n    purposes: [example/newsletter]\n",
-      ],
-    ],
-    expected: { tier: "additive", code: "feature_added", feature: "news" },
-  },
-  {
-    name: "new recipient on a purpose whose instrument is not consent",
-    edits: [
-      ["purposes/ai-summaries.yaml", "recipients: [anthropic]", "recipients: [anthropic, mistral]"],
-    ],
-    expected: {
-      tier: "additive",
-      code: "recipient_added",
-      purpose: "example/ai-summaries",
-      subject: "mistral",
-    },
-  },
-  {
-    name: "new data item on a purpose whose instrument is not consent",
-    edits: [["purposes/account.yaml", "data:\n", "data:\n  account.avatar: [store]\n"]],
-    expected: {
-      tier: "additive",
-      code: "data_item_added",
-      purpose: "example/account",
-      subject: "account.avatar",
-    },
-  },
-  {
-    name: "new operation on a purpose whose instrument is not consent",
-    edits: [
-      [
-        "purposes/account.yaml",
-        "contact.email: [collect, store, use]",
-        "contact.email: [collect, store, use, share]",
-      ],
-    ],
-    expected: {
-      tier: "additive",
-      code: "operation_added",
-      purpose: "example/account",
-      subject: "contact.email:share",
-    },
-  },
-];
-
-/** Protocol §4, third row. `revision` names the file whose revision the change must raise. */
-const BREAKING: (Row & { revision: Edit })[] = [
-  {
-    name: "instrument changed",
-    edits: [
-      ["purposes/usage-stats.yaml", "instrument: legitimate_interest", "instrument: consent"],
-    ],
-    revision: ["purposes/usage-stats.yaml", "revision: 1", "revision: 2"],
-    expected: { tier: "breaking", code: "instrument_changed", purpose: "example/usage-stats" },
-  },
-  {
-    name: "new recipient on a consent purpose",
-    edits: [["purposes/newsletter.yaml", "recipients: [mailer]", "recipients: [mailer, crm]"]],
-    revision: ["purposes/newsletter.yaml", "revision: 1", "revision: 2"],
-    expected: {
-      tier: "breaking",
-      code: "recipient_added",
-      purpose: "example/newsletter",
-      subject: "crm",
-    },
-  },
-  {
-    name: "new data item on a consent purpose",
-    edits: [["purposes/newsletter.yaml", "data:\n", "data:\n  account.name: [use]\n"]],
-    revision: ["purposes/newsletter.yaml", "revision: 1", "revision: 2"],
-    expected: {
-      tier: "breaking",
-      code: "data_item_added",
-      purpose: "example/newsletter",
-      subject: "account.name",
-    },
-  },
-  {
-    name: "new operation on a consent purpose",
-    edits: [
-      [
-        "purposes/newsletter.yaml",
-        "contact.email: [use, share]",
-        "contact.email: [store, use, share]",
-      ],
-    ],
-    revision: ["purposes/newsletter.yaml", "revision: 1", "revision: 2"],
-    expected: {
-      tier: "breaking",
-      code: "operation_added",
-      purpose: "example/newsletter",
-      subject: "contact.email:store",
-    },
-  },
-  {
-    name: "an optional purpose made required",
-    edits: [["purposes/ai-summaries.yaml", "optional: true", "optional: false"]],
-    revision: ["purposes/ai-summaries.yaml", "revision: 2", "revision: 3"],
-    expected: { tier: "breaking", code: "optional_made_required", purpose: "example/ai-summaries" },
-  },
-  {
-    name: "retention lengthened",
-    edits: [["purposes/ai-summaries.yaml", "retention: P90D", "retention: P1Y"]],
-    revision: ["purposes/ai-summaries.yaml", "revision: 2", "revision: 3"],
-    expected: { tier: "breaking", code: "retention_lengthened", purpose: "example/ai-summaries" },
-  },
-];
-
-async function prepared(row: Row): Promise<string> {
-  const root = await project();
-  await apply(root, row.edits);
-  for (const [file, content] of Object.entries(row.create ?? {})) {
-    await writeFile(path.join(root, "privacy", file), content);
-  }
-  return root;
-}
-
-test("no change: tier editorial, nothing to report, any declared tier passes", async () => {
-  const root = await project();
-  const { code, report } = await checkJson(root, "--tier", "editorial");
-  expect(code).toBe(EXIT.ok);
-  expect(report).toMatchObject({
-    ok: true,
-    app: "example",
-    manifest: published.hash,
-    base: { source: "file", from: "base.json", hash: published.hash },
-    tier: { declared: "editorial", minimum: "editorial" },
-    problems: [],
-    reasons: [],
-    purposes: [],
-    review: { loweringProcessors: [] },
-  });
-});
-
-test.for(EDITORIAL)("editorial: $name", async (row) => {
-  const root = await prepared(row);
-  const { code, report } = await checkJson(root, "--tier", "editorial");
-  expect(code).toBe(EXIT.ok);
-  expect(report.tier).toEqual({ declared: "editorial", minimum: "editorial" });
-  expect(report.reasons).toEqual([row.expected]);
-});
-
-test.for(ADDITIVE)("additive: $name", async (row) => {
-  const root = await prepared(row);
-
-  const tooLow = await checkJson(root, "--tier", "editorial");
-  expect(tooLow.code).toBe(EXIT.failed);
-  expect(tooLow.report.tier).toEqual({ declared: "editorial", minimum: "additive" });
-  expect(tooLow.report.problems.map((problem) => problem.code)).toEqual(["tier_below_minimum"]);
-  expect(tooLow.report.reasons).toContainEqual(row.expected);
-
-  const declared = await checkJson(root, "--tier", "additive");
-  expect(declared.code).toBe(EXIT.ok);
-  expect(declared.report).toMatchObject({ ok: true, problems: [], notes: [] });
-
-  // The tier in consentedge.yaml (additive in the sample app) is used when no flag is given.
-  expect((await checkJson(root)).report.tier.declared).toBe("additive");
-});
-
-test.for(BREAKING)("breaking: $name", async (row) => {
-  const root = await prepared(row);
-
-  // "A breaking change must raise the revision."
-  const unraised = await checkJson(root, "--tier", "breaking");
-  expect(unraised.code).toBe(EXIT.failed);
-  expect(unraised.report.tier.minimum).toBe("breaking");
-  expect(unraised.report.problems).toMatchObject([
-    { code: "breaking_without_revision", purpose: row.expected.purpose },
-  ]);
-
-  await apply(root, [row.revision]);
-  const declared = await checkJson(root, "--tier", "breaking");
-  expect(declared.code).toBe(EXIT.ok);
-  expect(declared.report).toMatchObject({ ok: true, problems: [] });
-  expect(declared.report.reasons).toContainEqual(row.expected);
-  expect(declared.report.reasons).toContainEqual({
-    tier: "breaking",
-    code: "revision_raised",
-    purpose: row.expected.purpose,
-  });
-
-  for (const tier of ["editorial", "additive"]) {
-    const tooLow = await checkJson(root, "--tier", tier);
-    expect(tooLow.code).toBe(EXIT.failed);
-    expect(tooLow.report.problems.map((problem) => problem.code)).toEqual(["tier_below_minimum"]);
-  }
-});
-
-test("breaking: revision raised (and only by a breaking change)", async () => {
-  const root = await project();
-  await apply(root, [["purposes/newsletter.yaml", "revision: 1", "revision: 2"]]);
-  const { code, report } = await checkJson(root, "--tier", "breaking");
-  expect(report.tier.minimum).toBe("breaking");
-  expect(report.reasons).toEqual([
-    { tier: "breaking", code: "revision_raised", purpose: "example/newsletter" },
-  ]);
-  // The glossary: a revision is "raised only by a breaking change".
-  expect(code).toBe(EXIT.failed);
-  expect(report.problems).toMatchObject([{ code: "revision_raised_without_breaking_change" }]);
-});
-
-test("a new lowering processor is flagged for review and does not fail the check", async () => {
-  const root = await project();
-  await edit(
-    root,
-    "privacy/lowering.yaml",
-    (text) =>
-      `${text}  - processor: stats.hash-ids\n    to: pseudonymous\n    reason: Salted hash\n`,
-  );
-  const { code, report } = await checkJson(root, "--tier", "editorial");
-  expect(code).toBe(EXIT.ok);
-  expect(report.review).toEqual({ loweringProcessors: ["stats.hash-ids"] });
-
-  const human = await cli(["check", "--base", "base.json", "--tier", "editorial"], { cwd: root });
-  expect(human.stdout).toContain(
-    "Review needed: new or changed lowering processor: stats.hash-ids",
-  );
-});
-
-test("no declared tier fails the check and says what is needed", async () => {
-  const root = await project();
-  await apply(root, [
-    ["consentedge.yaml", "tier: additive\n", ""],
-    ["sections/account.md", "Questions", "Any questions"],
-  ]);
-  const { code, report } = await checkJson(root);
-  expect(code).toBe(EXIT.failed);
-  expect(report.tier).toEqual({ declared: null, minimum: "editorial" });
-  expect(report.problems).toMatchObject([{ code: "tier_not_declared" }]);
-});
-
-test("a declared tier above the minimum passes with a note", async () => {
-  const root = await project();
-  const { code, report } = await checkJson(root, "--tier", "breaking");
-  expect(code).toBe(EXIT.ok);
-  expect(report.notes).toHaveLength(1);
-  expect(report.notes[0]).toContain('"breaking" is above the minimum "editorial"');
-});
-
-test("--no-base: first publication, every purpose is new", async () => {
-  const root = await project();
-  const result = await cli(["check", "--no-base"], { cwd: root });
-  expect(result.code).toBe(EXIT.ok);
-  expect(result.stdout).toContain("base      none (first publication)");
-  expect(result.stdout).toContain("additive  example/newsletter: new purpose");
-  expect(result.stdout).toContain("additive  feature summaries: new feature");
-  expect(result.stdout).toContain("Minimum tier:  additive\nDeclared tier: additive");
-  expect(result.stdout).toContain("privacy/stores.yaml:15:19: warning:");
-  expect(result.stdout).toContain("Check passed.");
-});
-
-test("human output of a failed check lists the problems", async () => {
-  const root = await prepared(BREAKING[0] as Row);
-  const result = await cli(["check", "--base", "base.json", "--tier", "additive"], { cwd: root });
-  expect(result.code).toBe(EXIT.failed);
-  expect(result.stdout).toContain("breaking  example/usage-stats: instrument changed");
-  expect(result.stdout).toContain(
-    'Check failed:\n  - The declared tier "additive" is below the minimum "breaking"',
-  );
-  expect(result.stdout).toContain("its revision must be raised above 1");
-});
-
-test("--base accepts the answer of core's current-manifest endpoint", async () => {
-  const root = await project();
-  await writeFile(
-    path.join(root, "base.json"),
-    JSON.stringify({
-      manifest: published.manifest,
-      hash: published.hash,
-      publishedAt: "2026-11-29T00:00:00.000Z",
-    }),
-  );
-  expect((await checkJson(root, "--tier", "editorial")).report.base.hash).toBe(published.hash);
-});
-
-test("an unusable --base is reported without a stack trace", async () => {
-  const root = await project();
-  const missing = await cli(["check", "--base", "nothing.json"], { cwd: root });
-  expect(missing.code).toBe(EXIT.usage);
-  expect(missing.stderr).toContain("Cannot read the base manifest nothing.json");
-
-  await writeFile(path.join(root, "base.json"), JSON.stringify({ v: 0, app: "example" }));
-  const invalid = await cli(["check", "--base", "base.json"], { cwd: root });
-  expect(invalid.code).toBe(EXIT.unavailable);
-  expect(invalid.stderr).toContain("is not a valid manifest");
-});
-
-test("a base of another app is a rule violation", async () => {
-  const root = await project();
-  await writeFile(
-    path.join(root, "base.json"),
-    JSON.stringify({ ...published.manifest, app: "other", purposes: [], stores: [], features: [] }),
-  );
-  const { code, report } = await checkJson(root, "--tier", "breaking");
-  expect(code).toBe(EXIT.failed);
-  expect(report.problems.map((problem) => problem.code)).toContain("app_mismatch");
-});
-
-test("invalid declarations: exit code 3, diagnostics with file and line on stderr", async () => {
-  const root = await project();
-  await apply(root, [["purposes/newsletter.yaml", "optional: true", "optional: maybe"]]);
-  const result = await cli(["check", "--base", "base.json", "--json"], { cwd: root });
-  expect(result.code).toBe(EXIT.invalid);
-  expect(result.stdout).toBe("");
-  expect(result.stderr).toContain(
-    "privacy/purposes/newsletter.yaml:6:1: error: optional: Invalid type",
-  );
-  expect(result.stderr).toContain("The declarations are invalid: 1 error.");
-});
-
-test("wrong usage: exit code 2", async () => {
-  const root = await project();
-  for (const args of [
-    ["check", "--tier", "major"],
-    ["check", "--base", "base.json", "--no-base"],
-    ["check", "--unknown"],
-    ["check", "--commit", "HEAD"],
-    ["check", "--no-base", "--json", "--summary"],
-    ["verify"],
-    [],
-  ]) {
-    expect((await cli(args, { cwd: root })).code, args.join(" ")).toBe(EXIT.usage);
-  }
-  const help = await cli(["check", "--help"], { cwd: root });
-  expect(help.code).toBe(EXIT.ok);
-  expect(help.stdout).toContain("Exit codes:");
-});
-
-test("--summary appends Markdown to $GITHUB_STEP_SUMMARY and keeps the normal output", async () => {
-  const root = await prepared(ADDITIVE[2] as Row);
-  const summary = path.join(root, "summary.md");
-  await writeFile(summary, "# Earlier step\n");
-  const result = await cli(["check", "--base", "base.json", "--tier", "editorial", "--summary"], {
-    cwd: root,
-    env: { GITHUB_STEP_SUMMARY: summary },
-  });
-  expect(result.code).toBe(EXIT.failed);
-  expect(result.stdout).toContain("Check failed:");
-  const markdown = await readFile(summary, "utf8");
-  expect(markdown).toContain("# Earlier step\n## consentedge check: failed\n");
-  expect(markdown).toContain("| Minimum tier | **additive** |");
-  expect(markdown).toContain("| Declared tier | **editorial** |");
-  expect(markdown).toContain("| additive | `example/ai-summaries` | new recipient: mistral |");
-  expect(markdown).toContain('- The declared tier "editorial" is below the minimum "additive"');
-
-  // Together with --json, standard output stays JSON.
-  const both = await cli(["check", "--base", "base.json", "--json", "--summary"], {
-    cwd: root,
-    env: { GITHUB_STEP_SUMMARY: summary },
-  });
-  expect((JSON.parse(both.stdout) as CheckReport).ok).toBe(true);
-});
-
-test("--summary prints the Markdown when there is no job summary", async () => {
-  const root = await project();
-  await edit(root, "privacy/lowering.yaml", (text) => text.replace("to: aggregate", "to: totals"));
-  const result = await cli(["check", "--base", "base.json", "--tier", "editorial", "--summary"], {
-    cwd: root,
-  });
-  expect(result.code).toBe(EXIT.ok);
-  expect(result.stdout).toMatch(/^## consentedge check: passed\n/);
-  expect(result.stdout).toContain(
-    "> [!WARNING]\n> Review needed: new or changed lowering processors: `stats.count-users`",
-  );
-  expect(result.stdout).toContain("No changes to the declarations.");
-});
-
-test("the base comes from core by default", async () => {
-  const root = await project();
-  const core = await httpServer((request, response) => {
-    if (request.method === "GET" && request.url === "/v1/apps/example/manifests/base") {
-      json(response, 200, {
-        manifest: published.manifest,
-        hash: published.hash,
-        inForce: true,
-        revisions: {},
-      });
-    } else {
-      json(response, 404, {});
-    }
-  });
-  await apply(root, [
-    ["consentedge.yaml", "core: https://consent.example.com", `core: ${core.url}/`],
-    ["sections/account.md", "Questions", "Any questions"],
-  ]);
-
-  const result = await cli(["check", "--tier", "editorial", "--json"], { cwd: root });
-  expect(result.code).toBe(EXIT.ok);
-  const report = JSON.parse(result.stdout) as CheckReport;
-  expect(report.base).toEqual({ source: "core", from: `${core.url}/`, hash: published.hash });
-  expect(report.reasons).toEqual([
-    { tier: "editorial", code: "section_text_changed", purpose: "example/account" },
-  ]);
-  expect(core.requests).toHaveLength(1);
-  expect(core.requests[0]?.headers[PROTOCOL_HEADER.toLowerCase()]).toBe("0");
-  expect(core.requests[0]?.headers.authorization).toBeUndefined();
-
-  // A token from the environment is presented; it is for deployments that protect the endpoint.
-  await cli(["check", "--tier", "editorial"], {
-    cwd: root,
-    env: { CONSENTEDGE_TOKEN: "local.test.token" },
-  });
-  expect(core.requests[1]?.headers.authorization).toBe("Bearer local.test.token");
-});
-
-test("the base is what core will compare with: an approved change that is not in force yet", async () => {
-  const root = await project();
-  const core = await httpServer((_request, response) =>
-    json(response, 200, {
-      manifest: published.manifest,
-      hash: published.hash,
-      inForce: false,
-      revisions: {},
-    }),
-  );
-  await apply(root, [
-    ["consentedge.yaml", "core: https://consent.example.com", `core: ${core.url}`],
-  ]);
-  const result = await cli(["check", "--tier", "editorial", "--json"], { cwd: root });
-  expect(result.code).toBe(EXIT.ok);
-  const report = JSON.parse(result.stdout) as CheckReport;
-  expect(report.base).toEqual({
-    source: "core",
-    from: core.url,
-    hash: published.hash,
-    approved: true,
-  });
-  expect(report.notes).toContain(
-    "The base is a change that is approved and not in force yet: core compares the next submission with it",
-  );
-});
-
-test("a purpose that was published before and removed cannot come back at a revision it had", async () => {
-  const root = await project();
-  const purposes = published.manifest.purposes;
-  const removed = purposes[0];
-  if (!removed) throw new Error("the fixture declares no purpose");
-  // Core's base no longer declares the purpose, but remembers the revision it once had.
-  const core = await httpServer((_request, response) =>
-    json(response, 200, {
-      manifest: null,
-      hash: null,
-      inForce: true,
-      revisions: { [removed.id]: removed.revision },
-    }),
-  );
-  await apply(root, [
-    ["consentedge.yaml", "core: https://consent.example.com", `core: ${core.url}`],
-  ]);
-  const result = await cli(["check", "--tier", "breaking", "--json"], { cwd: root });
-  expect(result.code).toBe(EXIT.failed);
-  const report = JSON.parse(result.stdout) as CheckReport;
-  expect(report.tier.minimum).toBe("breaking");
-  expect(report.reasons).toContainEqual({
-    tier: "breaking",
-    code: "purpose_readded",
-    purpose: removed.id,
-  });
-  expect(report.problems).toContainEqual(
-    expect.objectContaining({ code: "revision_not_above_history", purpose: removed.id }),
-  );
-});
-
-test("core answers 404: nothing is published, every purpose is new", async () => {
-  const root = await project();
-  const core = await httpServer((_request, response) =>
-    json(
-      response,
-      404,
-      { type: "urn:consentedge:problem:not_found", title: "Not found", status: 404 },
-      "application/problem+json",
-    ),
-  );
-  await apply(root, [
-    ["consentedge.yaml", "core: https://consent.example.com", `core: ${core.url}`],
-  ]);
-  const result = await cli(["check", "--json"], { cwd: root });
-  expect(result.code).toBe(EXIT.ok);
-  const report = JSON.parse(result.stdout) as CheckReport;
-  expect(report.base).toEqual({ source: "none", from: core.url, hash: null });
-  expect(report.tier.minimum).toBe("additive");
-});
-
-test("core refuses or is unreachable: exit code 4 with the reason", async () => {
-  const root = await project();
-  const core = await httpServer((_request, response) =>
-    json(
-      response,
-      403,
-      { type: "about:blank", title: "Forbidden", status: 403, detail: "The app is not configured" },
-      "application/problem+json",
-    ),
-  );
-  await apply(root, [
-    ["consentedge.yaml", "core: https://consent.example.com", `core: ${core.url}`],
-  ]);
-  const refused = await cli(["check"], { cwd: root });
-  expect(refused.code).toBe(EXIT.unavailable);
-  expect(refused.stderr).toContain(
-    "Core refused to give the published manifest (HTTP 403): Forbidden. The app is not configured",
-  );
-
-  await apply(root, [["consentedge.yaml", `core: ${core.url}`, "core: http://127.0.0.1:1"]]);
-  const unreachable = await cli(["check"], { cwd: root });
-  expect(unreachable.code).toBe(EXIT.unavailable);
-  expect(unreachable.stderr).toContain(
-    "Cannot reach core at http://127.0.0.1:1/v1/apps/example/manifests/base",
-  );
-});
-
-test("core answers with something that is not the protocol: exit code 4", async () => {
-  const root = await project();
-  const core = await httpServer((_request, response) => json(response, 200, { manifest: {} }));
-  await apply(root, [
-    ["consentedge.yaml", "core: https://consent.example.com", `core: ${core.url}`],
-  ]);
+test("the clean project passes, and nothing is written", async () => {
+  const root = await fixture("clean");
+  const before = await contents(root, [...GENERATED, "PRIVACY.md"]);
   const result = await cli(["check"], { cwd: root });
-  expect(result.code).toBe(EXIT.unavailable);
-  expect(result.stderr).toContain("does not follow protocol 0");
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toMatch(
+    /^consentedge check: fixture\n {2}25 nodes, 17 edges, 4 entries, 2 background handlers\n {2}graph sha256:[0-9a-f]{64}\n\nok: the data paths and the declarations agree\n$/,
+  );
+  expect(result.code).toBe(EXIT.ok);
+  expect(await contents(root, [...GENERATED, "PRIVACY.md"])).toEqual(before);
 });
 
-test("--base-ref compiles the declarations of a git ref", async () => {
-  const repository = await tempDir();
-  const root = path.join(repository, "apps", "web");
-  await git(repository, "init", "--quiet");
-  await writeFile(path.join(repository, "README.md"), "A repository without declarations.\n");
-  await git(repository, "add", ".");
-  await git(repository, "commit", "--quiet", "-m", "start");
-  const empty = await git(repository, "rev-parse", "HEAD");
-
-  const { cp } = await import("node:fs/promises");
-  await cp(path.join(SAMPLE_APP, "privacy"), path.join(root, "privacy"), {
-    recursive: true,
-    filter: (source) => !source.includes(".generated"),
+test("--json prints the report", async () => {
+  const result = await report(await fixture("clean"));
+  expect(result).toMatchObject({
+    code: EXIT.ok,
+    status: "ok",
+    exit: 0,
+    app: "fixture",
+    invalid: [],
+    locked: true,
+    declarations: [],
+    differences: [],
+    drift: [],
+    raise: [],
+    warnings: [],
+    stale: [],
   });
-  await git(repository, "add", ".");
-  await git(repository, "commit", "--quiet", "-m", "declare");
-  const declared = await git(repository, "rev-parse", "HEAD");
-  await git(repository, "branch", "published");
+  expect(result.graph).toMatchObject({ nodes: 25, edges: 17, entries: 4 });
+  expect(result.graph?.background.map((entry) => entry.kind)).toEqual(["queue", "scheduled"]);
+});
 
-  // Uncommitted work on top of it: a changed section and a new recipient.
-  await apply(root, [
-    ["sections/account.md", "Questions", "Any questions"],
-    ["purposes/ai-summaries.yaml", "recipients: [anthropic]", "recipients: [anthropic, mistral]"],
-  ]);
-
-  const result = await cli(["check", "--base-ref", "published", "--json"], { cwd: root });
+test("--root names the project", async () => {
+  const root = await fixture("clean");
+  const result = await cli(["check", "--root", root], { cwd: path.dirname(root) });
   expect(result.code).toBe(EXIT.ok);
-  const report = JSON.parse(result.stdout) as CheckReport;
-  const base = await compileDeclarations({
-    reader: fileSystemReader(SAMPLE_APP),
-    commit: declared,
-  });
-  expect(report.base).toEqual({ source: "git", from: "published", hash: base.ok ? base.hash : "" });
-  expect(report.tier).toEqual({ declared: "additive", minimum: "additive" });
-  expect(report.reasons.map((reason) => reason.code).toSorted()).toEqual([
-    "recipient_added",
-    "section_text_changed",
+});
+
+// ---------------------------------------------------------------------------------------------
+// Drift: one mechanism for every kind of difference
+// ---------------------------------------------------------------------------------------------
+
+test.each(DIFFERENCES)(
+  "%s: a difference of the data paths without a change of the declarations is drift",
+  async (name) => {
+    const root = await fixture("clean", `differences/${name}`);
+    const result = await report(root);
+    expect(result.code).toBe(EXIT.failed);
+    expect(result.status).toBe("failed");
+    expect(result.invalid).toEqual([]);
+    expect(result.differences.length).toBeGreaterThan(0);
+    // Every difference is drift, for every declaration it touches.
+    expect(result.drift.map((entry) => `${entry.element} ${entry.change} ${entry.key}`)).toEqual(
+      result.differences.flatMap((difference) =>
+        difference.touches.map(
+          () => `${difference.element} ${difference.change} ${difference.key}`,
+        ),
+      ),
+    );
+    expect(new Set(result.drift.map((entry) => entry.reason))).toEqual(
+      new Set(["declaration_unchanged"]),
+    );
+    expect(result.raise).toEqual([]);
+  },
+);
+
+test.each(DIFFERENCES)(
+  "%s: the same difference with a change of the declarations it touches is no drift",
+  async (name) => {
+    const root = await fixture("clean", `differences/${name}`);
+    const touched = new Set((await report(root)).drift.map((entry) => entry.declaration ?? ""));
+    for (const declaration of touched) await touch(root, declaration);
+    const result = await report(root);
+    expect(result.drift).toEqual([]);
+    expect(result.invalid).toEqual([]);
+    expect(result.declarations.map((entry) => entry.declaration)).toEqual([...touched].toSorted());
+    // What is left to do is to run update: files are stale, and maybe a revision is to raise.
+    expect(result.code).toBe(EXIT.failed);
+    expect(result.stale).toEqual([...GENERATED]);
+  },
+);
+
+test("the text report names the place, the difference, the reason and what to do", async () => {
+  const root = await fixture("clean", "differences/node-added");
+  const result = await cli(["check"], { cwd: root });
+  expect(result.code).toBe(EXIT.failed);
+  expect(result.stdout).toContain("Drift: the data paths changed and the declarations did not.\n");
+  expect(result.stdout).toMatch(
+    /\n {2}src\/routes\.ts:\d+:\d+: node added: src\/routes\.ts#app\.post\(\/signup\):query:ref:account touches account, which did not change \[declaration_unchanged, additive\]\n/,
+  );
+  expect(result.stdout).toContain(
+    "entry changed: POST /signup touches account, which did not change [declaration_unchanged, additive]",
+  );
+  expect(result.stdout).toContain("Change the declarations in PRIVACY.md");
+  expect(result.stdout).toMatch(/\nfailed: the repository is not in line\n$/);
+});
+
+test("what a difference weighs follows from what it touches", async () => {
+  // A removal is editorial; a difference that touches an optional declaration is breaking.
+  const removed = await report(await fixture("clean", "differences/entry-removed"));
+  expect(new Set(removed.drift.map((entry) => entry.tier))).toEqual(new Set(["editorial"]));
+  const changed = await report(await fixture("clean", "differences/node-changed"));
+  expect(Object.fromEntries(changed.drift.map((entry) => [entry.declaration, entry.tier]))).toEqual(
+    { account: "additive", catalogue: "additive", newsletter: "breaking" },
+  );
+});
+
+test("a breaking difference whose declaration changed less lists the revision to raise", async () => {
+  const root = await fixture("clean", "differences/node-changed");
+  for (const declaration of ["account", "catalogue", "newsletter"]) await touch(root, declaration);
+  const result = await report(root);
+  expect(result.drift).toEqual([]);
+  // account and catalogue are required: an editorial change is enough for them.
+  expect(result.raise).toEqual([{ declaration: "newsletter", from: 1, to: 2 }]);
+  expect(result.code).toBe(EXIT.failed);
+  const text = await cli(["check"], { cwd: root });
+  expect(text.stdout).toContain(
+    'Revisions to raise (run "consentedge update"):\n  newsletter: 1 -> 2\n',
+  );
+});
+
+test("a breaking change of a declaration itself also lists the revision to raise", async () => {
+  const root = await fixture("clean");
+  await edit(root, "PRIVACY.md", (text) => text.replace("retention: P90D", "retention: P180D"));
+  const result = await report(root);
+  expect(result.raise).toEqual([{ declaration: "performance-tracking", from: 1, to: 2 }]);
+  expect(result.declarations).toEqual([
+    {
+      declaration: "performance-tracking",
+      status: "changed",
+      tier: "breaking",
+      reasons: [{ code: "retention_lengthened", tier: "breaking" }],
+    },
   ]);
+});
 
-  // The working tree's manifest is stamped with HEAD, or with GITHUB_SHA in CI.
-  const stamped = await compileDeclarations({ reader: fileSystemReader(root), commit: declared });
-  expect(report.manifest).toBe(stamped.ok ? stamped.hash : "");
-  const inCi = await cli(["check", "--base-ref", "published", "--json"], {
-    cwd: root,
-    env: { GITHUB_SHA: "f".repeat(40) },
+test("a revision that went down is invalid", async () => {
+  const root = await fixture("clean");
+  await cli(["update"], { cwd: root });
+  await edit(root, "consentedge.lock.json", (text) =>
+    text.replace(/("id": "account",(?:.|\n)*?"revision": )1/, "$13"),
+  );
+  const result = await report(root);
+  expect(result.code).toBe(EXIT.invalid);
+  expect(result.invalid).toEqual([
+    {
+      code: "revision_decreased",
+      file: "PRIVACY.md",
+      line: (await lineOf(root, "PRIVACY.md", "id: account")) - 1,
+      message: "Revision of account went from 3 to 1; a revision never decreases",
+    },
+  ]);
+});
+
+test("a revision raised by hand without a breaking change is a warning", async () => {
+  const root = await fixture("clean");
+  await edit(root, "PRIVACY.md", (text) => text.replace("revision: 1", "revision: 2"));
+  const result = await report(root);
+  expect(result.warnings).toHaveLength(1);
+  expect(result.warnings[0]).toContain("Revision of account was raised without a breaking change");
+  expect(result.raise).toEqual([]);
+  expect(result.drift).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Stale files
+// ---------------------------------------------------------------------------------------------
+
+test("without a lock file everything is new, and the check asks for update", async () => {
+  const root = await fixture("clean");
+  for (const file of GENERATED) await rm(path.join(root, file));
+  const result = await cli(["check"], { cwd: root });
+  expect(result.code).toBe(EXIT.failed);
+  expect(result.stdout).toContain(
+    'No lock file yet: every data path is new. Run "consentedge update".',
+  );
+  expect(result.stdout).toContain(
+    'Stale files (run "consentedge update"):\n  consentedge.lock.json\n  routes.json\n  consentedge.build.ts\n',
+  );
+  expect(result.stdout).not.toContain("Drift");
+});
+
+test("a stale lock file fails the check until update has run", async () => {
+  const root = await fixture("clean", "differences/edge-added");
+  await touch(root, "account");
+  const stale = await report(root);
+  expect(stale).toMatchObject({ code: EXIT.failed, drift: [], raise: [], stale: [...GENERATED] });
+  expect((await cli(["update"], { cwd: root })).code).toBe(EXIT.ok);
+  expect(await report(root)).toMatchObject({
+    code: EXIT.ok,
+    status: "ok",
+    differences: [],
+    stale: [],
   });
-  expect((JSON.parse(inCi.stdout) as CheckReport).manifest).not.toBe(report.manifest);
+});
 
-  // A ref from before the declarations existed: nothing was published.
-  const first = await cli(["check", "--base-ref", empty, "--json"], { cwd: root });
-  expect((JSON.parse(first.stdout) as CheckReport).base).toEqual({ source: "none", hash: null });
+test("each generated file is checked by itself", async () => {
+  const root = await fixture("clean");
+  await rm(path.join(root, "routes.json"));
+  expect((await report(root)).stale).toEqual(["routes.json"]);
+  await cli(["update"], { cwd: root });
+  await edit(root, "consentedge.build.ts", (text) => text.replace('"fixture"', '"other"'));
+  expect((await report(root)).stale).toEqual(["consentedge.build.ts"]);
+});
 
-  const unknown = await cli(["check", "--base-ref", "no-such-branch"], { cwd: root });
-  expect(unknown.code).toBe(EXIT.unavailable);
-  expect(unknown.stderr).toContain("Cannot resolve git ref no-such-branch");
-  expect((await cli(["check", "--base-ref=--output=x"], { cwd: root })).code).toBe(EXIT.usage);
+test("a generated file a formatter has laid out differently is not stale", async () => {
+  const root = await fixture("clean");
+  // The files as update writes them, not as the repository's formatter left the fixture's.
+  for (const file of GENERATED) await rm(path.join(root, file));
+  await cli(["update"], { cwd: root });
+  for (const file of ["consentedge.lock.json", "routes.json"]) {
+    await edit(root, file, (text) => `${JSON.stringify(JSON.parse(text))}\n`);
+  }
+  await edit(root, "consentedge.build.ts", (text) =>
+    text.replace('"v": 0,', "v: 0,").replace('"app": "fixture",', "app: 'fixture',"),
+  );
+  expect(await report(root)).toMatchObject({ code: EXIT.ok, stale: [] });
+});
 
-  // Declarations at the ref that do not compile cannot serve as a base.
-  await rm(path.join(root, "privacy", "lowering.yaml"));
-  await git(repository, "commit", "--quiet", "-am", "break");
-  const broken = await cli(["check", "--base-ref", "HEAD"], { cwd: root });
-  expect(broken.code).toBe(EXIT.invalid);
-  await git(repository, "checkout", "--quiet", "published", "--", ".");
-  const brokenBase = await cli(["check", "--base-ref", "HEAD"], { cwd: root });
-  expect(brokenBase.code).toBe(EXIT.unavailable);
-  expect(brokenBase.stderr).toContain("The declarations at HEAD do not compile");
-  expect(brokenBase.stderr).toContain("privacy/lowering.yaml: error: Not found.");
+test("a route that reads nothing is in the route map and is no data path", async () => {
+  const root = await fixture("clean", "differences/static-route");
+  const result = await report(root);
+  // No difference of the data paths, so no drift; the route map and the build module are stale.
+  expect(result).toMatchObject({ differences: [], drift: [], code: EXIT.failed });
+  expect(result.stale).toEqual(["routes.json", "consentedge.build.ts"]);
+  expect((await cli(["update"], { cwd: root })).code).toBe(EXIT.ok);
+  const routes = JSON.parse(await readFile(path.join(root, "routes.json"), "utf8")) as {
+    routes: { path: string; declarations: string[] }[];
+  };
+  expect(routes.routes.find((route) => route.path === "/health")).toMatchObject({
+    declarations: [],
+  });
+  const lock = await readFile(path.join(root, "consentedge.lock.json"), "utf8");
+  expect(lock).not.toContain("/health");
+});
+
+// ---------------------------------------------------------------------------------------------
+// Invalid
+// ---------------------------------------------------------------------------------------------
+
+test.each(INVALID)("%s: a validity failure is invalid, with file and line", async (name) => {
+  const root = await fixture("clean", `invalid/${name}`);
+  const result = await report(root);
+  expect(result.code).toBe(EXIT.invalid);
+  expect(result.status).toBe("invalid");
+  expect(result.invalid.length).toBeGreaterThan(0);
+  for (const diagnostic of result.invalid) {
+    expect(diagnostic.file).toMatch(/^src\/\w+\.ts$/);
+    expect(diagnostic.line).toBeGreaterThan(0);
+  }
+});
+
+test("the text report shows validity failures the way compilers do", async () => {
+  const root = await fixture("clean", "invalid/raw-env");
+  const result = await cli(["check"], { cwd: root });
+  expect(result.code).toBe(EXIT.invalid);
+  expect(result.stdout).toMatch(
+    /\nsrc\/routes\.ts:\d+:\d+: error: Input src\/routes\.ts#app\.get\(\/users\/:id\):raw:store:env:DB is read around the SDK\. Read around the SDK: the data has no label \[input_around_sdk\]\n/,
+  );
+  expect(result.stdout).toMatch(/\ninvalid: repair the errors above first\n$/);
+});
+
+test("the codes of the validity failures are those of the protocol", async () => {
+  const codes = async (name: string): Promise<string[]> => [
+    ...new Set(
+      (await report(await fixture("clean", `invalid/${name}`))).invalid.map((entry) => entry.code),
+    ),
+  ];
+  expect(await codes("raw-request")).toEqual(["input_around_sdk", "unlabelled"]);
+  expect(await codes("bare-fetch")).toEqual(["input_around_sdk", "unlabelled"]);
+  expect(await codes("unknown-label")).toEqual(["unknown_label"]);
+  expect(await codes("non-literal-id")).toEqual(["unlabelled"]);
+  expect(await codes("dynamic-call")).toEqual(["label_dropped", "unlabelled"]);
+  expect(await codes("console-log")).toEqual(["label_dropped", "unlabelled"]);
+});
+
+test("syntax errors in PRIVACY.md are reported with their lines", async () => {
+  const root = await fixture("clean");
+  await edit(root, "PRIVACY.md", (text) =>
+    text.replace("owner: public", "owner: nobody").replace("retention: P90D", "retention: soon"),
+  );
+  const owner = await lineOf(root, "PRIVACY.md", "owner: nobody");
+  const retention = await lineOf(root, "PRIVACY.md", "retention: soon");
+  const result = await cli(["check"], { cwd: root });
+  expect(result.code).toBe(EXIT.invalid);
+  const lines = result.stdout.split("\n");
+  expect(lines[0]).toMatch(new RegExp(`^PRIVACY\\.md:${owner}: error: .* \\[invalid_value\\]$`));
+  expect(lines[1]).toMatch(
+    new RegExp(`^PRIVACY\\.md:${retention}: error: .* \\[invalid_value\\]$`),
+  );
+  const json = await report(root);
+  expect(json.invalid.map((entry) => [entry.file, entry.line, entry.code])).toEqual([
+    ["PRIVACY.md", owner, "invalid_value"],
+    ["PRIVACY.md", retention, "invalid_value"],
+  ]);
+  expect(json.app).toBeUndefined();
+});
+
+test("violated rules of the policy are reported with the line of the declaration", async () => {
+  const root = await fixture("clean");
+  await edit(root, "PRIVACY.md", (text) =>
+    text.replace("depends-on: account, catalogue", "depends-on: missing"),
+  );
+  const result = await report(root);
+  expect(result.code).toBe(EXIT.invalid);
+  expect(result.invalid.map((entry) => [entry.file, entry.code])).toEqual([
+    ["PRIVACY.md", "unknown_dependency"],
+  ]);
+  expect(result.invalid[0]?.line).toBeGreaterThan(
+    await lineOf(root, "PRIVACY.md", "id: catalogue"),
+  );
+});
+
+test("a missing PRIVACY.md is invalid", async () => {
+  const root = await fixture("clean");
+  await rm(path.join(root, "PRIVACY.md"));
+  const result = await cli(["check"], { cwd: root });
+  expect(result.code).toBe(EXIT.invalid);
+  expect(result.stderr).toBe(
+    'consentedge: No PRIVACY.md in the project root. Run "consentedge init".\n',
+  );
+});
+
+test("a lock file that cannot be read is invalid", async () => {
+  const root = await fixture("clean");
+  await writeFile(path.join(root, "consentedge.lock.json"), '{ "v": 0 }\n');
+  const result = await report(root);
+  expect(result.code).toBe(EXIT.invalid);
+  expect(result.invalid.map((entry) => [entry.file, entry.code])).toContainEqual([
+    "consentedge.lock.json",
+    "invalid_lock",
+  ]);
+});
+
+test("a lock file of another app is invalid", async () => {
+  const root = await fixture("clean");
+  await edit(root, "PRIVACY.md", (text) => text.replace("app: fixture", "app: other"));
+  const result = await report(root);
+  expect(result.code).toBe(EXIT.invalid);
+  expect(result.invalid.map((entry) => entry.message)).toContain(
+    "The lock file belongs to the app fixture, the policy to other",
+  );
+});
+
+test("a project without tsconfig.json is invalid", async () => {
+  const root = await fixture("clean");
+  await rm(path.join(root, "tsconfig.json"));
+  const result = await cli(["check"], { cwd: root });
+  expect(result.code).toBe(EXIT.invalid);
+  expect(result.stderr).toContain("consentedge: Cannot read tsconfig.json");
+});
+
+test("--tsconfig names another configuration", async () => {
+  const root = await fixture("clean");
+  const config = await readFile(path.join(root, "tsconfig.json"), "utf8");
+  await rm(path.join(root, "tsconfig.json"));
+  await writeFile(path.join(root, "tsconfig.app.json"), config);
+  expect((await cli(["check", "--tsconfig", "tsconfig.app.json"], { cwd: root })).code).toBe(
+    EXIT.ok,
+  );
+});
+
+test("a route the analysis cannot read is invalid", async () => {
+  const root = await fixture("clean");
+  await edit(root, "src/routes.ts", (text) => text.replace('app.get("/", ', 'app.get("/a/*/b", '));
+  const result = await report(root);
+  expect(result.code).toBe(EXIT.invalid);
+  expect(result.invalid).toContainEqual(
+    expect.objectContaining({ code: "unsupported_route", file: "src/routes.ts" }),
+  );
+});
+
+// ---------------------------------------------------------------------------------------------
+// The step summary
+// ---------------------------------------------------------------------------------------------
+
+test("--summary appends Markdown to the file GITHUB_STEP_SUMMARY names", async () => {
+  const root = await fixture("clean", "differences/node-added");
+  const summary = path.join(root, "summary.md");
+  await writeFile(summary, "earlier\n");
+  const result = await cli(["check", "--summary"], {
+    cwd: root,
+    env: { GITHUB_STEP_SUMMARY: summary },
+  });
+  expect(result.code).toBe(EXIT.failed);
+  // The terminal still gets the text report.
+  expect(result.stdout).toContain("Drift: the data paths changed");
+  const written = await readFile(summary, "utf8");
+  expect(written).toMatch(/^earlier\n## consentedge check: fixture\n\n\*\*failed: /);
+  expect(written).toContain("### Drift");
+  expect(written).toContain(
+    "| node added: `src/routes.ts#app.post(/signup):query:ref:account` | declaration_unchanged | `account` | additive |",
+  );
+});
+
+test("--summary prints the Markdown when the variable is not set", async () => {
+  const root = await fixture("clean");
+  const result = await cli(["check", "--summary"], { cwd: root });
+  expect(result.code).toBe(EXIT.ok);
+  expect(result.stdout).toMatch(/^## consentedge check: fixture\n\n\*\*ok: /);
+});
+
+test("the Markdown report has a section for everything that is wrong", async () => {
+  const drifted = await fixture("clean", "differences/node-changed");
+  for (const declaration of ["account", "catalogue", "newsletter"])
+    await touch(drifted, declaration);
+  const raise = await cli(["check", "--summary"], { cwd: drifted });
+  expect(raise.stdout).toContain("### Changed declarations");
+  expect(raise.stdout).toContain("### Revisions to raise\n\n- `newsletter`: 1 to 2\n");
+  expect(raise.stdout).toContain("### Stale files\n\n- `consentedge.lock.json`");
+  expect(raise.stdout).toContain("Run `consentedge update`");
+  const invalid = await cli(["check", "--summary"], {
+    cwd: await fixture("clean", "invalid/unknown-label"),
+  });
+  expect(invalid.stdout).toContain("### Invalid");
+  expect(invalid.stdout).toContain("| `unknown_label` |");
 });
