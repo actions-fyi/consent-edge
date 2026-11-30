@@ -11,9 +11,9 @@
   import { isSafeHref } from "../../shared/lib/markdown.ts";
   import { resource } from "../../shared/lib/resource.svelte.ts";
   import { describeSubject } from "../../shared/lib/subject.ts";
-  import type { RequestView, Session, UserApi } from "../api.ts";
+  import type { RequestView, SessionInfo, UserApi } from "../api.ts";
 
-  let { api, session }: { api: UserApi; session: Omit<Session, "token"> } = $props();
+  let { api, session }: { api: UserApi; session: SessionInfo } = $props();
 
   // What core requires for filing and for reading requests: the authority, and that a person
   // acts for themselves.
@@ -123,9 +123,9 @@
               <dl class="facts">
                 <dt>{t("requests.filed")}</dt>
                 <dd>{dateTime(request.createdAt)}</dd>
-                {#if request.purpose}
-                  <dt>{t("user.requests.only_purpose")}</dt>
-                  <dd><code>{request.purpose}</code></dd>
+                {#if request.declaration}
+                  <dt>{t("user.requests.only_declaration")}</dt>
+                  <dd><code>{request.declaration}</code></dd>
                 {/if}
                 {#if request.status === "completed"}
                   <dt>{t("user.requests.completed")}</dt>

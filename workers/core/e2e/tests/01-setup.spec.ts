@@ -1,6 +1,15 @@
 import { OTHER_ADMIN, PRIVACY_CONTACT, admin } from "../support/api.ts";
 import { adminContext, expect, shot, test } from "../support/fixtures.ts";
 
+interface Status {
+  complete: boolean;
+  settings: {
+    privacyContact: string;
+    variables: Record<string, string>;
+    rightsSections: { jurisdiction: string[]; locale: string | null; markdown: string }[];
+  };
+}
+
 test.describe("admin dashboard: setup", () => {
   test("without a sign-in the dashboard explains itself and shows nothing", async ({ page }) => {
     await page.goto("/admin/");
@@ -9,7 +18,9 @@ test.describe("admin dashboard: setup", () => {
     await shot(page, "admin-sign-in-required");
   });
 
-  test("completing setup names the privacy contact and clears the banner", async ({ browser }) => {
+  test("setup needs a privacy contact and takes the template variable values", async ({
+    browser,
+  }) => {
     const context = await adminContext(browser, PRIVACY_CONTACT);
     const page = await context.newPage();
     await page.goto("/admin/");
@@ -21,8 +32,8 @@ test.describe("admin dashboard: setup", () => {
     await shot(page, "admin-overview-before-setup");
 
     // The banner stays on every view until setup is complete.
-    await page.getByRole("link", { name: "Apps", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Apps", level: 1 })).toBeVisible();
+    await page.getByRole("link", { name: "Sites", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Sites", level: 1 })).toBeVisible();
     await expect(banner).toBeVisible();
 
     await banner.getByRole("link", { name: "Complete setup" }).click();
@@ -35,23 +46,41 @@ test.describe("admin dashboard: setup", () => {
       "aria-invalid",
       "true",
     );
+    await expect(page.getByRole("heading", { name: "Privacy contact", level: 2 })).toBeVisible();
 
     await page.getByRole("button", { name: "Use my sign-in" }).click();
     await expect(page.getByLabel("Privacy contact", { exact: true })).toHaveValue(PRIVACY_CONTACT);
-    await shot(page, "admin-setup-step-contact");
+    await shot(page, "admin-setup-contact");
     await page.getByRole("button", { name: "Next" }).click();
 
-    await page.getByLabel("Languages").fill("en, de");
+    // Template variables: the controller's details are offered, more can be added.
+    await expect(page.getByRole("heading", { name: "Template variables" })).toBeVisible();
+    await page.getByLabel("Value of controller.name").fill("Acme Shop GmbH");
+    await page.getByLabel("Value of controller.address").fill("Beispielstraße 1, 10115 Berlin");
+    await page.getByLabel("Value of controller.email").fill("privacy@example.org");
+    await page.getByRole("button", { name: "Add a variable" }).click();
+    await page.getByLabel("Variable", { exact: true }).last().fill("dpo.name");
+    await page.getByLabel("Value of dpo.name").fill("Ada Example");
+    await shot(page, "admin-setup-variables");
     await page.getByRole("button", { name: "Next" }).click();
 
-    await page.getByLabel("Name of the controller").fill("Acme Shop GmbH");
-    await page.getByLabel("Postal address").fill("Beispielstraße 1, 10115 Berlin");
-    await page.getByLabel("Contact email address").fill("privacy@example.org");
-    await shot(page, "admin-setup-step-controller");
+    // Rights sections: none are shipped; the deployment writes its own.
+    await expect(page.getByRole("heading", { name: "Rights sections", level: 2 })).toBeVisible();
+    await page.getByRole("button", { name: "Add a rights section" }).click();
+    await page.getByLabel("Applies in").fill("EU");
+    await page
+      .getByLabel("Text", { exact: true })
+      .fill(
+        "## Your rights\n\nYou can ask {{controller.name}} for access, correction and erasure.",
+      );
+    await shot(page, "admin-setup-rights");
     await page.getByRole("button", { name: "Next" }).click();
 
     await expect(page.getByRole("heading", { name: "Check and finish" })).toBeVisible();
+    await expect(page.getByText("Ada Example")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Your rights" })).toBeVisible();
     await expect(banner).toBeVisible();
+    await shot(page, "admin-setup-review");
     await page.getByRole("button", { name: "Finish setup" }).click();
 
     await expect(page.getByText("Saved. The setup is complete.")).toBeVisible();
@@ -61,25 +90,49 @@ test.describe("admin dashboard: setup", () => {
     await page.reload();
     await expect(page.getByRole("heading", { name: "Setup", level: 1 })).toBeVisible();
     await expect(banner).toHaveCount(0);
-    const status = await admin<{
-      complete: boolean;
-      settings: { privacyContact: string; locales: string[]; variables: Record<string, string> };
-    }>("/setup");
+    const status = await admin<Status>("/setup");
     expect(status.complete).toBe(true);
     expect(status.settings.privacyContact).toBe(PRIVACY_CONTACT);
-    expect(status.settings.locales).toEqual(["en", "de"]);
-    expect(status.settings.variables["controller.name"]).toBe("Acme Shop GmbH");
+    expect(status.settings.variables).toEqual({
+      "controller.name": "Acme Shop GmbH",
+      "controller.address": "Beispielstraße 1, 10115 Berlin",
+      "controller.email": "privacy@example.org",
+      "dpo.name": "Ada Example",
+    });
+    expect(status.settings.rightsSections).toEqual([
+      {
+        jurisdiction: ["EU"],
+        locale: null,
+        markdown:
+          "## Your rights\n\nYou can ask {{controller.name}} for access, correction and erasure.",
+      },
+    ]);
     await context.close();
   });
 
-  test("only the privacy contact can name another one", async ({ browser }) => {
+  test("only the privacy contact names another one or changes the values", async ({ browser }) => {
     const context = await adminContext(browser, OTHER_ADMIN);
     const page = await context.newPage();
     await page.goto("/admin/setup");
+    await page.getByRole("button", { name: "Next" }).click();
+    // The values are shown, with who may change them.
+    await expect(page.getByRole("note")).toContainText(
+      `Only the privacy contact (${PRIVACY_CONTACT}) changes these values`,
+    );
+    await page.getByLabel("Value of controller.name").fill("Somebody Else Ltd");
+    await page.getByRole("button", { name: "Next" }).click();
+    await page.getByRole("button", { name: "Next" }).click();
+    await page.getByRole("button", { name: "Save settings" }).click();
+    await expect(page.getByRole("alert")).toContainText("Only the privacy contact can do this.");
+
+    await page.getByRole("button", { name: /^1\./ }).click();
     await page.getByLabel("Privacy contact", { exact: true }).fill(OTHER_ADMIN);
     for (let step = 0; step < 3; step++) await page.getByRole("button", { name: "Next" }).click();
     await page.getByRole("button", { name: "Save settings" }).click();
     await expect(page.getByRole("alert")).toContainText("Only the privacy contact can do this.");
+    const status = await admin<Status>("/setup");
+    expect(status.settings.privacyContact).toBe(PRIVACY_CONTACT);
+    expect(status.settings.variables["controller.name"]).toBe("Acme Shop GmbH");
     await context.close();
   });
 
@@ -94,6 +147,7 @@ test.describe("admin dashboard: setup", () => {
     // The choice travels in the URL: nothing is stored in the browser.
     await page.getByRole("link", { name: "Fassungen", exact: true }).click();
     await expect(page).toHaveURL(/\/admin\/policy\?lang=de/);
+    await expect(page.getByRole("heading", { name: "Fassungen", level: 1 })).toBeVisible();
     expect(await page.evaluate(() => window.localStorage.length + document.cookie.length)).toBe(0);
     await context.close();
   });

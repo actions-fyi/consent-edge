@@ -1,7 +1,7 @@
 /**
- * Subjects and purposes for display.
+ * Subjects and declarations for display.
  */
-import { parsePurpose, parseSubject } from "@consentedge/schema";
+import { parseSubject } from "@consentedge/schema";
 import type { SubjectKind } from "@consentedge/schema";
 
 /** A subject ID taken apart for display; `kind` is null if the ID is not well-formed. */
@@ -15,11 +15,6 @@ export interface SubjectView {
 export function describeSubject(subject: string): SubjectView {
   const parsed = parseSubject(subject);
   return parsed ? { kind: parsed.kind, id: parsed.id } : { kind: null, id: subject };
-}
-
-/** A purpose's own name without the app it belongs to: `shop/newsletter` gives `newsletter`. */
-export function purposeName(purpose: string): string {
-  return parsePurpose(purpose)?.name ?? purpose;
 }
 
 /** A name such as `order-history` as a title: `Order history`. */

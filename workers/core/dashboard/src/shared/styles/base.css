@@ -112,6 +112,11 @@ hr {
   }
 }
 
+/* An element that is hidden stays hidden, whatever layout class it carries. */
+[hidden] {
+  display: none !important;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

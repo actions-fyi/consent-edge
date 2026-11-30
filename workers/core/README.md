@@ -347,7 +347,7 @@ front end.
   (`/admin/#id_token=…`) and kept in memory; the redirect to the identity provider is not built.
   With `ADMIN_HOSTNAME` set, the admin dashboard, like the admin API, exists on that hostname
   only.
-- **User.** The app links to `/user/#token=<identity token>`.
+- **Privacy portal.** The app links to `/user/#token=<identity token>`.
   The page removes the fragment, exchanges the token at `POST /user/api/session` and keeps the
   session token in memory. No cookie, no storage: reloading ends the session.
 - **Build.** `pnpm build` must run before `wrangler dev`, the tests and a deploy; the `dev`,
@@ -672,12 +672,26 @@ number of subjects suggests.
 `pnpm test:e2e` builds the dashboards and runs Playwright (`e2e/tests`, in file order, one
 worker) against `node e2e/server.ts`: the real Worker under `wrangler dev` with local bindings in
 a fresh directory, and a stub (`e2e/support/stub.ts`) for what lies outside core: the admin
-sign-in, one app with its endpoints, and the middleware of the site (its key set, gate tokens,
+sign-in, the apps with their endpoints, and the middleware of the site (its key set, gate tokens,
 receipts). Tests seed through the APIs (`e2e/support/api.ts`: `baseline()` brings a policy into
-force, `recordConsent()` records a consent with its proof). Every test fails on a request to
-another origin, a violation of the content security policy or an error in the page.
-`SCREENSHOT_DIR=<dir>` saves a screenshot of each main view. Chromium must be installed for the
-Playwright version in the catalog.
+force, `authoredSite()` does the same for a site without the SDK, `recordConsent()` records a
+consent with its proof). Every test fails on a request to another origin, a violation of the
+content security policy or an error in the page.
+
+| File               | What it covers                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------ |
+| `01-setup`         | Setup with the required privacy contact, variables and rights sections; German             |
+| `02-policy`        | A reported version, who may decide, approval with variables, broken rules, diff, rejection |
+| `03-authoring`     | Registering a site, the editor and its form, live validation, comparison while writing     |
+| `04-findings`      | Findings, adding one to a declaration, the note for apps that own their policy, drift, CSP |
+| `05-proof`         | From a record to its proof; replay, button, landing point, proof of read                   |
+| `06-portal`        | Choices by category, granting with proof, withdrawing, keyboard, versions, GPC, read-only  |
+| `07-requests`      | Export and erasure requests in the portal and in the admin dashboard                       |
+| `08-admin-records` | Record search, export, the processing record, log verification                             |
+
+`SCREENSHOT_DIR=<dir>` saves a screenshot of each main view. `E2E_CORE_PORT` and `E2E_STUB_PORT`
+move the two ports (default 8795 and 8796). Chromium must be installed for the Playwright
+version in the catalog.
 
 ## Choices
 

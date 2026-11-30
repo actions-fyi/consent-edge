@@ -9,26 +9,25 @@
   import { router, setup } from "./app.svelte.ts";
   import AppEdit from "./views/AppEdit.svelte";
   import Apps from "./views/Apps.svelte";
+  import Findings from "./views/Findings.svelte";
   import Log from "./views/Log.svelte";
   import Overview from "./views/Overview.svelte";
   import Policy from "./views/Policy.svelte";
   import PolicyDetail from "./views/PolicyDetail.svelte";
-  import Purposes from "./views/Purposes.svelte";
+  import PolicyEditor from "./views/PolicyEditor.svelte";
+  import Proof from "./views/Proof.svelte";
   import Records from "./views/Records.svelte";
   import Requests from "./views/Requests.svelte";
   import Ropa from "./views/Ropa.svelte";
-  import SectionEdit from "./views/SectionEdit.svelte";
-  import Sections from "./views/Sections.svelte";
   import Setup from "./views/Setup.svelte";
   import SignIn from "./views/SignIn.svelte";
 
   const NAV: readonly { path: string; label: MessageKey }[] = [
     { path: "/", label: "nav.overview" },
     { path: "/policy", label: "nav.policy" },
+    { path: "/findings", label: "nav.findings" },
     { path: "/requests", label: "nav.requests" },
     { path: "/records", label: "nav.records" },
-    { path: "/purposes", label: "nav.purposes" },
-    { path: "/sections", label: "nav.sections" },
     { path: "/apps", label: "nav.apps" },
     { path: "/processing", label: "nav.ropa" },
     { path: "/log", label: "nav.log" },
@@ -115,17 +114,27 @@
     {:else if params("/apps/:app")}
       {#key path}<AppEdit app={params("/apps/:app")?.["app"] ?? null} />{/key}
     {:else if path === "/policy"}
-      <Policy />
-    {:else if params("/policy/:id")}
-      {#key path}<PolicyDetail id={params("/policy/:id")?.["id"] ?? ""} />{/key}
-    {:else if path === "/purposes"}
-      <Purposes />
-    {:else if path === "/sections"}
-      <Sections />
-    {:else if path === "/sections/new"}
-      <SectionEdit id={null} />
-    {:else if params("/sections/:id")}
-      {#key path}<SectionEdit id={params("/sections/:id")?.["id"] ?? null} />{/key}
+      <Policy app={null} />
+    {:else if params("/policy/:app/edit")}
+      {#key path}<PolicyEditor app={params("/policy/:app/edit")?.["app"] ?? ""} />{/key}
+    {:else if params("/policy/:app/:number")}
+      {#key path}
+        <PolicyDetail
+          app={params("/policy/:app/:number")?.["app"] ?? ""}
+          number={Number(params("/policy/:app/:number")?.["number"])}
+        />
+      {/key}
+    {:else if params("/policy/:app")}
+      {#key path}<Policy app={params("/policy/:app")?.["app"] ?? null} />{/key}
+    {:else if path === "/findings"}
+      <Findings />
+    {:else if params("/records/:app/:id")}
+      {#key path}
+        <Proof
+          app={params("/records/:app/:id")?.["app"] ?? ""}
+          id={params("/records/:app/:id")?.["id"] ?? ""}
+        />
+      {/key}
     {:else if path === "/records"}
       <Records />
     {:else if path === "/requests"}

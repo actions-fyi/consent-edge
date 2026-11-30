@@ -108,7 +108,7 @@
               <tr data-overdue={request.overdue} data-request={request.id}>
                 <th scope="row">
                   {label("request.kind", request.kind)}
-                  {#if request.purpose}<br /><code class="small">{request.purpose}</code>{/if}
+                  {#if request.declaration}<br /><code class="small">{request.declaration}</code>{/if}
                 </th>
                 <td class="mono small">{request.subject}</td>
                 <td>

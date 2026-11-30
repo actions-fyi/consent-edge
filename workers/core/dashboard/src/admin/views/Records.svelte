@@ -1,5 +1,8 @@
 <script lang="ts">
-  /** Search in the event log, page by page, and the download of one subject's records. */
+  /**
+   * Search in the event log, page by page, the way to the proof of each consent, and the
+   * download of one party's records.
+   */
   import { EVENT_TYPES } from "@consentedge/schema";
   import Loaded from "../../shared/components/Loaded.svelte";
   import PageHead from "../../shared/components/PageHead.svelte";
@@ -8,12 +11,12 @@
   import { localInputToTimestamp } from "../../shared/i18n/format.ts";
   import { saveBlob } from "../../shared/lib/download.ts";
   import { resource } from "../../shared/lib/resource.svelte.ts";
-  import { api } from "../app.svelte.ts";
+  import { api, router } from "../app.svelte.ts";
   import { eventDetail } from "../../shared/lib/event-view.ts";
 
   const PAGE = 25;
 
-  let filter = $state({ app: "", subject: "", purpose: "", type: "", from: "", to: "" });
+  let filter = $state({ app: "", subject: "", declaration: "", type: "", from: "", to: "" });
   /** The cursors of the pages opened so far; the last one is the page shown. */
   let cursors = $state<(number | null)[]>([null]);
 
@@ -21,7 +24,7 @@
     api.events({
       app: filter.app.trim(),
       subject: filter.subject.trim(),
-      purpose: filter.purpose.trim(),
+      declaration: filter.declaration.trim(),
       type: filter.type,
       from: localInputToTimestamp(filter.from),
       to: localInputToTimestamp(filter.to),
@@ -92,13 +95,13 @@
       <input id="f-app" type="text" autocomplete="off" bind:value={filter.app} />
     </div>
     <div class="field">
-      <label for="f-purpose">{t("purposes.purpose")}</label>
+      <label for="f-declaration">{t("records.declaration")}</label>
       <input
-        id="f-purpose"
+        id="f-declaration"
         type="text"
         autocomplete="off"
-        placeholder="app/purpose"
-        bind:value={filter.purpose}
+        spellcheck="false"
+        bind:value={filter.declaration}
       />
     </div>
     <div class="field">
@@ -147,7 +150,19 @@
                 <td class="nowrap">{dateTime(entry.event.occurredAt)}</td>
                 <td>{label("event", entry.event.type)}</td>
                 <td class="mono small">{entry.event.subject}</td>
-                <td class="mono small">{eventDetail(entry.event)}</td>
+                <td class="mono small">
+                  {eventDetail(entry.event)}
+                  {#if entry.event.type === "consent"}
+                    <br />
+                    <a
+                      href={router.href(
+                        `/records/${encodeURIComponent(entry.app)}/${encodeURIComponent(entry.event.id)}`,
+                      )}
+                      aria-label={t("records.proof_named", { seq: entry.seq })}
+                      >{t("records.proof")}</a
+                    >
+                  {/if}
+                </td>
                 <td>{label("origin", entry.event.origin)} · <code>{entry.app}</code></td>
               </tr>
             {/each}

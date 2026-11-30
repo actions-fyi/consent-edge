@@ -1,51 +1,102 @@
 <script lang="ts">
   /**
-   * One policy version for review: what it is, why its change has the tier it has, and its text
-   * compared with the version it replaces. Only the privacy contact can approve or reject.
+   * One policy version for review: what it is, why its change has the tier it has, its text
+   * compared with the version it would replace, and how it would be served. Only the privacy
+   * contact approves or rejects, and an approval names a value for every variable.
    */
+  import { Tabs } from "bits-ui";
   import Confirm from "../../shared/components/Confirm.svelte";
   import DiffView from "../../shared/components/DiffView.svelte";
   import Loaded from "../../shared/components/Loaded.svelte";
   import Markdown from "../../shared/components/Markdown.svelte";
   import PageHead from "../../shared/components/PageHead.svelte";
-  import { date, dateTime, label, t } from "../../shared/i18n/locale.svelte.ts";
-  import { shortHash } from "../../shared/i18n/format.ts";
+  import Problem from "../../shared/components/Problem.svelte";
+  import { dateTime, label, t } from "../../shared/i18n/locale.svelte.ts";
+  import { localInputToTimestamp, shortHash } from "../../shared/i18n/format.ts";
   import { diffSections } from "../../shared/lib/diff.ts";
+  import { policySections } from "../../shared/lib/policy-diff.ts";
   import { resource } from "../../shared/lib/resource.svelte.ts";
-  import { api, router, setup } from "../app.svelte.ts";
+  import type { PolicyPreview } from "../api.ts";
+  import { api, router } from "../app.svelte.ts";
+  import Comparison from "../components/Comparison.svelte";
   import { stateTone, tierTone } from "../tones.ts";
 
-  let { id }: { id: string } = $props();
+  let { app, number }: { app: string; number: number } = $props();
 
-  const version = resource(() => api.policyVersion(id));
-  const mayDecide = $derived(setup.value?.isPrivacyContact === true);
+  // The view is created anew for each version, so the first values are the only ones.
+  // svelte-ignore state_referenced_locally
+  const version = resource(() => api.version(app, number));
 
   let approving = $state(false);
   let rejecting = $state(false);
   let showUnchanged = $state(false);
-  let view = $state<"changes" | "text">("changes");
+  let view = $state("changes");
+  /** The values the approval names, by variable. Filled from the settings when the version loads. */
+  let values = $state<Record<string, string>>({});
+  let effective = $state("");
+  let prefilled = false;
+
+  $effect(() => {
+    const detail = version.value;
+    if (detail === undefined || prefilled) return;
+    prefilled = true;
+    values = Object.fromEntries(
+      detail.variables.required.map((name) => [name, detail.variables.values[name] ?? ""]),
+    );
+  });
+
+  const missing = $derived(
+    (version.value?.variables.required ?? []).filter((name) => (values[name] ?? "").trim() === ""),
+  );
+
+  let country = $state("");
+  let region = $state("");
+  let preview = $state<PolicyPreview | null>(null);
+  let previewError = $state<unknown>(undefined);
+
+  async function loadPreview(): Promise<void> {
+    previewError = undefined;
+    try {
+      preview = await api.preview(app, number, {
+        ...(country.trim() === "" ? {} : { country: country.trim() }),
+        ...(region.trim() === "" ? {} : { region: region.trim() }),
+      });
+    } catch (caught) {
+      previewError = caught;
+    }
+  }
 
   async function approve(): Promise<void> {
-    await api.approve(id);
+    const effectiveAt = localInputToTimestamp(effective);
+    await api.approve(app, number, {
+      variables: Object.fromEntries(
+        Object.entries(values).map(([name, value]) => [name, value.trim()]),
+      ),
+      ...(effectiveAt === undefined ? {} : { effectiveAt }),
+    });
     await version.reload();
   }
   async function reject(): Promise<void> {
-    await api.reject(id);
+    await api.reject(app, number);
     await version.reload();
   }
 </script>
 
 <Loaded from={version}>
   {#snippet children(row)}
-    {@const changes = diffSections(row.previous?.sections ?? [], row.sections)}
-    <PageHead
-      title={t("policy.detail_title", {
-        document: label("document", row.version.document),
-        app: row.app,
-      })}
-    >
+    {@const changes = diffSections(
+      row.previous ? policySections(row.previous.content) : [],
+      policySections(row.content),
+    )}
+    {@const comparison = row.current ?? row.comparison}
+    {@const state = row.version.state}
+    <PageHead title={t("policy.detail_title", { number: row.version.number, app: row.version.app })}>
       {#snippet actions()}
-        <a class="button quiet" href={router.href("/policy")}>{t("policy.back")}</a>
+        <a
+          class="button quiet"
+          href={router.href(`/policy/${encodeURIComponent(row.version.app)}`)}
+          >{t("policy.back")}</a
+        >
       {/snippet}
     </PageHead>
 
@@ -54,148 +105,223 @@
       <dl class="facts">
         <dt>{t("policy.state")}</dt>
         <dd>
-          <span class={["badge", stateTone(row.state)]} data-testid="version-state"
-            >{label("policy.state", row.state)}</span
+          <span class={["badge", stateTone(state)]} data-testid="version-state"
+            >{label("policy.state", state)}</span
           >
-          {#if row.state === "approved" || row.state === "published"}
+          {#if state === "approved" || state === "in_force"}
             <span class="small muted"
               >{t("policy.approved_by", {
                 who: row.approvedBy ?? "–",
-                when: dateTime(row.approvedAt),
+                when: dateTime(row.version.approvedAt),
               })}</span
             >
-          {:else if row.state === "rejected"}
+          {:else if state === "rejected"}
             <span class="small muted"
-              >{row.rejectedBy === "superseded"
-                ? t("policy.superseded")
-                : t("policy.rejected_by", {
-                    who: row.rejectedBy ?? "–",
-                    when: dateTime(row.rejectedAt),
-                  })}</span
+              >{t("policy.rejected_by", {
+                who: row.rejectedBy ?? "–",
+                when: dateTime(row.rejectedAt),
+              })}</span
+            >
+          {:else if state === "superseded"}
+            <span class="small muted"
+              >{t("policy.superseded_at", { when: dateTime(row.supersededAt) })}</span
             >
           {/if}
         </dd>
-        <dt>{t("policy.variant")}</dt>
-        <dd>{row.version.locale} · {row.version.region}</dd>
-        <dt>{t("policy.effective")}</dt>
+        <dt>{t("policy.source")}</dt>
         <dd>
-          {dateTime(row.version.effectiveAt)}
-          {#if row.publishedAt}
-            <span class="small muted"
-              >{t("policy.published_at", { when: dateTime(row.publishedAt) })}</span
-            >
-          {/if}
+          {label("policy.source", row.version.source)}
+          <span class="small muted">{t(`policy.source.${row.version.source}.meaning`)}</span>
         </dd>
         <dt>{t("policy.tier")}</dt>
         <dd>
-          <span class={["badge", tierTone(row.tier)]}>{label("tier", row.tier)}</span>
-          <span class="small muted">{t(`tier.${row.tier}.meaning`)}</span>
+          <span class={["badge", tierTone(row.version.tier)]} data-testid="version-tier"
+            >{label("tier", row.version.tier)}</span
+          >
+          <span class="small muted">{t(`tier.${row.version.tier}.meaning`)}</span>
         </dd>
-        {#if row.manifestInfo}
-          <dt>{t("policy.submission")}</dt>
+        <dt>{t("policy.created")}</dt>
+        <dd>{dateTime(row.version.createdAt)}</dd>
+        {#if row.version.effectiveAt}
+          <dt>{t("policy.effective")}</dt>
           <dd>
-            {t("policy.submission_text", {
-              commit: row.manifestInfo.commit,
-              declared: row.manifestInfo.tier ? label("tier", row.manifestInfo.tier) : "–",
-              minimum: row.manifestInfo.minimumTier
-                ? label("tier", row.manifestInfo.minimumTier)
-                : "–",
-            })}
+            {dateTime(row.version.effectiveAt)}
+            {#if row.inForceAt}
+              <span class="small muted"
+                >{t("policy.in_force_at", { when: dateTime(row.inForceAt) })}</span
+              >
+            {/if}
           </dd>
         {/if}
-        <dt>{t("policy.revision")}</dt>
-        <dd>{row.revision}</dd>
-        <dt>{t("policy.id")}</dt>
-        <dd><code title={row.id}>{shortHash(row.id, 16)}</code></dd>
+        <dt>{t("policy.locale")}</dt>
+        <dd>{row.version.locale}</dd>
+        <dt>{t("policy.root")}</dt>
+        <dd><code title={row.version.root}>{shortHash(row.version.root, 16)}</code></dd>
+        {#if row.version.variables && Object.keys(row.version.variables).length > 0}
+          <dt>{t("policy.approved_values")}</dt>
+          <dd>
+            <ul class="plain-list small">
+              {#each Object.entries(row.version.variables) as [name, value] (name)}
+                <li><code>{name}</code> = {value}</li>
+              {/each}
+            </ul>
+          </dd>
+        {/if}
       </dl>
     </section>
 
     <section class="card stack" aria-labelledby="pv-reasons">
       <h2 id="pv-reasons">{t("policy.reasons")}</h2>
-      {#if row.reasons.length === 0}
-        <p class="muted">
-          {row.previous ? t("policy.reasons_none") : t("policy.reasons_first")}
-        </p>
-      {:else}
-        <ul class="plain-list stack tight" data-testid="reasons">
-          {#each row.reasons as reason, index (index)}
-            <li class="row top">
-              <span class={["badge", tierTone(reason.tier)]}>{label("tier", reason.tier)}</span>
-              <span class="grow">
-                {label("reason", reason.code)}
-                {#if reason.purpose}· <code>{reason.purpose}</code>{/if}
-                {#if reason.feature}· <code>{reason.feature}</code>{/if}
-                {#if reason.subject}· <code>{reason.subject}</code>{/if}
-              </span>
-            </li>
-          {/each}
-        </ul>
-      {/if}
+      <p class="small muted">
+        {row.previous
+          ? t("policy.compared_with", { number: row.previous.number })
+          : t("policy.first_version")}
+      </p>
+      <Comparison {comparison} first={row.previous === null} />
     </section>
 
     <section class="card stack" aria-labelledby="pv-text">
-      <div class="row between">
-        <h2 id="pv-text">
-          {view === "changes" ? t("policy.changes") : t("policy.full_text")}
-        </h2>
-        <div class="row">
-          {#if view === "changes" && row.previous}
+      <h2 id="pv-text">{t("policy.text")}</h2>
+      <Tabs.Root
+        bind:value={
+          () => view,
+          (next) => {
+            view = next;
+            if (next === "served" && preview === null) void loadPreview();
+          }
+        }
+      >
+        <Tabs.List class="tabs-list" aria-label={t("policy.text")}>
+          <Tabs.Trigger class="tab" value="changes">{t("policy.changes")}</Tabs.Trigger>
+          <Tabs.Trigger class="tab" value="served">{t("policy.as_served")}</Tabs.Trigger>
+          <Tabs.Trigger class="tab" value="source">{t("policy.source_text")}</Tabs.Trigger>
+        </Tabs.List>
+        <Tabs.Content value="changes" class="tab-panel stack">
+          {#if row.previous}
             <label class="check small">
               <input type="checkbox" bind:checked={showUnchanged} />
               {t("policy.show_unchanged")}
             </label>
           {/if}
-          <button
-            type="button"
-            class="button small"
-            onclick={() => (view = view === "changes" ? "text" : "changes")}
-            >{view === "changes" ? t("policy.show_text") : t("policy.show_changes")}</button
+          <DiffView {changes} showUnchanged={showUnchanged || !row.previous} />
+        </Tabs.Content>
+        <Tabs.Content value="served" class="tab-panel stack">
+          <form
+            class="row"
+            onsubmit={(event) => {
+              event.preventDefault();
+              void loadPreview();
+            }}
           >
-        </div>
-      </div>
-      {#if view === "changes"}
-        <p class="small muted">
-          {row.previous
-            ? t("policy.compared_with", { when: date(row.previous.effectiveAt) })
-            : t("policy.first_version")}
-        </p>
-        <DiffView {changes} showUnchanged={showUnchanged || !row.previous} />
-      {:else}
-        <div class="stack">
-          {#each row.sections as section (section.hash)}
-            <article class="stack tight">
-              <Markdown text={section.text} level={3} />
-              <p class="small muted">
-                {label("section.owner", section.owner)} · <code>{shortHash(section.hash)}</code>
+            <div class="field narrow">
+              <label for="pv-country">{t("policy.preview_country")}</label>
+              <input
+                id="pv-country"
+                type="text"
+                autocomplete="off"
+                maxlength="2"
+                placeholder="DE"
+                bind:value={country}
+              />
+            </div>
+            <div class="field narrow">
+              <label for="pv-region">{t("policy.preview_region")}</label>
+              <input
+                id="pv-region"
+                type="text"
+                autocomplete="off"
+                maxlength="6"
+                placeholder="CA"
+                bind:value={region}
+              />
+            </div>
+            <button type="submit" class="button field-action">{t("policy.preview_show")}</button>
+          </form>
+          {#if previewError !== undefined}<Problem error={previewError} />{/if}
+          {#if preview}
+            <p class="small muted">
+              {t("policy.preview_rule", {
+                place: preview.jurisdiction.region ?? preview.jurisdiction.country ?? "–",
+                rule: preview.jurisdiction.rule ?? "–",
+              })}
+            </p>
+            {#if preview.ok}
+              <div class="served" data-testid="served-text">
+                <Markdown text={preview.markdown} level={3} />
+              </div>
+            {:else}
+              <p class="notice warn" role="status">
+                {t("policy.preview_missing")}
+                {#each preview.missing as name, index (name)}{index > 0 ? ", " : " "}<code
+                    >{name}</code
+                  >{/each}
               </p>
-            </article>
-          {/each}
-        </div>
-      {/if}
+            {/if}
+          {/if}
+        </Tabs.Content>
+        <Tabs.Content value="source" class="tab-panel">
+          <pre class="source" data-testid="source-text">{row.content}</pre>
+        </Tabs.Content>
+      </Tabs.Root>
     </section>
 
-    {#if row.state === "pending"}
+    {#if state === "pending"}
       <section class="card stack" aria-labelledby="pv-decide">
         <h2 id="pv-decide">{t("policy.decide")}</h2>
         <p class="prose" id="pv-decide-who">
-          {mayDecide
-            ? t("policy.decide_text")
-            : t("policy.decide_not_contact", {
-                contact: setup.value?.settings.privacyContact ?? t("policy.decide_no_contact"),
-              })}
+          {row.mayDecide ? t("policy.decide_text") : t("policy.decide_not_contact")}
         </p>
+        {#if row.variables.required.length > 0}
+          <fieldset class="stack" disabled={!row.mayDecide}>
+            <legend>{t("policy.variables")}</legend>
+            <p class="small muted prose">{t("policy.variables_text")}</p>
+            <div class="form-grid">
+              {#each row.variables.required as name (name)}
+                <div class="field">
+                  <label for={`pv-var-${name}`}><code>{name}</code></label>
+                  <input
+                    id={`pv-var-${name}`}
+                    type="text"
+                    autocomplete="off"
+                    required
+                    aria-invalid={(values[name] ?? "").trim() === ""}
+                    bind:value={values[name]}
+                  />
+                </div>
+              {/each}
+            </div>
+          </fieldset>
+        {/if}
+        <div class="field narrow">
+          <label for="pv-effective">{t("policy.effective")}</label>
+          <input
+            id="pv-effective"
+            type="datetime-local"
+            disabled={!row.mayDecide}
+            aria-describedby="pv-effective-hint"
+            bind:value={effective}
+          />
+          <span class="hint" id="pv-effective-hint">{t("policy.effective_hint")}</span>
+        </div>
+        {#if comparison.errors.length > 0}
+          <p class="notice danger" role="note">{t("policy.cannot_approve")}</p>
+        {:else if missing.length > 0 && row.mayDecide}
+          <p class="notice warn" role="note" data-testid="missing-variables">
+            {t("policy.variables_missing")}
+          </p>
+        {/if}
         <div class="row">
           <button
             type="button"
             class="button primary"
-            disabled={!mayDecide}
+            disabled={!row.mayDecide || missing.length > 0 || comparison.errors.length > 0}
             aria-describedby="pv-decide-who"
             onclick={() => (approving = true)}>{t("policy.approve")}</button
           >
           <button
             type="button"
             class="button danger"
-            disabled={!mayDecide}
+            disabled={!row.mayDecide}
             aria-describedby="pv-decide-who"
             onclick={() => (rejecting = true)}>{t("policy.reject")}</button
           >
@@ -209,7 +335,9 @@
       confirm={t("policy.approve")}
       onconfirm={approve}
     >
-      {t("policy.approve_text", { when: dateTime(row.version.effectiveAt) })}
+      {localInputToTimestamp(effective) === undefined
+        ? t("policy.approve_text_now")
+        : t("policy.approve_text", { when: dateTime(localInputToTimestamp(effective)) })}
     </Confirm>
     <Confirm
       bind:open={rejecting}

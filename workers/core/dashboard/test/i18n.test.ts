@@ -1,4 +1,34 @@
+import {
+  ACTIVATIONS,
+  BASE_CATEGORIES,
+  CATEGORY_LABELS,
+  CHANGE_CODES,
+  CHANGE_ERROR_CODES,
+  CONSENT_PROOF_FAILURES,
+  CSP_MODES,
+  DATA_OWNERS,
+  DRIFT_KINDS,
+  EVENT_TYPES,
+  FINDING_KINDS,
+  FINDING_SOURCES,
+  GRANT_STATES,
+  INPUT_KINDS,
+  KEY_CLASSES,
+  OPERATIONS,
+  ORIGINS,
+  POLICY_SOURCES,
+  POLICY_VERSION_STATES,
+  PROOF_BUTTONS,
+  PROOF_FAILURES,
+  PROOF_SURFACES,
+  REQUEST_KINDS,
+  REQUEST_STATUSES,
+  TIERS,
+  TRACE_KINDS,
+} from "@consentedge/schema";
 import { expect, test } from "vitest";
+import { FINDING_ATTRIBUTE } from "../src/admin/findings.ts";
+import { LIST_FIELDS } from "../src/admin/policy-editor.ts";
 import { formatDate, localInputToTimestamp, shortHash } from "../src/shared/i18n/format.ts";
 import { de } from "../src/shared/i18n/messages.de.ts";
 import { en } from "../src/shared/i18n/messages.en.ts";
@@ -29,63 +59,68 @@ test("no message is empty, and translations use the same placeholders", () => {
   }
 });
 
-test("nobody is asked to agree to the privacy notice", () => {
-  // Legal rule N2: the notice is shown, and that is recorded. The words of acceptance belong to
-  // terms and agreements only.
+test("consent is allowed and withdrawn, and a policy is never agreed to", () => {
+  // What people see in the portal: the policy is read and its optional parts are chosen.
   for (const catalogue of [en, de]) {
-    for (const key of keys.filter((name) => name.startsWith("user.documents.notice"))) {
+    for (const key of keys.filter((name) => name.startsWith("user."))) {
       expect(catalogue[key], key).not.toMatch(/\b(agree|i accept|zustimm|einverstanden)/i);
     }
   }
-  expect(en["user.documents.notice_info"]).toContain("nothing to accept");
-  expect(de["user.documents.notice_info"]).toContain("nichts anzunehmen");
+  expect(en["user.choices.equal"]).toContain("one press withdraws");
+  expect(de["user.choices.equal"]).toContain("ein Druck widerruft");
 });
 
 test("every enumeration of the protocol has its labels", () => {
   const groups: Record<string, readonly string[]> = {
-    instrument: [
-      "consent",
-      "contract",
-      "legitimate_interest",
-      "legal_obligation",
-      "processor_agreement",
-      "confidentiality_terms",
-      "source_terms",
-    ],
-    "user.basis": [
-      "consent",
-      "contract",
-      "legitimate_interest",
-      "legal_obligation",
-      "processor_agreement",
-      "confidentiality_terms",
-      "source_terms",
-    ],
-    tier: ["editorial", "additive", "breaking"],
-    "policy.state": ["pending", "approved", "published", "rejected"],
-    document: ["privacy_notice", "terms", "processing_agreement", "data_use"],
-    event: [
-      "notice_shown",
-      "accepted",
-      "granted",
-      "withdrawn",
-      "objected",
-      "request_export",
-      "request_erasure",
-      "request_completed",
-    ],
-    "request.kind": ["export", "erasure"],
-    "request.status": ["pending", "in_progress", "completed", "failed"],
-    "user.request.status": ["pending", "in_progress", "completed", "failed"],
-    operation: ["collect", "store", "use", "share"],
-    class: ["personal", "confidential", "public"],
-    owner: ["person", "organisation", "public"],
+    tier: TIERS,
+    "policy.state": POLICY_VERSION_STATES,
+    "policy.source": POLICY_SOURCES,
+    "policy.error": CHANGE_ERROR_CODES,
+    reason: CHANGE_CODES,
+    category: BASE_CATEGORIES,
+    csp: CSP_MODES,
+    review: ["reviewed", "pending"],
+    event: EVENT_TYPES,
+    origin: ORIGINS,
+    "finding.kind": FINDING_KINDS,
+    "finding.decision": ["unknown", "blocked"],
+    "finding.source": FINDING_SOURCES,
+    "findings.attribute": Object.values(FINDING_ATTRIBUTE),
+    "findings.add.hint": FINDING_KINDS,
+    "drift.kind": DRIFT_KINDS,
+    "request.kind": REQUEST_KINDS,
+    "request.status": REQUEST_STATUSES,
+    "user.request.status": REQUEST_STATUSES,
+    operation: OPERATIONS,
+    owner: DATA_OWNERS,
+    "proof.failure": [...PROOF_FAILURES, ...CONSENT_PROOF_FAILURES],
+    "proof.surface": PROOF_SURFACES,
+    "proof.button": PROOF_BUTTONS,
+    "proof.activation": ACTIVATIONS,
+    "proof.input": INPUT_KINDS,
+    "proof.sample": TRACE_KINDS,
+    "proof.key": KEY_CLASSES,
+    "proof.signer": ["gate", "core"],
+    "user.choice.state": GRANT_STATES,
+    "user.blocked": ["session", "party"],
+    "editor.field": LIST_FIELDS,
     "log.fault": ["gap", "broken_link", "event_id_mismatch", "entry_hash_mismatch"],
   };
   for (const [group, values] of Object.entries(groups)) {
     for (const value of values)
       expect(isMessageKey(`${group}.${value}`), `${group}.${value}`).toBe(true);
   }
+  for (const tier of TIERS) expect(isMessageKey(`tier.${tier}.meaning`)).toBe(true);
+  for (const mode of CSP_MODES) expect(isMessageKey(`csp.${mode}.meaning`)).toBe(true);
+  for (const field of LIST_FIELDS) expect(isMessageKey(`editor.field.${field}_hint`)).toBe(true);
+});
+
+test("the base categories are named as the schema package names them", () => {
+  for (const category of BASE_CATEGORIES) {
+    expect(label("en", "category", category)).toBe(CATEGORY_LABELS.en[category]);
+    expect(label("de", "category", category)).toBe(CATEGORY_LABELS.de[category]);
+  }
+  expect(label("en", "category", "performance")).toBe("performance");
 });
 
 test("the locale is the first requested one the dashboards are written in", () => {

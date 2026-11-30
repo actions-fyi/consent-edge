@@ -1,0 +1,260 @@
+import { parsePrivacyMd } from "@consentedge/schema";
+import type { Policy } from "@consentedge/schema";
+import { expect, test } from "vitest";
+import {
+  addPattern,
+  candidateOf,
+  candidateWith,
+  candidateWithHeader,
+  compareWith,
+  declarationOf,
+  draftOf,
+  emptyDraft,
+  entries,
+  fixRevisions,
+  headerOf,
+  issueField,
+  skeleton,
+  withoutDeclaration,
+} from "../src/admin/policy-editor.ts";
+import { POLICY } from "./fixtures.ts";
+
+function policyOf(content: string): Policy {
+  const parsed = parsePrivacyMd(content);
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+  return parsed.policy;
+}
+
+const policy = policyOf(POLICY);
+
+test("the fixture is a valid policy, and writing it back changes nothing", () => {
+  expect(policy.declarations.map((entry) => entry.id)).toEqual([
+    "account",
+    "newsletter",
+    "analytics",
+  ]);
+  expect(candidateOf(policy).content).toBe(POLICY);
+});
+
+test("the starting point for a new site is a valid policy of that site", () => {
+  const parsed = parsePrivacyMd(skeleton("blog", "de"));
+  expect(parsed.ok && [parsed.policy.app, parsed.policy.locale]).toEqual(["blog", "de"]);
+  expect(parsed.ok && parsed.policy.declarations).toHaveLength(1);
+});
+
+test("a declaration becomes a form and comes back unchanged", () => {
+  for (const declaration of policy.declarations) {
+    expect(declarationOf(draftOf(declaration))).toEqual(declaration);
+  }
+  const draft = draftOf(policy.declarations[2] ?? policy.declarations[0]!);
+  expect(draft).toMatchObject({
+    id: "analytics",
+    revision: "2",
+    optional: true,
+    category: "measurement",
+    dependsOn: "account",
+    hosts: "*.analytics.example",
+    cookies: "_stats_*",
+    retention: "",
+  });
+});
+
+test("lists are written with commas; empty entries are dropped", () => {
+  expect(entries(" a , b,, c ")).toEqual(["a", "b", "c"]);
+  expect(entries("")).toEqual([]);
+});
+
+test("applying an unchanged form gives the same file", () => {
+  const candidate = candidateWith(policy, "newsletter", draftOf(policy.declarations[1]!));
+  expect(candidate.result.ok).toBe(true);
+  expect(candidate.content).toBe(POLICY);
+});
+
+test("a change in the form is written into the file and read back", () => {
+  const draft = draftOf(policy.declarations[1]!);
+  draft.cookies = "nl_seen, nl_*";
+  draft.storage = "newsletter.*";
+  draft.scripts = "cdn.mailer.example/embed/*.js, /js/nl.js";
+  draft.hosts = "api.mailer.example";
+  draft.jurisdiction = "EU, US-CA";
+  draft.retention = "P2Y";
+  draft.data.push({ item: "contact.name", operations: ["use"] });
+  const candidate = candidateWith(policy, "newsletter", draft);
+  expect(candidate.result.ok).toBe(true);
+  expect(candidate.content).toContain("cookies: nl_*, nl_seen");
+  expect(candidate.content).toContain("scripts: /js/nl.js, cdn.mailer.example/embed/*.js");
+  const changed = candidate.result.ok ? candidate.result.policy.declarations[1] : undefined;
+  expect(changed).toMatchObject({
+    cookies: ["nl_*", "nl_seen"],
+    storage: ["newsletter.*"],
+    hosts: ["api.mailer.example"],
+    jurisdiction: ["EU", "US-CA"],
+    retention: "P2Y",
+    data: { "contact.email": ["share", "use"], "contact.name": ["use"] },
+  });
+});
+
+test("a new declaration is added at the end of the policy", () => {
+  const draft = {
+    ...emptyDraft(),
+    id: "chat",
+    category: "experience",
+    scripts: "widget.chat.example",
+    text: "## Chat\n\nTalk to us.",
+  };
+  const candidate = candidateWith(policy, null, draft);
+  expect(candidate.result.ok).toBe(true);
+  expect(candidate.result.ok && candidate.result.policy.body.at(-1)).toEqual({
+    declaration: "chat",
+  });
+  expect(candidate.content.trimEnd().endsWith("<!-- /consentedge:declaration -->")).toBe(true);
+});
+
+test("renaming a declaration keeps its place in the policy", () => {
+  const draft = { ...draftOf(policy.declarations[1]!), id: "news" };
+  const candidate = candidateWith(policy, "newsletter", draft);
+  expect(
+    candidate.result.ok && candidate.result.policy.body.map((part) => Object.values(part)[0]),
+  ).toEqual([
+    policy.body[0] && "text" in policy.body[0] ? policy.body[0].text : "",
+    "account",
+    "news",
+    "analytics",
+  ]);
+});
+
+test("what the format does not allow is reported by the parser, with its line and attribute", () => {
+  const draft = draftOf(policy.declarations[1]!);
+  draft.cookies = "two**stars";
+  draft.hosts = "https://not-a-host/";
+  draft.revision = "";
+  const candidate = candidateWith(policy, "newsletter", draft);
+  expect(candidate.result.ok).toBe(false);
+  const issues = candidate.result.ok ? [] : candidate.result.issues;
+  const fields = issues.map((issue) => issueField(candidate.content, issue));
+  expect(fields).toEqual(expect.arrayContaining(["cookies", "hosts", "revision"]));
+  for (const issue of issues) {
+    expect(issue.line).toBeGreaterThan(0);
+    // An issue names where and what was expected, never the value.
+    expect(issue.message).not.toContain("two**stars");
+  }
+});
+
+test("the rules of a policy are checked too: an optional declaration needs a category and a text", () => {
+  const blank = candidateWith(policy, null, { ...emptyDraft(), id: "extra" });
+  expect(
+    blank.result.ok ? [] : blank.result.issues.map((issue) => issueField(blank.content, issue)),
+  ).toContain("category");
+  const noText = candidateWith(policy, null, {
+    ...emptyDraft(),
+    id: "extra",
+    category: "marketing",
+  });
+  expect(noText.result.ok ? [] : noText.result.issues.map((issue) => issue.code)).toEqual([
+    "optional_without_text",
+  ]);
+  // A required declaration without a category gets the default, and needs no text.
+  const required = candidateWith(policy, null, { ...emptyDraft(), id: "extra", optional: false });
+  expect(required.result.ok && required.result.policy.declarations.at(-1)?.category).toBe(
+    "necessary",
+  );
+  const duplicate = candidateWith(policy, null, {
+    ...emptyDraft(),
+    id: "account",
+    optional: false,
+  });
+  expect(duplicate.result.ok ? [] : duplicate.result.issues.map((issue) => issue.code)).toContain(
+    "duplicate_declaration",
+  );
+});
+
+test("an issue in a text block or on a marker has no attribute", () => {
+  expect(issueField("<!-- consentedge:policy\napp: x\n-->\ntext: here", { line: 1 })).toBeNull();
+  expect(issueField("<!-- consentedge:policy\napp: x\n-->", { line: 2 })).toBe("app");
+  expect(issueField("a\nb", { line: 9 })).toBeNull();
+  expect(issueField("Some text", { line: 1 })).toBeNull();
+});
+
+test("a declaration can be removed, with its place in the policy", () => {
+  const next = withoutDeclaration(policy, "newsletter");
+  expect(next.declarations.map((entry) => entry.id)).toEqual(["account", "analytics"]);
+  expect(candidateOf(next).result.ok).toBe(true);
+  // Removing one that another depends on is the parser's to refuse.
+  const broken = candidateOf(withoutDeclaration(policy, "account"));
+  expect(broken.result.ok ? [] : broken.result.issues.map((issue) => issue.code)).toContain(
+    "unknown_dependency",
+  );
+});
+
+test("the header form sets the language and the added categories", () => {
+  const header = headerOf(policy);
+  expect(header).toEqual({ locale: "en", categories: [] });
+  const next = candidateWithHeader(policy, {
+    locale: "en-GB",
+    categories: [
+      { id: "performance", base: "measurement", label: "Performance" },
+      { id: "", base: "marketing", label: "" },
+    ],
+  });
+  expect(next.content).toContain('category: performance = measurement "Performance"');
+  expect(next.result.ok && next.result.policy.categories).toEqual([
+    { id: "performance", base: "measurement", label: "Performance" },
+  ]);
+  const bad = candidateWithHeader(policy, { locale: "not a locale", categories: [] });
+  expect(bad.result.ok).toBe(false);
+});
+
+test("a pattern is added to a declaration once", () => {
+  const added = addPattern(POLICY, "analytics", "cookies", " _ga ");
+  expect(added.ok && added.policy.declarations[2]?.cookies).toEqual(["_ga", "_stats_*"]);
+  const again = added.ok ? addPattern(added.content, "analytics", "cookies", "_ga") : added;
+  expect(again.ok && again.content).toBe(added.ok && added.content);
+  expect(addPattern(POLICY, "analytics", "hosts", "cdn.example").ok).toBe(true);
+  expect(addPattern(POLICY, "analytics", "scripts", "cdn.example/a.js").ok).toBe(true);
+  expect(addPattern(POLICY, "analytics", "storage", "stats.*").ok).toBe(true);
+});
+
+test("a pattern that is none, or a declaration that is not there, is refused with a reason", () => {
+  const bad = addPattern(POLICY, "analytics", "hosts", "https://x/");
+  expect(bad.ok).toBe(false);
+  expect(bad.ok ? [] : bad.issues.map((issue) => issue.line)).not.toContain(0);
+  const missing = addPattern(POLICY, "nope", "cookies", "a");
+  expect(missing.ok ? "" : missing.issues[0]?.message).toContain("no such declaration");
+  expect(addPattern("not a policy", "analytics", "cookies", "a").ok).toBe(false);
+});
+
+test("the comparison with the version in force is the schema package's", async () => {
+  expect(await compareWith(POLICY, POLICY)).toMatchObject({ changed: false, tier: "editorial" });
+  expect(await compareWith(null, POLICY)).toMatchObject({ errors: [] });
+  expect(await compareWith(POLICY, "broken")).toBeNull();
+  const added = addPattern(POLICY, "analytics", "cookies", "_ga");
+  const comparison = await compareWith(POLICY, added.ok ? added.content : "");
+  expect(comparison?.tier).toBe("breaking");
+  expect(comparison?.errors.map((error) => error.code)).toEqual(["breaking_without_revision"]);
+  expect(comparison?.reasons[0]).toMatchObject({ code: "cookie_pattern_added", subject: "_ga" });
+});
+
+test("the revisions a change needs are set, and no others", async () => {
+  const added = addPattern(POLICY, "analytics", "cookies", "_ga");
+  const fixed = await fixRevisions(POLICY, added.ok ? added.content : "");
+  expect(policyOf(fixed).declarations.map((entry) => entry.revision)).toEqual([1, 1, 3]);
+  const after = await compareWith(POLICY, fixed);
+  expect(after?.errors).toEqual([]);
+  expect(after?.askAgain).toEqual(["analytics"]);
+
+  // A pattern added to a required declaration is additive: nothing to raise.
+  const required = addPattern(POLICY, "account", "cookies", "csrf");
+  const content = required.ok ? required.content : "";
+  expect(await fixRevisions(POLICY, content)).toBe(content);
+
+  // A revision raised for nothing goes back.
+  const raised = candidateWith(policy, "newsletter", {
+    ...draftOf(policy.declarations[1]!),
+    revision: "5",
+  });
+  expect(policyOf(await fixRevisions(POLICY, raised.content)).declarations[1]?.revision).toBe(1);
+
+  // Without a version in force, and for content that does not parse, nothing changes.
+  expect(await fixRevisions(null, content)).toBe(content);
+  expect(await fixRevisions(POLICY, "broken")).toBe("broken");
+});

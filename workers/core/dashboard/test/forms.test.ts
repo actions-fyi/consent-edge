@@ -1,90 +1,120 @@
 import { expect, test } from "vitest";
-import { appInput } from "../src/admin/app-form.ts";
-import { sectionInput } from "../src/admin/section-form.ts";
-import { listOf, setupInput } from "../src/admin/setup-form.ts";
+import { appDraft, appInput, emptyAppDraft, isContactIdentity } from "../src/admin/app-form.ts";
+import {
+  listOf,
+  rightsOf,
+  setupDraft,
+  setupInput,
+  variableRows,
+  variablesOf,
+} from "../src/admin/setup-form.ts";
 
 test("lists are split on commas and spaces, without duplicates", () => {
   expect(listOf("en, de;fr  en")).toEqual(["en", "de", "fr"]);
   expect(listOf("  ")).toEqual([]);
 });
 
-test("the setup form sends the contact, lists and named variables", () => {
+test("variables become a record; rows without a name or a value are dropped", () => {
+  expect(
+    variablesOf([
+      { name: " controller.name ", value: " Acme GmbH " },
+      { name: "", value: "orphan" },
+      { name: "dpo.name", value: "  " },
+    ]),
+  ).toEqual({ "controller.name": "Acme GmbH" });
+  expect(variableRows({ b: "2", a: "1" })).toEqual([
+    { name: "a", value: "1" },
+    { name: "b", value: "2" },
+  ]);
+});
+
+test("the setup form offers the controller's variables and keeps what is stored", () => {
+  const draft = setupDraft({
+    privacyContact: null,
+    variables: { "controller.name": "Acme", "dpo.name": "Ada" },
+    rightsSections: [{ jurisdiction: ["EU", "US-CA"], locale: null, markdown: "## Rights" }],
+  });
+  expect(draft.privacyContact).toBe("");
+  expect(draft.variables).toEqual([
+    { name: "controller.address", value: "" },
+    { name: "controller.email", value: "" },
+    { name: "controller.name", value: "Acme" },
+    { name: "dpo.name", value: "Ada" },
+  ]);
+  expect(draft.rights).toEqual([{ jurisdiction: "EU, US-CA", locale: "", markdown: "## Rights" }]);
+});
+
+test("the setup form sends the contact, the filled variables and the rights sections", () => {
   expect(
     setupInput({
-      privacyContact: "  privacy@example.org ",
-      locales: "en, de",
-      regions: "",
-      controller: { name: " Acme ", address: "", email: "p@example.org" },
-      extra: [
-        { name: "dpo.name", value: "D. Po" },
-        { name: "", value: "ignored" },
-        { name: "empty.value", value: " " },
+      privacyContact: " privacy@example.org ",
+      variables: [
+        { name: "controller.name", value: "Acme" },
+        { name: "controller.email", value: "" },
+      ],
+      rights: [
+        { jurisdiction: "eu, us-ca", locale: " de ", markdown: " ## Ihre Rechte " },
+        { jurisdiction: "DE", locale: "", markdown: "   " },
       ],
     }),
   ).toEqual({
     privacyContact: "privacy@example.org",
-    locales: ["en", "de"],
-    variables: {
-      "controller.name": "Acme",
-      "controller.email": "p@example.org",
-      "dpo.name": "D. Po",
-    },
+    variables: { "controller.name": "Acme" },
+    rightsSections: [{ jurisdiction: ["EU", "US-CA"], locale: "de", markdown: "## Ihre Rechte" }],
   });
+  expect(rightsOf([{ jurisdiction: "", locale: "", markdown: "Text" }])).toEqual([
+    { jurisdiction: [], locale: null, markdown: "Text" },
+  ]);
 });
 
-test("the app form sends no empty base URL or environment", () => {
-  expect(
-    appInput({
-      id: "shop",
-      jwksUrl: " https://shop.example/keys ",
-      baseUrl: " ",
-      ciTrust: [
-        { repository: "acme/shop", ref: "refs/heads/main", environment: "" },
-        { repository: "acme/shop", ref: "refs/tags/v1", environment: "production" },
-      ],
-    }),
-  ).toEqual({
-    jwksUrl: "https://shop.example/keys",
+test("a new site starts report-only, valid for a year, with every regional rule", () => {
+  expect(appInput({ ...emptyAppDraft(), jwksUrl: " https://shop.example/jwks.json " })).toEqual({
+    jwksUrl: "https://shop.example/jwks.json",
     baseUrl: null,
-    ciTrust: [
-      { repository: "acme/shop", ref: "refs/heads/main" },
-      { repository: "acme/shop", ref: "refs/tags/v1", environment: "production" },
-    ],
+    gateOrigin: null,
+    validity: "P1Y",
+    cspMode: "report-only",
+    regionRules: null,
+    variables: {},
+    privacyContact: null,
   });
 });
 
-test("the section form turns empty limits into none", () => {
-  expect(
-    sectionInput({
-      document: "privacy_notice",
-      text: "## Text",
-      owner: "deployer",
-      app: "",
-      locale: " ",
-      regions: "",
-      position: "before",
-      sort: Number.NaN,
-    }),
-  ).toEqual({
-    document: "privacy_notice",
-    text: "## Text",
-    owner: "deployer",
-    app: null,
-    locale: null,
-    regions: null,
-    position: "before",
-    sort: 0,
+test("the site form sends the whole record, because a PUT replaces it", () => {
+  const draft = appDraft({
+    id: "shop",
+    jwksUrl: "https://shop.example/jwks.json",
+    baseUrl: "https://shop.example/consentedge",
+    gateOrigin: "https://www.shop.example",
+    validity: "P6M",
+    cspMode: "enforce",
+    regionRules: ["us-ca", "eu"],
+    variables: { "controller.name": "Shop Ltd" },
+    privacyContact: "legal@shop.example",
+    createdAt: "2026-11-29T12:00:00.000Z",
+    updatedAt: "2026-11-29T12:00:00.000Z",
   });
-  expect(
-    sectionInput({
-      document: "terms",
-      text: "x",
-      owner: "catalogue",
-      app: "shop",
-      locale: "de",
-      regions: "EU, DE",
-      position: "after",
-      sort: 3,
-    }),
-  ).toMatchObject({ app: "shop", locale: "de", regions: ["EU", "DE"], sort: 3 });
+  expect(draft.allRules).toBe(false);
+  expect(appInput(draft)).toEqual({
+    jwksUrl: "https://shop.example/jwks.json",
+    baseUrl: "https://shop.example/consentedge",
+    gateOrigin: "https://www.shop.example",
+    validity: "P6M",
+    cspMode: "enforce",
+    regionRules: ["eu", "us-ca"],
+    variables: { "controller.name": "Shop Ltd" },
+    privacyContact: "legal@shop.example",
+  });
+  // Choosing "every rule" forgets the ticks; an empty validity is the default.
+  expect(appInput({ ...draft, allRules: true, validity: " " })).toMatchObject({
+    regionRules: null,
+    validity: "P1Y",
+  });
+});
+
+test("a contact is an email address without case, or a subject", () => {
+  expect(isContactIdentity("Privacy@Example.org", "privacy@example.org")).toBe(true);
+  expect(isContactIdentity("privacy@example.org", "ops@example.org")).toBe(false);
+  expect(isContactIdentity("sub:abc", "abc")).toBe(true);
+  expect(isContactIdentity("sub:abc", "ABC")).toBe(false);
 });

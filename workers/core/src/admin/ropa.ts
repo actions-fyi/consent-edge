@@ -3,7 +3,7 @@
  * in force: one activity per declaration.
  */
 import type { DeclarationSnapshot, Timestamp } from "@consentedge/schema";
-import type { PolicyRow } from "../store/index.ts";
+import type { PolicyRow } from "../store/types.ts";
 
 /** One processing activity: a declaration of an app's policy in force. */
 export interface RopaActivity {

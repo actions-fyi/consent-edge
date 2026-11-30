@@ -1,77 +1,51 @@
 /**
- * The user API as the user dashboard calls it. The shapes are core's own, imported as types.
+ * The user API as the privacy portal calls it. The shapes are core's own, imported as types.
  */
-import type { StoredEvent } from "@consentedge/schema";
+import type { ConsentProof, ConsentState, StoredEvent } from "@consentedge/schema";
 import type { RequestView } from "../../../src/requests/types.ts";
-import type { ChoicesView, ChoiceView, SectionView } from "../../../src/user/types.ts";
+import type {
+  ChoiceDeclaration,
+  ChoicesView,
+  SessionView,
+  VersionsView,
+  VersionView,
+} from "../../../src/user/types.ts";
 import { createClient, type Client } from "../shared/api/client.ts";
 
-export type { ChoicesView, ChoiceView, RequestView, SectionView, StoredEvent };
+export type {
+  ChoiceDeclaration,
+  ChoicesView,
+  RequestView,
+  SessionView,
+  StoredEvent,
+  VersionsView,
+  VersionView,
+};
 
 /** Where the user API is mounted. */
 export const USER_API = "/user/api";
 
 /** What core answers when an identity token is exchanged for a session. */
-export interface Session {
-  token: string;
-  expiresAt: string;
-  app: string;
-  actor: string;
-  subject: string;
-  org: string | null;
-  authority: string[];
-}
+export type Session = SessionView & { token: string };
 
-/** A published policy version as a user sees it. */
-export interface VersionSummary {
-  id: string;
-  document: string;
-  locale: string;
-  region: string;
-  revision: number;
-  tier: string;
-  effectiveAt: string;
-  publishedAt: string | null;
-}
+/** What the views know of the session: everything but the token. */
+export type SessionInfo = Omit<SessionView, "token">;
 
-/** A published version with its text. */
-export interface VersionText extends VersionSummary {
-  sections: SectionView[];
-}
-
-/** The version in force of a document, with whether the subject accepted it. */
-export interface DocumentInForce extends VersionText {
-  acceptance: "accepted" | "outdated" | "none";
-  acceptedRevision: number | null;
-  /** The same for the organisation the session's person acts within; null without one. */
-  organisation: {
-    subject: string;
-    acceptance: "accepted" | "outdated" | "none";
-    acceptedRevision: number | null;
-  } | null;
-}
-
-/** The locale and region the texts are asked for. */
-export interface Variant {
-  locale?: string | undefined;
-  region?: string | undefined;
-}
-
-/** The calls of the user dashboard. */
+/** The calls of the privacy portal. */
 export interface UserApi {
-  choices(variant: Variant): Promise<ChoicesView>;
-  choose(purpose: string, granted: boolean, policy?: string): Promise<void>;
-  /** Records an objection to a purpose that runs without consent. */
-  object(purpose: string, policy?: string): Promise<void>;
-  documents(variant: Variant): Promise<DocumentInForce[]>;
-  versions(document: string, variant: Variant): Promise<VersionSummary[]>;
-  version(id: string): Promise<VersionText>;
-  /** Accepts a version: for the session's subject, or for `subject` (the organisation). */
-  accept(policy: string, subject?: string): Promise<void>;
-  noticeShown(policy: string): Promise<void>;
+  choices(): Promise<ChoicesView>;
+  /** Records a consent for the declarations switched on, with the proof the page recorded. */
+  grant(
+    declarations: string[],
+    proof: ConsentProof,
+  ): Promise<{ id: string; status: string; state: ConsentState }>;
+  /** Records a withdrawal. It takes effect at once. */
+  withdraw(declarations: string[]): Promise<{ id: string; state: ConsentState }>;
+  versions(): Promise<VersionsView>;
+  version(number: number): Promise<VersionView>;
   requests(): Promise<RequestView[]>;
   request(id: string): Promise<RequestView>;
-  fileRequest(kind: "export" | "erasure", purpose?: string): Promise<RequestView>;
+  fileRequest(kind: "export" | "erasure", declaration?: string): Promise<RequestView>;
   records(): Promise<StoredEvent[]>;
 }
 
@@ -90,42 +64,19 @@ export async function openSession(identityToken: string, send?: typeof fetch): P
 /** Builds the user API on a client that carries the session token. */
 export function userApi(client: Client): UserApi {
   return {
-    choices: (variant) => client.get("/choices", { ...variant }),
-    choose: async (purpose, granted, policy) => {
-      await client.post("/choices", {
-        purpose,
-        granted,
-        ...(policy === undefined ? {} : { policy }),
-      });
-    },
-    documents: async (variant) =>
-      (await client.get<{ documents: DocumentInForce[] }>("/documents", { ...variant })).documents,
-    versions: async (document, variant) =>
-      (
-        await client.get<{ versions: VersionSummary[] }>(`/documents/${id(document)}/versions`, {
-          ...variant,
-        })
-      ).versions,
-    version: async (version) =>
-      (await client.get<{ policyVersion: VersionText }>(`/policy-versions/${id(version)}`))
-        .policyVersion,
-    object: async (purpose, policy) => {
-      await client.post("/objections", { purpose, ...(policy === undefined ? {} : { policy }) });
-    },
-    accept: async (policy, subject) => {
-      await client.post("/acceptances", { policy, ...(subject === undefined ? {} : { subject }) });
-    },
-    noticeShown: async (policy) => {
-      await client.post("/notices", { policy });
-    },
+    choices: () => client.get("/choices"),
+    grant: (declarations, proof) => client.post("/consents", { declarations, proof }),
+    withdraw: (declarations) => client.post("/withdrawals", { declarations }),
+    versions: () => client.get("/versions"),
+    version: (number) => client.get(`/versions/${number}`),
     requests: async () => (await client.get<{ requests: RequestView[] }>("/requests")).requests,
     request: async (request) =>
       (await client.get<{ request: RequestView }>(`/requests/${id(request)}`)).request,
-    fileRequest: async (kind, purpose) =>
+    fileRequest: async (kind, declaration) =>
       (
         await client.post<{ request: RequestView }>("/requests", {
           kind,
-          ...(purpose === undefined ? {} : { purpose }),
+          ...(declaration === undefined ? {} : { declaration }),
         })
       ).request,
     records: async () => (await client.get<{ events: StoredEvent[] }>("/records")).events,

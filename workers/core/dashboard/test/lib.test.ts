@@ -5,8 +5,8 @@ import { durationParts, formatDuration } from "../src/shared/lib/duration.ts";
 import { eventDetail } from "../src/shared/lib/event-view.ts";
 import { fragmentParams, looksLikeJwt, takeFragmentToken } from "../src/shared/lib/fragment.ts";
 import { matchPath, relativePath } from "../src/shared/lib/router.svelte.ts";
-import { describeSubject, purposeName, titleFromName } from "../src/shared/lib/subject.ts";
-import { requestTone, stateTone, tierTone } from "../src/admin/tones.ts";
+import { describeSubject, titleFromName } from "../src/shared/lib/subject.ts";
+import { decisionTone, requestTone, reviewTone, stateTone, tierTone } from "../src/admin/tones.ts";
 
 const DAY = 86_400_000;
 const now = Date.parse("2026-11-29T12:00:00.000Z");
@@ -84,45 +84,76 @@ test("a browser path becomes a path within the dashboard", () => {
   expect(relativePath("/admin", "/admin/")).toBe("/");
   expect(relativePath("/admin", "/admin")).toBe("/");
   expect(relativePath("/admin", "/admin/apps/")).toBe("/apps");
-  expect(relativePath("/user", "/user/documents/terms")).toBe("/documents/terms");
+  expect(relativePath("/user", "/user/versions/3")).toBe("/versions/3");
 });
 
-test("subjects and purposes for display", () => {
+test("subjects and names for display", () => {
   expect(describeSubject("person:shop/u-1")).toEqual({ kind: "person", id: "u-1" });
   expect(describeSubject("org:shop/acme")).toEqual({ kind: "organisation", id: "acme" });
   expect(describeSubject("device:abc123")).toEqual({ kind: "device", id: "abc123" });
   expect(describeSubject("nonsense")).toEqual({ kind: null, id: "nonsense" });
-  expect(purposeName("shop/product-analytics")).toBe("product-analytics");
-  expect(purposeName("cat/vendor/ads")).toBe("ads");
   expect(titleFromName("product-analytics")).toBe("Product analytics");
 });
 
 test("what an event is about", () => {
+  const hash = (digit: string): Hash => `sha256:${digit.repeat(64)}` as Hash;
   const base = {
     v: 0,
-    id: `sha256:${"0".repeat(64)}` as Hash,
+    id: hash("0"),
+    app: "shop",
     subject: "person:shop/ada",
     occurredAt: "2026-11-29T12:00:00.000Z",
     origin: "core",
   } as const;
+  const person = { actor: "person:shop/ada", authority: ["consent.manage" as const] };
   expect(
     eventDetail({
       ...base,
-      type: "granted",
+      ...person,
+      type: "consent",
+      version: 3,
+      policy: hash("1"),
+      offered: {
+        newsletter: { revision: 1, block: hash("2") },
+        analytics: { revision: 2, block: hash("3") },
+      },
+      granted: ["newsletter"],
+      proof: hash("4"),
+    }),
+  ).toBe("v3 · −analytics · +newsletter");
+  expect(eventDetail({ ...base, ...person, type: "withdrawn", declarations: ["newsletter"] })).toBe(
+    "−newsletter",
+  );
+  expect(
+    eventDetail({
+      ...base,
+      ...person,
+      type: "merged",
+      from: "device:abc",
+      carried: {
+        newsletter: {
+          revision: 1,
+          version: 3,
+          policy: hash("1"),
+          block: hash("2"),
+          consent: hash("5"),
+          givenAt: "2026-11-28T12:00:00.000Z",
+        },
+      },
+    }),
+  ).toBe("device:abc · +newsletter");
+  expect(
+    eventDetail({
+      ...base,
       actor: "person:shop/ada",
-      authority: ["consent.manage"],
-      purpose: "shop/newsletter",
-      revision: 2,
+      authority: ["data.request"],
+      type: "request_erasure",
+      request: "req_12345678901",
+      deadline: "2026-12-29T12:00:00.000Z",
+      declaration: "newsletter",
     }),
-  ).toBe("shop/newsletter · r2");
-  expect(
-    eventDetail({
-      ...base,
-      type: "notice_shown",
-      document: "privacy_notice",
-      policy: `sha256:${"1".repeat(64)}` as Hash,
-    }),
-  ).toBe("privacy_notice");
+  ).toBe("#req_1234 · newsletter");
+  expect(eventDetail({ ...base, type: "request_completed", request: "req_1" })).toBe("#req_1");
 });
 
 test("badge tones", () => {
@@ -131,15 +162,18 @@ test("badge tones", () => {
     "warn",
     "",
   ]);
-  expect(["pending", "approved", "published", "rejected"].map(stateTone)).toEqual([
+  expect(["pending", "approved", "in_force", "rejected", "superseded"].map(stateTone)).toEqual([
     "warn",
     "info",
     "ok",
     "danger",
+    "",
   ]);
   expect(requestTone("completed", false)).toBe("ok");
   expect(requestTone("in_progress", false)).toBe("info");
   expect(requestTone("in_progress", true)).toBe("danger");
   expect(requestTone("failed", false)).toBe("danger");
   expect(requestTone("pending", false)).toBe("warn");
+  expect([decisionTone("unknown"), decisionTone("blocked")]).toEqual(["danger", "warn"]);
+  expect([reviewTone("reviewed"), reviewTone("pending")]).toEqual(["ok", "warn"]);
 });

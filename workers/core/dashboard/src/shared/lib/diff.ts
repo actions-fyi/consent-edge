@@ -1,12 +1,15 @@
 /**
- * Differences between two versions of a document: which sections were added, removed or changed,
+ * Differences between two versions of a policy: which sections were added, removed or changed,
  * and within a changed section which words. The privacy contact reads this before approving.
  */
 
-/** A section of a policy version: its hash and its text. */
+/** A section of a policy version: what identifies it, and its text. */
 export interface DiffSection {
+  /** Sections with the same hash are the same section. */
   hash: string;
   text: string;
+  /** What the section is called in the comparison, e.g. a declaration's ID. */
+  title?: string;
 }
 
 /** A run of text that both versions share, or that only one has. */

@@ -1,7 +1,7 @@
 /**
- * What the views of the user dashboard share: the session, the API and the router.
+ * What the views of the privacy portal share: the session, the API and the router.
  *
- * The dashboard is opened by the app with an identity token in the URL fragment
+ * The portal is opened by the app with an identity token in the URL fragment
  * (`/user/#token=…`). The fragment is read once and removed from the address bar; the token is
  * exchanged for a short session of core, which is kept in memory only. Nothing is written to
  * cookies or storage, so closing or reloading the page ends the session.
@@ -9,10 +9,9 @@
 import { ApiError } from "../shared/api/client.ts";
 import { takeFragmentToken } from "../shared/lib/fragment.ts";
 import { createRouter } from "../shared/lib/router.svelte.ts";
-import { connect, openSession, type Session, type UserApi, type Variant } from "./api.ts";
-import { locale } from "../shared/i18n/locale.svelte.ts";
+import { connect, openSession, type SessionInfo, type UserApi } from "./api.ts";
 
-/** Where the user dashboard is served. */
+/** Where the privacy portal is served. */
 export const BASE = "/user";
 
 /** The name of the fragment parameter that carries the identity token. */
@@ -25,24 +24,18 @@ export type SessionState =
   | { status: "none" }
   /** Core did not accept the token. */
   | { status: "refused"; error: unknown }
-  | { status: "open"; info: Omit<Session, "token">; api: UserApi }
-  /** The session ran out; the app has to open the dashboard again. */
+  | { status: "open"; info: SessionInfo; api: UserApi }
+  /** The session ran out; the app has to open the portal again. */
   | { status: "expired" };
 
 const state = $state<{ session: SessionState }>({ session: { status: "opening" } });
 
-/** The router of the user dashboard. */
+/** The router of the privacy portal. */
 export const router = createRouter(BASE);
 
 /** The session. */
 export function session(): SessionState {
   return state.session;
-}
-
-/** The locale and region texts are asked for: the dashboard's language, and `?region=`. */
-export function variant(): Variant {
-  const region = new URLSearchParams(window.location.search).get("region");
-  return { locale: locale(), ...(region === null || region === "" ? {} : { region }) };
 }
 
 /** Marks the session as over when core says so; passes every error on. */

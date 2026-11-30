@@ -6,15 +6,9 @@ import { matchesJurisdiction } from "@consentedge/schema";
 import type { RightsSection } from "@consentedge/schema";
 import type { AdminCaller } from "../env.ts";
 import type { AppRecord, RightsSectionSetting, SettingsStore } from "../store/index.ts";
+import type { Settings } from "./settings-types.ts";
 
-/** The deployment settings, with defaults for what was never set. */
-export interface Settings {
-  /** The identity of the privacy contact; null until setup named one. */
-  privacyContact: string | null;
-  /** Template variable values of the deployment. */
-  variables: Record<string, string>;
-  rightsSections: RightsSectionSetting[];
-}
+export type { Settings } from "./settings-types.ts";
 
 /** Reads the deployment settings. */
 export async function loadSettings(store: SettingsStore): Promise<Settings> {

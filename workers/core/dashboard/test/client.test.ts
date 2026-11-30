@@ -93,17 +93,66 @@ test("a deletion answers nothing; a download carries its file name", async () =>
 
 test("IDs are encoded into paths", async () => {
   const { calls, send } = recorder(
-    Response.json({ policyVersion: {} }),
-    Response.json({ versions: [] }),
+    Response.json({ version: {} }),
+    Response.json({ id: "x" }),
+    new Response(null, { status: 204 }),
+    Response.json({ request: {} }),
   );
-  await adminApi(createClient({ base: "/admin/api", fetch: send })).policyVersion("sha256:ab/c");
-  await userApi(createClient({ base: "/user/api", fetch: send })).versions("terms", {
-    locale: "de",
-  });
+  const admin = adminApi(createClient({ base: "/admin/api", fetch: send }));
+  await admin.version("shop", 3);
+  await admin.proof("shop", "sha256:ab/c");
+  await admin.deleteFinding("sha256:ff");
+  await userApi(createClient({ base: "/user/api", fetch: send })).request("req/1");
   expect(calls.map((call) => call.url)).toEqual([
-    "/admin/api/policy-versions/sha256%3Aab%2Fc",
-    "/user/api/documents/terms/versions?locale=de",
+    "/admin/api/apps/shop/policy/versions/3",
+    "/admin/api/apps/shop/consents/sha256%3Aab%2Fc",
+    "/admin/api/findings/sha256%3Aff",
+    "/user/api/requests/req%2F1",
   ]);
+});
+
+test("the admin API sends what core's routes take", async () => {
+  const { calls, send } = recorder(
+    Response.json({ status: "created", version: { number: 2 } }),
+    Response.json({ version: { number: 2 } }),
+    Response.json({ version: { number: 2 } }),
+    Response.json({ ok: true }),
+    Response.json({ findings: [] }),
+  );
+  const admin = adminApi(createClient({ base: "/admin/api", fetch: send }));
+  await admin.author("shop", "text");
+  await admin.approve("shop", 2, { variables: { "controller.name": "Acme" } });
+  await admin.reject("shop", 2);
+  await admin.preview("shop", 2, { country: "DE" });
+  await admin.findings({ app: "", kind: "cookie", decision: "unknown" });
+  expect(calls.map((call) => `${call.init.method} ${call.url}`)).toEqual([
+    "POST /admin/api/apps/shop/policy/authored",
+    "POST /admin/api/apps/shop/policy/versions/2/approve",
+    "POST /admin/api/apps/shop/policy/versions/2/reject",
+    "GET /admin/api/apps/shop/policy/versions/2/preview?country=DE",
+    "GET /admin/api/findings?kind=cookie&decision=unknown",
+  ]);
+  expect(calls[0]?.init.body).toBe('{"content":"text"}');
+  expect(calls[1]?.init.body).toBe('{"variables":{"controller.name":"Acme"}}');
+  // Core's body for a rejection is strict: an empty object, not nothing.
+  expect(calls[2]?.init.body).toBe("{}");
+});
+
+test("the portal sends a consent with its proof, and a withdrawal without one", async () => {
+  const { calls, send } = recorder(Response.json({ id: "a" }), Response.json({ id: "b" }));
+  const user = userApi(createClient({ base: "/user/api", fetch: send }));
+  const proof = { v: 0, surface: "portal" } as never;
+  await user.grant(["newsletter"], proof);
+  await user.withdraw(["newsletter"]);
+  expect(calls.map((call) => `${call.init.method} ${call.url}`)).toEqual([
+    "POST /user/api/consents",
+    "POST /user/api/withdrawals",
+  ]);
+  expect(JSON.parse(String(calls[0]?.init.body))).toEqual({
+    declarations: ["newsletter"],
+    proof: { v: 0, surface: "portal" },
+  });
+  expect(calls[1]?.init.body).toBe('{"declarations":["newsletter"]}');
 });
 
 test("the identity token is sent once, as the bearer of the session request", async () => {

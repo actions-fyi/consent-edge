@@ -1,8 +1,9 @@
 <script lang="ts">
-  /** The apps the deployment covers. */
+  /** The sites and apps the deployment covers, with the settings of each one's middleware. */
   import Loaded from "../../shared/components/Loaded.svelte";
   import PageHead from "../../shared/components/PageHead.svelte";
-  import { t } from "../../shared/i18n/locale.svelte.ts";
+  import { label, locale, t } from "../../shared/i18n/locale.svelte.ts";
+  import { formatDuration } from "../../shared/lib/duration.ts";
   import { resource } from "../../shared/lib/resource.svelte.ts";
   import { api, router } from "../app.svelte.ts";
 
@@ -25,9 +26,10 @@
           <thead>
             <tr>
               <th scope="col">{t("apps.id")}</th>
-              <th scope="col">{t("apps.jwks")}</th>
-              <th scope="col">{t("apps.base")}</th>
-              <th scope="col">{t("apps.trust")}</th>
+              <th scope="col">{t("apps.gate")}</th>
+              <th scope="col">{t("apps.validity")}</th>
+              <th scope="col">{t("apps.csp")}</th>
+              <th scope="col">{t("apps.rules")}</th>
               <th scope="col"><span class="visually-hidden">{t("table.actions")}</span></th>
             </tr>
           </thead>
@@ -35,24 +37,29 @@
             {#each list as app (app.id)}
               <tr>
                 <th scope="row"><code>{app.id}</code></th>
-                <td class="mono small">{app.jwksUrl}</td>
-                <td class="mono small">{app.baseUrl ?? t("apps.base_none")}</td>
+                <td class="mono small">{app.gateOrigin ?? t("apps.gate_none")}</td>
+                <td>{formatDuration(locale(), app.validity)}</td>
                 <td>
-                  {#if app.ciTrust.length === 0}
-                    <span class="muted">{t("apps.trust_none")}</span>
-                  {:else}
-                    <ul class="plain-list small">
-                      {#each app.ciTrust as rule (`${rule.repository} ${rule.ref} ${rule.environment ?? ""}`)}
-                        <li class="mono">{rule.repository} @ {rule.ref}</li>
-                      {/each}
-                    </ul>
-                  {/if}
+                  <span class={["badge", app.cspMode === "enforce" ? "ok" : "warn"]}
+                    >{label("csp", app.cspMode)}</span
+                  >
                 </td>
                 <td>
-                  <a
-                    href={router.href(`/apps/${encodeURIComponent(app.id)}`)}
-                    aria-label={t("apps.edit_named", { app: app.id })}>{t("action.edit")}</a
-                  >
+                  {app.regionRules === null
+                    ? t("apps.rules_all")
+                    : t("apps.rules_count", { count: app.regionRules.length })}
+                </td>
+                <td>
+                  <div class="row">
+                    <a
+                      href={router.href(`/apps/${encodeURIComponent(app.id)}`)}
+                      aria-label={t("apps.edit_named", { app: app.id })}>{t("action.edit")}</a
+                    >
+                    <a
+                      href={router.href(`/policy/${encodeURIComponent(app.id)}`)}
+                      aria-label={t("apps.policy_named", { app: app.id })}>{t("apps.policy")}</a
+                    >
+                  </div>
                 </td>
               </tr>
             {/each}

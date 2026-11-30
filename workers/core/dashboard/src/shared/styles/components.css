@@ -12,6 +12,11 @@
 .stack.loose {
   gap: var(--space-6);
 }
+/* Badges and buttons keep their own width in a column. */
+.stack > .badge,
+.stack > .button {
+  align-self: flex-start;
+}
 .row {
   display: flex;
   flex-wrap: wrap;
@@ -335,7 +340,7 @@ legend {
   padding: 0;
 }
 
-/* Rendered section text */
+/* Rendered policy text */
 .text {
   max-width: var(--measure);
   display: flex;
@@ -511,6 +516,256 @@ legend {
 .lang button[aria-pressed="true"] {
   color: var(--text);
   border-color: var(--border-strong);
+}
+
+/* Fields in a row */
+.field.narrow {
+  max-width: 16rem;
+}
+.field.wide {
+  flex-grow: 3;
+}
+/* A control beside labelled fields sits on the line of their inputs, below the labels. */
+.field-action {
+  margin-block-start: calc(var(--text-s) * var(--line) + var(--space-1));
+  min-height: 2.5rem;
+}
+.field input[type="range"].plain {
+  padding: 0;
+  border: 0;
+  background: none;
+  accent-color: var(--accent);
+}
+button.badge.step {
+  cursor: pointer;
+  color: inherit;
+  padding: var(--space-1) var(--space-3);
+}
+.break {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+table.compact th,
+table.compact td {
+  padding: var(--space-2);
+}
+th .check {
+  font-weight: 600;
+  color: var(--text);
+}
+td.places {
+  max-width: 22rem;
+  overflow-wrap: anywhere;
+}
+.tab-panel {
+  padding-block-start: var(--space-4);
+}
+details > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+details[open] > summary {
+  margin-block-end: var(--space-3);
+}
+
+/* Policy text as stored and as served */
+pre.source {
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.served {
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+/* The policy editor: a text field with line numbers in the margin */
+.editor {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  height: 28rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+  line-height: 1.55;
+}
+.editor:focus-within {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.editor-lines {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: var(--space-3) 0;
+  background: var(--surface-2);
+  border-inline-end: 1px solid var(--border);
+  color: var(--text-muted);
+  text-align: end;
+  user-select: none;
+}
+.editor-lines span {
+  flex: none;
+  min-width: 3.25rem;
+  padding-inline: var(--space-2);
+}
+.editor-lines span.flagged {
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-weight: 700;
+}
+.editor textarea {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: var(--space-3);
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font: inherit;
+  line-height: inherit;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+}
+
+/* Proof of consent: the replay, drawn to scale in page coordinates */
+.replay-stage {
+  max-height: 34rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+svg.replay {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.replay-page {
+  fill: var(--surface);
+}
+.replay-viewport {
+  fill: var(--info-soft);
+  fill-opacity: 0.45;
+  stroke: var(--info);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+}
+.replay-end {
+  stroke: var(--warn);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.replay-note {
+  fill: var(--text-muted);
+  font-family: var(--font);
+}
+.replay-button {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.replay-button.pressed {
+  stroke-width: 4;
+}
+.replay-button-text {
+  fill: var(--text);
+  font-family: var(--font);
+  font-weight: 600;
+}
+.replay-path {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.replay-pointer {
+  fill: var(--text);
+}
+.replay-pointer.pressed {
+  fill: var(--danger);
+}
+.replay-landing {
+  fill: none;
+  stroke: var(--danger);
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+.swatch {
+  display: inline-block;
+  width: 1.1em;
+  height: 0.7em;
+  margin-inline-end: var(--space-1);
+  border: 2px solid var(--text);
+  border-radius: 2px;
+  vertical-align: baseline;
+}
+.swatch.of-viewport {
+  border: 2px dashed var(--info);
+  background: var(--info-soft);
+}
+.swatch.of-button {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.swatch.of-path {
+  height: 0;
+  border-width: 2px 0 0;
+  vertical-align: middle;
+}
+.swatch.of-landing {
+  width: 0.8em;
+  height: 0.8em;
+  border-color: var(--danger);
+  border-radius: 50%;
+}
+.swatch.of-end {
+  height: 0;
+  border-width: 2px 0 0;
+  border-color: var(--warn);
+  vertical-align: middle;
+}
+
+/* Privacy portal: the text of a block next to its switch */
+.choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(12rem, 16rem);
+  gap: var(--space-4) var(--space-6);
+  align-items: start;
+}
+.choice-control {
+  padding-inline-start: var(--space-5);
+  border-inline-start: 1px solid var(--border);
+}
+.choice-control .notice {
+  padding: var(--space-2) var(--space-3);
+}
+@media (max-width: 44rem) {
+  .choice {
+    grid-template-columns: 1fr;
+  }
+  .choice-control {
+    padding-inline-start: 0;
+    padding-block-start: var(--space-4);
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
+  }
 }
 
 @media print {

@@ -1,5 +1,8 @@
 <script lang="ts">
-  /** What needs attention: setup, pending policy versions, requests near their deadline, the log. */
+  /**
+   * What needs attention: setup, policy versions that wait for the privacy contact, findings
+   * nothing declares, requests near their deadline, the log.
+   */
   import Loaded from "../../shared/components/Loaded.svelte";
   import PageHead from "../../shared/components/PageHead.svelte";
   import { t } from "../../shared/i18n/locale.svelte.ts";
@@ -7,7 +10,8 @@
   import { resource } from "../../shared/lib/resource.svelte.ts";
   import { api, router, setup } from "../app.svelte.ts";
 
-  const pending = resource(() => api.policyVersions({ state: "pending" }));
+  const pending = resource(() => api.pendingVersions());
+  const unknown = resource(() => api.findings({ decision: "unknown" }));
   const requests = resource(() => api.requests({ open: true }));
   const log = resource(() => api.verifyLog());
 
@@ -33,6 +37,21 @@
       {/snippet}
     </Loaded>
     <p><a href={router.href("/policy")}>{t("overview.pending.link")}</a></p>
+  </section>
+
+  <section class="card stack" aria-labelledby="ov-findings">
+    <h2 id="ov-findings">{t("overview.findings.title")}</h2>
+    <Loaded from={unknown}>
+      {#snippet children(list)}
+        <p>
+          <span class={["badge", list.length > 0 ? "danger" : "ok"]} data-testid="unknown-count"
+            >{list.length}</span
+          >
+          {t("overview.findings.unknown")}
+        </p>
+      {/snippet}
+    </Loaded>
+    <p><a href={router.href("/findings")}>{t("overview.findings.link")}</a></p>
   </section>
 
   <section class="card stack" aria-labelledby="ov-requests">

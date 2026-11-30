@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** The frame of the user dashboard, the privacy centre. */
+  /** The frame of the privacy portal. */
   import LanguageSwitch from "../shared/components/LanguageSwitch.svelte";
   import Problem from "../shared/components/Problem.svelte";
   import { locale, t } from "../shared/i18n/locale.svelte.ts";
@@ -8,14 +8,14 @@
   import { describeSubject } from "../shared/lib/subject.ts";
   import { router, session, start } from "./app.svelte.ts";
   import Choices from "./views/Choices.svelte";
-  import DocumentView from "./views/DocumentView.svelte";
-  import Documents from "./views/Documents.svelte";
   import History from "./views/History.svelte";
   import Requests from "./views/Requests.svelte";
+  import Versions from "./views/Versions.svelte";
+  import VersionView from "./views/VersionView.svelte";
 
   const NAV: readonly { path: string; label: MessageKey }[] = [
     { path: "/", label: "user.nav.choices" },
-    { path: "/documents", label: "user.nav.documents" },
+    { path: "/versions", label: "user.nav.versions" },
     { path: "/requests", label: "user.nav.requests" },
     { path: "/history", label: "user.nav.history" },
   ];
@@ -25,9 +25,7 @@
   const current = $derived(session());
   const path = $derived(router.path);
   const section = $derived(`/${path.split("/")[1] ?? ""}`);
-  const documentRoute = $derived(
-    matchPath("/documents/:document", path) ?? matchPath("/documents/:document/:version", path),
-  );
+  const versionRoute = $derived(matchPath("/versions/:number", path));
 
   $effect(() => {
     document.documentElement.lang = locale();
@@ -72,31 +70,22 @@
         · {t("user.context.device")}
       {/if}
     </p>
-    {#if current.info.org}
+    {#if who.kind === "organisation"}
       <div class="notice" role="note" data-testid="org-context">
         <div class="grow stack tight">
-          <strong
-            >{t("user.org.title", { org: describeSubject(current.info.org).id })}</strong
-          >
-          <span
-            >{who.kind === "organisation" ? t("user.org.acting") : t("user.org.member")}</span
-          >
+          <strong>{t("user.org.title", { org: who.id })}</strong>
+          <span>{t("user.org.acting")}</span>
         </div>
       </div>
     {/if}
 
     {#if path === "/"}
       <Choices api={current.api} session={current.info} />
-    {:else if path === "/documents"}
-      <Documents api={current.api} />
-    {:else if documentRoute}
+    {:else if path === "/versions"}
+      <Versions api={current.api} />
+    {:else if versionRoute}
       {#key path}
-        <DocumentView
-          api={current.api}
-          session={current.info}
-          document={documentRoute["document"] ?? ""}
-          version={documentRoute["version"] ?? null}
-        />
+        <VersionView api={current.api} number={Number(versionRoute["number"])} />
       {/key}
     {:else if path === "/requests"}
       <Requests api={current.api} session={current.info} />

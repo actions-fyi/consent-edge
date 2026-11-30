@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** The subject's own records: every consent, withdrawal, acceptance, notice and request. */
+  /** The party's own records: every consent, withdrawal, merge and request. */
   import Loaded from "../../shared/components/Loaded.svelte";
   import PageHead from "../../shared/components/PageHead.svelte";
   import { dateTime, label, t } from "../../shared/i18n/locale.svelte.ts";

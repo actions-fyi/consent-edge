@@ -10,7 +10,7 @@ static files:
 
 Neither holds data, sets a cookie or writes to browser storage. Tokens that arrive in the URL
 fragment are removed from the address bar at once and kept in memory. The chosen language lives
-in the URL (`?lang=de`), as does the region the user dashboard asks texts for (`?region=EU`).
+in the URL (`?lang=de`). The portal calls itself "Privacy portal".
 
 ## Commands
 
@@ -26,17 +26,76 @@ pnpm test:e2e       # Playwright, see ../README.md
 
 ## Layout
 
-| Path                     | What it is                                                                                            |
-| ------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `admin/index.html`       | Entry page of the admin dashboard; `user/index.html` likewise                                         |
-| `src/shared/styles/`     | The whole visual style: `tokens.css` (colours, sizes; light and dark), `base.css`, `components.css`   |
-| `src/shared/i18n/`       | The message catalogue (`messages.en.ts`, `messages.de.ts`), `translate.ts` (pure), `locale.svelte.ts` |
-| `src/shared/api/`        | The HTTP client: JSON, problem documents as `ApiError`                                                |
-| `src/shared/lib/`        | Logic without markup: diff, Markdown reader, router, durations, deadlines, fragment tokens            |
-| `src/shared/components/` | Components both dashboards use: `Markdown`, `DiffView`, `Toggle`, `Confirm`, `Loaded`, `Problem`, …   |
-| `src/admin/`             | `App.svelte` (frame, routes, setup banner), `api.ts`, form logic (`*-form.ts`), `views/`              |
-| `src/user/`              | `App.svelte`, `app.svelte.ts` (session), `api.ts`, `purpose-view.ts`, `components/`, `views/`         |
-| `test/`                  | Unit tests of the logic, and component tests rendered on the server side                              |
+| Path                     | What it is                                                                                                                            |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `admin/index.html`       | Entry page of the admin dashboard; `user/index.html` likewise                                                                         |
+| `src/shared/styles/`     | The whole visual style: `tokens.css` (colours, sizes; light and dark), `base.css`, `components.css`                                   |
+| `src/shared/i18n/`       | The message catalogue (`messages.en.ts`, `messages.de.ts`), `translate.ts` (pure), `locale.svelte.ts`                                 |
+| `src/shared/api/`        | The HTTP client: JSON, problem documents as `ApiError`                                                                                |
+| `src/shared/lib/`        | Logic without markup: diff, `policy-diff.ts`, `trace-recorder.ts`, `replay.ts`, Markdown reader, router, durations, deadlines         |
+| `src/shared/components/` | Components both dashboards use: `Markdown`, `DiffView`, `Toggle`, `Confirm`, `Loaded`, `Problem`, …                                   |
+| `src/admin/`             | `App.svelte` (frame, routes, setup banner), `api.ts`, logic (`*-form.ts`, `policy-editor.ts`, `findings.ts`), `components/`, `views/` |
+| `src/user/`              | `App.svelte`, `app.svelte.ts` (session), `api.ts`, `choice-view.ts`, `components/DeclarationCard.svelte`, `views/`                    |
+| `test/`                  | Unit tests of the logic, and component tests rendered on the server side                                                              |
+
+## Admin views
+
+| Path                               | View                      | What it does                                                                                                                                       |
+| ---------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`                                | `Overview`                | Pending versions, findings nothing declares, requests, the log, the setup checks                                                                   |
+| `/setup`                           | `Setup`                   | Four steps: privacy contact (required), template variable values, rights sections, review                                                          |
+| `/apps`, `/apps/new`, `/apps/:app` | `Apps`, `AppEdit`         | Sites: key set, endpoints, middleware origin, consent validity, CSP mode, regional rules with sources and review status, own variables and contact |
+| `/policy`, `/policy/:app`          | `Policy`                  | What waits for a decision across sites; every version of one site                                                                                  |
+| `/policy/:app/:number`             | `PolicyDetail`            | Facts, tier and reasons, broken revision rules, diff, the text as served, the `PRIVACY.md`; approve and reject                                     |
+| `/policy/:app/edit`                | `PolicyEditor`            | The policy of a site without the SDK: text with line numbers, declaration form, live validation, comparison                                        |
+| `/findings`                        | `Findings`                | Findings, drift, CSP violations; add a finding to a declaration of an authored policy                                                              |
+| `/records`                         | `Records`                 | Record search, export of one party                                                                                                                 |
+| `/records/:app/:id`                | `Proof`                   | Proof of consent: verification, replay, button, landing point, proof of read                                                                       |
+| `/requests`, `/processing`, `/log` | `Requests`, `Ropa`, `Log` | Requests with deadlines, the processing record, log verification                                                                                   |
+
+How the parts work:
+
+- **Validation is the schema package's.** The editor never checks a value itself. The text is
+  parsed with `parsePrivacyMd` on every change. The declaration form builds a candidate file with
+  `formatPrivacyMd` from its fields and parses that; an issue's attribute is read from the line the
+  parser names (`issueField`). The form is available only while the text parses, and applying it
+  rewrites the file in canonical form. Issue messages are the parser's and are in English in both
+  languages.
+- **Comparison while writing** uses `comparePolicies` in the browser against the version in force,
+  without the history of earlier versions. Core's comparison decides at approval.
+  `fixRevisions` sets the revisions the revision rules ask for.
+- **Diff.** `policySections` turns a `PRIVACY.md` into sections (header, free text, one per
+  declaration with its attribute lines); `diffSections` compares them.
+- **Who writes a policy** (`siteKind`): the source of a site's newest version. `served`: the app
+  owns it, the editor warns and findings say the app's own `PRIVACY.md` must change. `authored` or
+  none: the editor and "Add to a declaration" are offered. A change starts from the newest version
+  that is pending, approved or in force (`editBase`).
+- **Replay.** `ProofReplay` draws an SVG in page coordinates, to scale: the window as scrolled,
+  the pointer's way, the button's rectangle with its text, the end of the policy, the landing
+  point. `replay.ts` computes a frame for a time; it opens at the press.
+
+## Portal views
+
+| Path                             | View                      | What it does                                                           |
+| -------------------------------- | ------------------------- | ---------------------------------------------------------------------- |
+| `/`                              | `Choices`                 | Declarations grouped by category, each block's text next to its switch |
+| `/versions`, `/versions/:number` | `Versions`, `VersionView` | The versions that were in force, as served to this visitor             |
+| `/requests`                      | `Requests`                | Export and erasure requests                                            |
+| `/history`                       | `History`                 | The party's own records                                                |
+
+- **Proof of consent.** `Choices` starts `recordPage(window)` when it is shown. It records pointer
+  movement, touch and scroll gestures and the class of each key press, in memory, and sends
+  nothing. A press on a switch that allows makes the proof (`proofOfPress`): surface `portal`,
+  button `confirm`, the trace cut at the press, thinned and summarised with the schema package's
+  functions. The page counts as shown anew after each consent.
+  - The button's text in the proof is the switch's accessible name, `Allow: <title of the block>`.
+  - `policyEnd` is the lower edge of the block's text in the page.
+  - A scroll the browser has not announced yet is recorded before the next sample.
+  - A press that left no pointer or key sample (assistive technology) is recorded as one key
+    press of class Enter. A pointer that did not go down on the switch is never passed off as
+    the press.
+- **Withdrawal is as easy as granting**: the same switch, one press each, no dialog.
+- A declaration the Global Privacy Control signal refuses says so and can still be switched on.
 
 ## Rules
 
@@ -50,7 +109,7 @@ pnpm test:e2e       # Playwright, see ../README.md
   `label("group", value)`, which shows an unknown value as it is. English is the reference; the
   German catalogue is typed to have exactly its keys, and a test compares the placeholders. To add
   a language, add a catalogue and name it in `LOCALES`.
-- **Section text is never markup.** `parseMarkdown` produces a tree and `Markdown.svelte` renders
+- **Policy text is never markup.** `parseMarkdown` produces a tree and `Markdown.svelte` renders
   elements; there is no `{@html}` anywhere.
 - **Styles are classes from the three style sheets.** Components carry no `<style>`. bits-ui
   supplies behaviour (switch, alert dialog, tabs); its parts get our classes.
@@ -58,37 +117,12 @@ pnpm test:e2e       # Playwright, see ../README.md
   a new view moves focus to its heading; state is always in words, colour only repeats it;
   focus is always visible; motion respects `prefers-reduced-motion`.
 
-## Legal rules the user dashboard implements
-
-The labels are explained in [ARCHITECTURE.md](../../../ARCHITECTURE.md), "Rule labels in comments".
-
-- **N3**: `PurposeCard` puts the published text, the purpose and its basis, the data, the
-  retention and the recipients in the same card as the switch, and the switch is described by
-  them (`aria-describedby`).
-- **C5**: one switch grants and withdraws, each with a single action and no dialog. Withdrawing
-  is never blocked. A consent right after a withdrawal is refused by core for the length of the
-  skew window (see `../README.md`, "User API"); the card says from when it is possible.
-- **Objection** (GDPR Art. 21): a purpose that runs on a legitimate interest or on the terms of
-  a public source has an "Object" button where core says the session may object (`canObject`).
-  It asks before it records, and afterwards the card says "Stopped: you objected" with the date.
-- **Erasure of one purpose's data**: every optional purpose has its own erasure button, shown to
-  sessions that may file requests. It files an erasure request with `purpose`, which the app
-  answers by erasing what it keeps for that purpose alone.
-- **Acceptance for an organisation** (T1): where the person acts within an organisation and its
-  acceptance is what a purpose waits for (`acceptanceOwedBy`), the document shows "Accept for the
-  organisation", enabled for sessions with `terms.accept`. The person's own acceptance is asked
-  separately, and only where it is owed.
-- **N2**: the privacy notice has no accept control. When core says the notice is owed
-  (`prompts` of kind `notice`), showing the document records `notice_shown`.
-  `asksForAcceptance()` never returns true for `privacy_notice`, whatever core sends.
-- **T1**: terms and agreements are accepted with a button; reading records nothing.
-- **C9**: who may decide is core's answer (`canChange`, `refusal`); the card disables the switch
-  and says why.
-
 ## Not built
 
 - The redirect to an OpenID Connect provider for the admin sign-in (only the token hand-over).
 - Admin views for plugins, evidence exports and the dead-letter queue.
-- Taking back an objection (core has no endpoint for it).
+- Editing free text through a form: text outside declarations is edited in the text field.
+- A lookup of findings in a catalogue of declaration templates.
+- Granting several declarations in one act in the portal: each switch is one consent record.
 - Component tests in a browser environment: components are tested by server-side rendering and
   through the end-to-end tests.

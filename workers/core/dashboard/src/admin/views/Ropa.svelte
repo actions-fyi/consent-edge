@@ -1,11 +1,14 @@
 <script lang="ts">
-  /** The record of processing activities, generated from the published declarations. */
+  /**
+   * The record of processing activities, generated from the declarations of the policy versions
+   * in force: one activity per declaration.
+   */
   import Loaded from "../../shared/components/Loaded.svelte";
   import PageHead from "../../shared/components/PageHead.svelte";
   import { dateTime, label, locale, t } from "../../shared/i18n/locale.svelte.ts";
   import { formatDuration } from "../../shared/lib/duration.ts";
   import { resource } from "../../shared/lib/resource.svelte.ts";
-  import { api } from "../app.svelte.ts";
+  import { api, router } from "../app.svelte.ts";
 
   const ropa = resource(() => api.ropa());
 </script>
@@ -21,16 +24,26 @@
     <section class="card stack" aria-labelledby="ropa-controller">
       <h2 id="ropa-controller">{t("ropa.controller")}</h2>
       <dl class="facts">
-        {#each Object.entries(record.controller) as [name, value] (name)}
-          <dt>{label("setup.controller", name)}</dt>
+        {#each Object.entries(record.variables) as [name, value] (name)}
+          <dt><code>{name}</code></dt>
           <dd>{value}</dd>
         {/each}
         <dt>{t("setup.contact.label")}</dt>
         <dd>{record.privacyContact ?? t("ropa.no_contact")}</dd>
         <dt>{t("ropa.generated")}</dt>
         <dd>{dateTime(record.generatedAt)}</dd>
+        <dt>{t("ropa.policies")}</dt>
+        <dd>
+          {#each record.policies as policy (policy.app)}
+            <a href={router.href(`/policy/${encodeURIComponent(policy.app)}/${policy.number}`)}
+              >{t("policy.version_of", { number: policy.number, app: policy.app })}</a
+            >{" "}
+          {:else}
+            –
+          {/each}
+        </dd>
       </dl>
-      {#if Object.keys(record.controller).length === 0}
+      {#if Object.keys(record.variables).length === 0}
         <p class="small muted">{t("ropa.no_controller")}</p>
       {/if}
     </section>
@@ -39,54 +52,65 @@
       <p class="card muted">{t("ropa.none")}</p>
     {:else}
       <div class="card flush scroll-x">
-        <table>
+        <table data-testid="ropa">
           <caption class="visually-hidden">{t("ropa.title")}</caption>
           <thead>
             <tr>
-              <th scope="col">{t("purposes.purpose")}</th>
-              <th scope="col">{t("purposes.instrument")}</th>
+              <th scope="col">{t("ropa.activity")}</th>
+              <th scope="col">{t("ropa.basis")}</th>
               <th scope="col">{t("ropa.data")}</th>
               <th scope="col">{t("ropa.recipients")}</th>
               <th scope="col">{t("ropa.retention")}</th>
-              <th scope="col">{t("ropa.stores")}</th>
-              <th scope="col">{t("purposes.enabled")}</th>
+              <th scope="col">{t("ropa.browser")}</th>
             </tr>
           </thead>
           <tbody>
-            {#each record.activities as activity (activity.purpose)}
+            {#each record.activities as activity (`${activity.app}/${activity.declaration}`)}
               <tr>
                 <th scope="row">
-                  <code>{activity.purpose}</code><br />
+                  <code>{activity.app}/{activity.declaration}</code><br />
                   <span class="small muted"
-                    >{activity.optional ? t("purposes.optional") : t("purposes.required")} ·
-                    {t("purposes.revision")}
-                    {activity.revision}</span
+                    >{t("editor.revision_n", { revision: activity.revision })} ·
+                    {label("category", activity.category)}</span
                   >
                 </th>
                 <td>
-                  {label("instrument", activity.instrument)}<br />
+                  {activity.optional ? t("ropa.optional") : t("ropa.required")}<br />
                   <span class="small muted"
-                    >{label("class", activity.class)} · {label("owner", activity.owner)}</span
+                    >{t("ropa.owner", { owner: label("owner", activity.owner) })}
+                    {#if activity.jurisdiction.length > 0}
+                      · {activity.jurisdiction.join(", ")}
+                    {/if}</span
                   >
                 </td>
                 <td>
                   <ul class="plain-list small">
-                    {#each activity.data as item (item.item)}
+                    {#each Object.entries(activity.data) as [item, operations] (item)}
                       <li>
-                        <code>{item.item}</code>:
-                        {item.operations.map((operation) => label("operation", operation)).join(", ")}
+                        <code>{item}</code>:
+                        {operations.map((operation) => label("operation", operation)).join(", ")}
                       </li>
+                    {:else}
+                      <li>–</li>
                     {/each}
                   </ul>
                 </td>
-                <td>{activity.recipients.join(", ") || t("ropa.no_recipients")}</td>
+                <td class="small">
+                  {activity.recipients.join(", ") || t("ropa.no_recipients")}
+                  {#if activity.hosts.length + activity.scripts.length > 0}
+                    <br /><span class="mono muted"
+                      >{[...activity.hosts, ...activity.scripts].join(", ")}</span
+                    >
+                  {/if}
+                </td>
                 <td
                   >{activity.retention
                     ? formatDuration(locale(), activity.retention)
                     : t("ropa.no_retention")}</td
                 >
-                <td class="mono small">{activity.stores.join(", ") || "–"}</td>
-                <td>{activity.enabled ? t("state.on") : t("state.off")}</td>
+                <td class="mono small">
+                  {[...activity.cookies, ...activity.storage].join(", ") || "–"}
+                </td>
               </tr>
             {/each}
           </tbody>

@@ -12,7 +12,7 @@ import type {
 import type { ArchiveCheck } from "../archive/types.ts";
 import type { LogAnchor } from "../log/chain.ts";
 import type { CheckpointCheck } from "../log/checkpoint-types.ts";
-import type { Settings } from "../policy/settings.ts";
+import type { Settings } from "../policy/settings-types.ts";
 import type { LogVerification, StoredComparison } from "../store/types.ts";
 
 /** One line of the setup status. */
