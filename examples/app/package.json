@@ -12,7 +12,7 @@
     "privacy:check": "consentedge check",
     "typecheck": "wrangler types --strict-vars false && tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p e2e/tsconfig.json",
     "test": "consentedge check && vitest run",
-    "test:e2e": "playwright test --trace off"
+    "test:e2e": "pnpm --filter @consentedge/core run build && playwright test --trace off"
   },
   "dependencies": {
     "@consentedge/schema": "workspace:*",
@@ -23,6 +23,8 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@consentedge/cli": "workspace:*",
+    "@consentedge/core": "workspace:*",
+    "@consentedge/gate": "workspace:*",
     "@playwright/test": "catalog:",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",

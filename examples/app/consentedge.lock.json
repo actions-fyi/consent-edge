@@ -3,20 +3,10 @@
     {
       "block": "sha256:551ead6a96c8a8a2ad7651c14100800e33622271b10ce805f93778e27c7b8769",
       "category": "necessary",
-      "cookies": [
-        "session"
-      ],
+      "cookies": ["session"],
       "data": {
-        "account.customer_number": [
-          "collect",
-          "store",
-          "use"
-        ],
-        "account.organisation": [
-          "collect",
-          "store",
-          "use"
-        ]
+        "account.customer_number": ["collect", "store", "use"],
+        "account.organisation": ["collect", "store", "use"]
       },
       "dependsOn": [],
       "hosts": [],
@@ -33,20 +23,12 @@
     {
       "block": "sha256:5a3b9e8adc1b0879504583d96dec80d25c81ec7673e8f6e88af873d32c58f04f",
       "category": "insights",
-      "cookies": [
-        "_stats_*"
-      ],
+      "cookies": ["_stats_*"],
       "data": {
-        "usage.page_views": [
-          "collect",
-          "store",
-          "use"
-        ]
+        "usage.page_views": ["collect", "store", "use"]
       },
       "dependsOn": [],
-      "hosts": [
-        "stats.example.net"
-      ],
+      "hosts": ["stats.example.net"],
       "id": "analytics",
       "jurisdiction": [],
       "optional": true,
@@ -54,33 +36,20 @@
       "recipients": [],
       "retention": "P90D",
       "revision": 1,
-      "scripts": [
-        "/assets/stats.js"
-      ],
-      "storage": [
-        "stats.*"
-      ]
+      "scripts": ["/assets/stats.js"],
+      "storage": ["stats.*"]
     },
     {
       "block": "sha256:4283ae8b6ef1b975bd0b5d7d4468e7278543f6fef1e97e8b8f9e845a6233aa65",
       "category": "experience",
       "cookies": [],
       "data": {
-        "loyalty.member_since": [
-          "collect",
-          "store",
-          "use"
-        ]
+        "loyalty.member_since": ["collect", "store", "use"]
       },
-      "dependsOn": [
-        "account"
-      ],
+      "dependsOn": ["account"],
       "hosts": [],
       "id": "loyalty",
-      "jurisdiction": [
-        "EU",
-        "GB"
-      ],
+      "jurisdiction": ["EU", "GB"],
       "optional": true,
       "owner": "person",
       "recipients": [],
@@ -91,14 +60,9 @@
     {
       "block": "sha256:bbd1f791be8940d4c7c35e110617fd94206a99eae6ea3fc6fd2cf15a86f0a5d1",
       "category": "functionality",
-      "cookies": [
-        "theme"
-      ],
+      "cookies": ["theme"],
       "data": {
-        "preferences.theme": [
-          "collect",
-          "use"
-        ]
+        "preferences.theme": ["collect", "use"]
       },
       "dependsOn": [],
       "hosts": [],
@@ -109,22 +73,16 @@
       "recipients": [],
       "revision": 1,
       "scripts": [],
-      "storage": [
-        "prefs.*"
-      ]
+      "storage": ["prefs.*"]
     },
     {
       "block": "sha256:bd550b08d9638fc92ff2c8f1b8036880fa5d73161bc7007d7ac6f17eb7b81fa7",
       "category": "marketing",
       "cookies": [],
       "data": {
-        "usage.page_views": [
-          "use"
-        ]
+        "usage.page_views": ["use"]
       },
-      "dependsOn": [
-        "analytics"
-      ],
+      "dependsOn": ["analytics"],
       "hosts": [],
       "id": "recommendations",
       "jurisdiction": [],
@@ -140,11 +98,7 @@
       "category": "functionality",
       "cookies": [],
       "data": {
-        "team.wishlist": [
-          "collect",
-          "store",
-          "use"
-        ]
+        "team.wishlist": ["collect", "store", "use"]
       },
       "dependsOn": [],
       "hosts": [],
@@ -178,23 +132,23 @@
         "to": "src/routes.ts#app.get(/api/users/:id/features):respond"
       },
       {
-        "from": "src/features.ts#startSession:step:account",
+        "from": "src/features.ts#newSession:step:account",
         "to": "src/routes.ts#app.post(/session):field:created_at"
       },
       {
-        "from": "src/features.ts#startSession:step:account",
+        "from": "src/features.ts#newSession:step:account",
         "to": "src/routes.ts#app.post(/session):field:organisation"
       },
       {
-        "from": "src/features.ts#startSession:step:account",
+        "from": "src/features.ts#newSession:step:account",
         "to": "src/routes.ts#app.post(/session):field:representative"
       },
       {
-        "from": "src/features.ts#startSession:step:account",
+        "from": "src/features.ts#newSession:step:account",
         "to": "src/routes.ts#app.post(/session):field:token"
       },
       {
-        "from": "src/features.ts#startSession:step:account",
+        "from": "src/features.ts#newSession:step:account",
         "to": "src/routes.ts#app.post(/session):field:user_id"
       },
       {
@@ -210,8 +164,12 @@
         "to": "src/features.ts#Recommender.suggest:step:recommendations"
       },
       {
-        "from": "src/routes.ts#app.get(/api/team/wishlist):select:d1:DB.team_wishlist(item)",
+        "from": "src/routes.ts#app.get(/api/team/wishlist):combine",
         "to": "src/routes.ts#app.get(/api/team/wishlist):respond"
+      },
+      {
+        "from": "src/routes.ts#app.get(/api/team/wishlist):select:d1:DB.team_wishlist(item)",
+        "to": "src/routes.ts#app.get(/api/team/wishlist):combine"
       },
       {
         "from": "src/routes.ts#app.get(/api/users/:id/features):params:id:account",
@@ -239,7 +197,11 @@
       },
       {
         "from": "src/routes.ts#app.post(/session):body:account",
-        "to": "src/features.ts#startSession:step:account"
+        "to": "src/features.ts#announce:step:account"
+      },
+      {
+        "from": "src/routes.ts#app.post(/session):body:account",
+        "to": "src/features.ts#newSession:step:account"
       },
       {
         "from": "src/routes.ts#app.post(/session):field:created_at",
@@ -264,14 +226,24 @@
     ],
     "entries": [
       {
-        "inputs": [],
+        "inputs": [
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/session.ts#cookieOf:identity:account:headers",
+          "src/session.ts#signedIn:party:account"
+        ],
         "kind": "page",
         "method": "GET",
         "path": "/",
         "runs": []
       },
       {
-        "inputs": [],
+        "inputs": [
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/session.ts#cookieOf:identity:account:headers",
+          "src/session.ts#signedIn:party:account"
+        ],
         "kind": "api",
         "method": "POST",
         "path": "/api/loyalty",
@@ -281,7 +253,12 @@
         ]
       },
       {
-        "inputs": [],
+        "inputs": [
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/session.ts#cookieOf:identity:account:headers",
+          "src/session.ts#signedIn:party:account"
+        ],
         "kind": "api",
         "method": "GET",
         "path": "/api/me",
@@ -289,7 +266,10 @@
       },
       {
         "inputs": [
-          "src/routes.ts#app.get(/api/preferences):cookies:theme:preferences"
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/routes.ts#app.get(/api/preferences):cookies:theme:preferences",
+          "src/session.ts#cookieOf:identity:account:headers"
         ],
         "kind": "api",
         "method": "GET",
@@ -298,7 +278,10 @@
       },
       {
         "inputs": [
-          "src/routes.ts#app.get(/api/recommendations):query:seen:analytics"
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/routes.ts#app.get(/api/recommendations):query:seen:analytics",
+          "src/session.ts#cookieOf:identity:account:headers"
         ],
         "kind": "api",
         "method": "GET",
@@ -307,7 +290,11 @@
       },
       {
         "inputs": [
-          "src/routes.ts#app.get(/api/team/wishlist):select:d1:DB.team_wishlist(item)"
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/routes.ts#app.get(/api/team/wishlist):select:d1:DB.team_wishlist(item)",
+          "src/session.ts#cookieOf:identity:account:headers",
+          "src/session.ts#signedIn:party:account"
         ],
         "kind": "api",
         "method": "GET",
@@ -316,18 +303,23 @@
       },
       {
         "inputs": [
-          "src/routes.ts#app.post(/api/team/wishlist):body:team"
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/routes.ts#app.post(/api/team/wishlist):body:team",
+          "src/session.ts#cookieOf:identity:account:headers",
+          "src/session.ts#signedIn:party:account"
         ],
         "kind": "api",
         "method": "POST",
         "path": "/api/team/wishlist",
-        "runs": [
-          "src/routes.ts#app.post(/api/team/wishlist):insert:d1:DB.team_wishlist.org_id"
-        ]
+        "runs": ["src/routes.ts#app.post(/api/team/wishlist):insert:d1:DB.team_wishlist.org_id"]
       },
       {
         "inputs": [
-          "src/routes.ts#app.get(/api/users/:id/features):params:id:account"
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/routes.ts#app.get(/api/users/:id/features):params:id:account",
+          "src/session.ts#cookieOf:identity:account:headers"
         ],
         "kind": "api",
         "method": "GET",
@@ -336,8 +328,12 @@
       },
       {
         "inputs": [
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
           "src/routes.ts#app.post(/api/views):body:analytics",
-          "src/routes.ts#app.post(/api/views):cookies:_stats_id:analytics"
+          "src/routes.ts#app.post(/api/views):cookies:_stats_id:analytics",
+          "src/session.ts#cookieOf:identity:account:headers",
+          "src/session.ts#signedIn:party:account"
         ],
         "kind": "api",
         "method": "POST",
@@ -348,7 +344,11 @@
         ]
       },
       {
-        "inputs": [],
+        "inputs": [
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/session.ts#cookieOf:identity:account:headers"
+        ],
         "kind": "api",
         "method": "GET",
         "path": "/assets/stats.js",
@@ -356,7 +356,10 @@
       },
       {
         "inputs": [
-          "src/routes.ts#app.post(/session):body:account"
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/routes.ts#app.post(/session):body:account",
+          "src/session.ts#cookieOf:identity:account:headers"
         ],
         "kind": "api",
         "method": "POST",
@@ -364,7 +367,12 @@
         "runs": []
       },
       {
-        "inputs": [],
+        "inputs": [
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/session.ts#cookieOf:identity:account:headers",
+          "src/session.ts#signedIn:party:account"
+        ],
         "kind": "api",
         "method": "POST",
         "path": "/session/end",
@@ -382,50 +390,61 @@
         "at": "src/features.ts#Recommender.suggest",
         "id": "src/features.ts#Recommender.suggest:step:recommendations",
         "kind": "step",
-        "labels": [
-          "analytics",
-          "recommendations"
-        ]
+        "labels": ["analytics", "recommendations"]
+      },
+      {
+        "at": "src/features.ts#announce",
+        "id": "src/features.ts#announce:step:account",
+        "kind": "step",
+        "labels": ["account"]
       },
       {
         "at": "src/features.ts#countView",
         "id": "src/features.ts#countView:step:analytics",
         "kind": "step",
-        "labels": [
-          "analytics"
-        ]
+        "labels": ["analytics"]
       },
       {
         "at": "src/features.ts#featuresOfUser",
         "id": "src/features.ts#featuresOfUser:step:account",
         "kind": "step",
-        "labels": [
-          "account"
-        ]
+        "labels": ["account"]
       },
       {
-        "at": "src/features.ts#startSession",
-        "id": "src/features.ts#startSession:step:account",
+        "at": "src/features.ts#newSession",
+        "id": "src/features.ts#newSession:step:account",
         "kind": "step",
-        "labels": [
-          "account"
-        ]
+        "labels": ["account"]
+      },
+      {
+        "at": "src/index.ts#withConsentedge().organisationOf",
+        "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+        "kind": "input",
+        "labels": ["account"],
+        "name": "env:DB",
+        "sdk": true,
+        "source": "store"
+      },
+      {
+        "at": "src/index.ts#withConsentedge().session",
+        "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+        "kind": "input",
+        "labels": ["account"],
+        "name": "env:DB",
+        "sdk": true,
+        "source": "store"
       },
       {
         "at": "src/routes.ts#app.get(/api/preferences)",
         "id": "src/routes.ts#app.get(/api/preferences):combine",
         "kind": "step",
-        "labels": [
-          "preferences"
-        ]
+        "labels": ["preferences"]
       },
       {
         "at": "src/routes.ts#app.get(/api/preferences)",
         "id": "src/routes.ts#app.get(/api/preferences):cookies:theme:preferences",
         "kind": "input",
-        "labels": [
-          "preferences"
-        ],
+        "labels": ["preferences"],
         "name": "theme",
         "sdk": true,
         "source": "cookies"
@@ -434,18 +453,14 @@
         "at": "src/routes.ts#app.get(/api/preferences)",
         "id": "src/routes.ts#app.get(/api/preferences):respond",
         "kind": "output",
-        "labels": [
-          "preferences"
-        ],
+        "labels": ["preferences"],
         "sink": "response"
       },
       {
         "at": "src/routes.ts#app.get(/api/recommendations)",
         "id": "src/routes.ts#app.get(/api/recommendations):query:seen:analytics",
         "kind": "input",
-        "labels": [
-          "analytics"
-        ],
+        "labels": ["analytics"],
         "name": "seen",
         "sdk": true,
         "source": "query"
@@ -454,28 +469,27 @@
         "at": "src/routes.ts#app.get(/api/recommendations)",
         "id": "src/routes.ts#app.get(/api/recommendations):respond",
         "kind": "output",
-        "labels": [
-          "analytics",
-          "recommendations"
-        ],
+        "labels": ["analytics", "recommendations"],
         "sink": "response"
+      },
+      {
+        "at": "src/routes.ts#app.get(/api/team/wishlist)",
+        "id": "src/routes.ts#app.get(/api/team/wishlist):combine",
+        "kind": "step",
+        "labels": ["team"]
       },
       {
         "at": "src/routes.ts#app.get(/api/team/wishlist)",
         "id": "src/routes.ts#app.get(/api/team/wishlist):respond",
         "kind": "output",
-        "labels": [
-          "team"
-        ],
+        "labels": ["team"],
         "sink": "response"
       },
       {
         "at": "src/routes.ts#app.get(/api/team/wishlist)",
         "id": "src/routes.ts#app.get(/api/team/wishlist):select:d1:DB.team_wishlist(item)",
         "kind": "input",
-        "labels": [
-          "team"
-        ],
+        "labels": ["team"],
         "name": "d1:DB.team_wishlist",
         "sdk": true,
         "source": "store"
@@ -484,9 +498,7 @@
         "at": "src/routes.ts#app.get(/api/users/:id/features)",
         "id": "src/routes.ts#app.get(/api/users/:id/features):params:id:account",
         "kind": "input",
-        "labels": [
-          "account"
-        ],
+        "labels": ["account"],
         "name": "id",
         "sdk": true,
         "source": "params"
@@ -495,18 +507,14 @@
         "at": "src/routes.ts#app.get(/api/users/:id/features)",
         "id": "src/routes.ts#app.get(/api/users/:id/features):respond",
         "kind": "output",
-        "labels": [
-          "account"
-        ],
+        "labels": ["account"],
         "sink": "response"
       },
       {
         "at": "src/routes.ts#app.post(/api/loyalty)",
         "id": "src/routes.ts#app.post(/api/loyalty):insert:d1:DB.loyalty_members.since",
         "kind": "output",
-        "labels": [
-          "loyalty"
-        ],
+        "labels": ["loyalty"],
         "sink": "store",
         "target": "d1:DB.loyalty_members"
       },
@@ -514,9 +522,7 @@
         "at": "src/routes.ts#app.post(/api/loyalty)",
         "id": "src/routes.ts#app.post(/api/loyalty):insert:d1:DB.loyalty_members.user_id",
         "kind": "output",
-        "labels": [
-          "loyalty"
-        ],
+        "labels": ["loyalty"],
         "sink": "store",
         "target": "d1:DB.loyalty_members"
       },
@@ -524,9 +530,7 @@
         "at": "src/routes.ts#app.post(/api/team/wishlist)",
         "id": "src/routes.ts#app.post(/api/team/wishlist):body:team",
         "kind": "input",
-        "labels": [
-          "team"
-        ],
+        "labels": ["team"],
         "sdk": true,
         "source": "body"
       },
@@ -534,17 +538,13 @@
         "at": "src/routes.ts#app.post(/api/team/wishlist)",
         "id": "src/routes.ts#app.post(/api/team/wishlist):field:item",
         "kind": "step",
-        "labels": [
-          "team"
-        ]
+        "labels": ["team"]
       },
       {
         "at": "src/routes.ts#app.post(/api/team/wishlist)",
         "id": "src/routes.ts#app.post(/api/team/wishlist):insert:d1:DB.team_wishlist.item",
         "kind": "output",
-        "labels": [
-          "team"
-        ],
+        "labels": ["team"],
         "sink": "store",
         "target": "d1:DB.team_wishlist"
       },
@@ -552,9 +552,7 @@
         "at": "src/routes.ts#app.post(/api/team/wishlist)",
         "id": "src/routes.ts#app.post(/api/team/wishlist):insert:d1:DB.team_wishlist.org_id",
         "kind": "output",
-        "labels": [
-          "team"
-        ],
+        "labels": ["team"],
         "sink": "store",
         "target": "d1:DB.team_wishlist"
       },
@@ -562,9 +560,7 @@
         "at": "src/routes.ts#app.post(/api/views)",
         "id": "src/routes.ts#app.post(/api/views):body:analytics",
         "kind": "input",
-        "labels": [
-          "analytics"
-        ],
+        "labels": ["analytics"],
         "sdk": true,
         "source": "body"
       },
@@ -572,9 +568,7 @@
         "at": "src/routes.ts#app.post(/api/views)",
         "id": "src/routes.ts#app.post(/api/views):cookies:_stats_id:analytics",
         "kind": "input",
-        "labels": [
-          "analytics"
-        ],
+        "labels": ["analytics"],
         "name": "_stats_id",
         "sdk": true,
         "source": "cookies"
@@ -583,17 +577,13 @@
         "at": "src/routes.ts#app.post(/api/views)",
         "id": "src/routes.ts#app.post(/api/views):field:path",
         "kind": "step",
-        "labels": [
-          "analytics"
-        ]
+        "labels": ["analytics"]
       },
       {
         "at": "src/routes.ts#app.post(/api/views)",
         "id": "src/routes.ts#app.post(/api/views):insert:d1:DB.page_views.path",
         "kind": "output",
-        "labels": [
-          "analytics"
-        ],
+        "labels": ["analytics"],
         "sink": "store",
         "target": "d1:DB.page_views"
       },
@@ -601,9 +591,7 @@
         "at": "src/routes.ts#app.post(/api/views)",
         "id": "src/routes.ts#app.post(/api/views):insert:d1:DB.page_views.seen_at",
         "kind": "output",
-        "labels": [
-          "analytics"
-        ],
+        "labels": ["analytics"],
         "sink": "store",
         "target": "d1:DB.page_views"
       },
@@ -611,9 +599,7 @@
         "at": "src/routes.ts#app.post(/api/views)",
         "id": "src/routes.ts#app.post(/api/views):insert:d1:DB.page_views.user_id",
         "kind": "output",
-        "labels": [
-          "analytics"
-        ],
+        "labels": ["analytics"],
         "sink": "store",
         "target": "d1:DB.page_views"
       },
@@ -621,18 +607,14 @@
         "at": "src/routes.ts#app.post(/api/views)",
         "id": "src/routes.ts#app.post(/api/views):respond",
         "kind": "output",
-        "labels": [
-          "analytics"
-        ],
+        "labels": ["analytics"],
         "sink": "response"
       },
       {
         "at": "src/routes.ts#app.post(/session)",
         "id": "src/routes.ts#app.post(/session):body:account",
         "kind": "input",
-        "labels": [
-          "account"
-        ],
+        "labels": ["account"],
         "sdk": true,
         "source": "body"
       },
@@ -640,49 +622,37 @@
         "at": "src/routes.ts#app.post(/session)",
         "id": "src/routes.ts#app.post(/session):field:created_at",
         "kind": "step",
-        "labels": [
-          "account"
-        ]
+        "labels": ["account"]
       },
       {
         "at": "src/routes.ts#app.post(/session)",
         "id": "src/routes.ts#app.post(/session):field:organisation",
         "kind": "step",
-        "labels": [
-          "account"
-        ]
+        "labels": ["account"]
       },
       {
         "at": "src/routes.ts#app.post(/session)",
         "id": "src/routes.ts#app.post(/session):field:representative",
         "kind": "step",
-        "labels": [
-          "account"
-        ]
+        "labels": ["account"]
       },
       {
         "at": "src/routes.ts#app.post(/session)",
         "id": "src/routes.ts#app.post(/session):field:token",
         "kind": "step",
-        "labels": [
-          "account"
-        ]
+        "labels": ["account"]
       },
       {
         "at": "src/routes.ts#app.post(/session)",
         "id": "src/routes.ts#app.post(/session):field:user_id",
         "kind": "step",
-        "labels": [
-          "account"
-        ]
+        "labels": ["account"]
       },
       {
         "at": "src/routes.ts#app.post(/session)",
         "id": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.created_at",
         "kind": "output",
-        "labels": [
-          "account"
-        ],
+        "labels": ["account"],
         "sink": "store",
         "target": "d1:DB.sessions"
       },
@@ -690,9 +660,7 @@
         "at": "src/routes.ts#app.post(/session)",
         "id": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.organisation",
         "kind": "output",
-        "labels": [
-          "account"
-        ],
+        "labels": ["account"],
         "sink": "store",
         "target": "d1:DB.sessions"
       },
@@ -700,9 +668,7 @@
         "at": "src/routes.ts#app.post(/session)",
         "id": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.representative",
         "kind": "output",
-        "labels": [
-          "account"
-        ],
+        "labels": ["account"],
         "sink": "store",
         "target": "d1:DB.sessions"
       },
@@ -710,9 +676,7 @@
         "at": "src/routes.ts#app.post(/session)",
         "id": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.token",
         "kind": "output",
-        "labels": [
-          "account"
-        ],
+        "labels": ["account"],
         "sink": "store",
         "target": "d1:DB.sessions"
       },
@@ -720,11 +684,26 @@
         "at": "src/routes.ts#app.post(/session)",
         "id": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.user_id",
         "kind": "output",
-        "labels": [
-          "account"
-        ],
+        "labels": ["account"],
         "sink": "store",
         "target": "d1:DB.sessions"
+      },
+      {
+        "at": "src/session.ts#cookieOf",
+        "id": "src/session.ts#cookieOf:identity:account:headers",
+        "kind": "input",
+        "labels": ["account"],
+        "sdk": true,
+        "source": "headers"
+      },
+      {
+        "at": "src/session.ts#signedIn",
+        "id": "src/session.ts#signedIn:party:account",
+        "kind": "input",
+        "labels": ["account"],
+        "name": "party",
+        "sdk": true,
+        "source": "cookies"
       }
     ],
     "v": 0

@@ -1,6 +1,6 @@
 /**
- * The shop's one page, as HTML. It holds no personal data: who is signed in is the customer
- * number of the session.
+ * The shop's one page, as HTML. The only personal data it holds is who is signed in: the
+ * customer number of the session, which is data of the declaration `account`.
  */
 import { SUGGESTIONS_SCRIPT, THEME_SCRIPT } from "./assets.ts";
 import { PRODUCTS } from "./features.ts";

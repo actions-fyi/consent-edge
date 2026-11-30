@@ -23,10 +23,11 @@ import { STATS_SCRIPT } from "./assets.ts";
 import {
   countView,
   features,
+  announce,
   featuresOfUser,
+  newSession,
   Recommender,
   SignInSchema,
-  startSession,
   ViewSchema,
 } from "./features.ts";
 import { homePage } from "./pages.ts";
@@ -34,6 +35,12 @@ import { sessionCookie, sessionEndCookie, signedIn } from "./session.ts";
 import { members, pageViews, sessions, wishlist } from "./stores.ts";
 
 export const app = new Hono();
+
+// Hono answers 500 for anything a handler throws. The SDK turns an input that does not fit its
+// schema into a 400 problem, so errors are passed on to it.
+app.onError((error) => {
+  throw error;
+});
 
 const recommender = new Recommender();
 
@@ -61,7 +68,8 @@ async function entitledFeatures(): Promise<Record<string, boolean>> {
   return Object.fromEntries(answers.map((answer) => [answer.feature, answer.entitled]));
 }
 
-// The home page. It reads no personal data, so it needs no consent.
+// The home page. It shows who is signed in, which is data of the required declaration
+// `account`, and nothing that needs consent.
 app.get("/", async (c) => {
   // Not declared in PRIVACY.md: the middleware strips this cookie and reports it.
   c.header("set-cookie", "legacy_tracker=1; Path=/; Max-Age=3600; SameSite=Lax");
@@ -77,8 +85,9 @@ app.get("/assets/stats.js", (c) =>
 app.post("/session", async (c) => {
   const form = await readBody("account", SignInSchema);
   const token = crypto.randomUUID();
-  const session = await startSession(form, token);
+  const session = await newSession(form, token);
   if (isRefused(session)) return respondRefused(session);
+  // Written for the party that asked: the visitor the middleware let through.
   const written = await sessions.insert({
     token: field(session, "token"),
     user_id: field(session, "user_id"),
@@ -87,6 +96,9 @@ app.post("/session", async (c) => {
     created_at: field(session, "created_at"),
   });
   if (isRefused(written)) return respondRefused(written);
+  // From here on the request is the customer's, and the middleware is told so.
+  const announced = await announce(form);
+  if (isRefused(announced)) return respondRefused(announced);
   return seeOther("/", sessionCookie(token, isSecure(c.req.url)));
 });
 

@@ -72,7 +72,8 @@ async function consentHeader(subject: string, entitled: string[]): Promise<strin
   );
 }
 
-const processed = (response: Response) => parseProcessed(response.headers.get(PROCESSED_HEADER));
+const processed = (response: Response) =>
+  parseProcessed(response.headers.get(PROCESSED_HEADER))?.declarations;
 
 test("the app serves its PRIVACY.md and its route map to the middleware", async () => {
   const privacy = await call(APP_WELL_KNOWN.privacy);
@@ -91,22 +92,26 @@ test("the app serves its PRIVACY.md and its route map to the middleware", async 
   const map = v.parse(RouteMapSchema, await (await call(APP_WELL_KNOWN.routeMap)).json());
   const route = (method: string, path: string) =>
     map.routes.find((entry) => entry.method === method && entry.path === path);
-  expect(route("GET", "/")).toMatchObject({ kind: "page", declarations: [] });
-  expect(route("POST", "/api/views")?.declarations).toEqual(["analytics"]);
+  // Every route lists `account`: the session is read on every request, and it is kept under
+  // that declaration (the `identity` option).
+  expect(route("GET", "/")).toMatchObject({ kind: "page", declarations: ["account"] });
+  expect(route("POST", "/api/views")?.declarations).toEqual(["account", "analytics"]);
   expect(route("GET", "/api/recommendations")?.declarations).toEqual([
+    "account",
     "analytics",
     "recommendations",
   ]);
   // A handler that reads no input but writes under a declaration belongs to it.
-  expect(route("POST", "/api/loyalty")?.declarations).toEqual(["loyalty"]);
+  expect(route("POST", "/api/loyalty")?.declarations).toEqual(["account", "loyalty"]);
 
   expect(await (await call(APP_WELL_KNOWN.identity)).json()).toEqual({ assertion: null });
 });
 
-test("the home page carries a script per declaration and processes nothing", async () => {
+test("the home page carries a script per declaration and processes only the account", async () => {
   const response = await call("/", { entitled: [] });
   expect(response.status).toBe(200);
-  expect(processed(response)).toEqual([]);
+  // It shows who is signed in: the customer number is data of `account`, and the page says so.
+  expect(processed(response)).toEqual(["account"]);
   const html = await response.text();
   expect(html).toContain('<script data-consentedge-declaration="preferences">');
   expect(html).toContain('<script src="/assets/stats.js">');
@@ -139,7 +144,7 @@ test("declaration code runs with consent and is refused without", async () => {
   });
   expect(counted.status).toBe(200);
   expect(await counted.json()).toEqual({ path: "/products/tea", known: true });
-  expect(processed(counted)).toEqual(["analytics"]);
+  expect(processed(counted)).toEqual(["account", "analytics"]);
 });
 
 test("the decorated method needs its own declaration and the one it depends on", async () => {
@@ -172,7 +177,9 @@ test("signing in starts a session and tells the middleware who it is for", async
   });
   expect(response.status).toBe(303);
   const cookie = response.headers.get("set-cookie") ?? "";
-  expect(cookie).toMatch(/^session=[0-9a-f-]{36}; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax; Secure$/);
+  expect(cookie).toMatch(
+    /^session=[0-9a-f-]{36}; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax; Secure$/,
+  );
   const session = cookie.split(";")[0] ?? "";
 
   // The identity assertion verifies against the app's published keys.
@@ -192,9 +199,9 @@ test("signing in starts a session and tells the middleware who it is for", async
   const identity = (await (
     await call(APP_WELL_KNOWN.identity, { headers: { cookie: session } })
   ).json()) as { assertion: string };
-  expect(await verifyIdentityAssertion(identity.assertion, jwks, { issuer: build.app })).toMatchObject(
-    { sbj: "person:example/c-1001" },
-  );
+  expect(
+    await verifyIdentityAssertion(identity.assertion, jwks, { issuer: build.app }),
+  ).toMatchObject({ sbj: "person:example/c-1001" });
 
   // Signing out ends the session and says that nobody is signed in.
   const out = await call("/session/end", { method: "POST", headers: { cookie: session } });
@@ -219,10 +226,10 @@ test("a member acts for the organisation without authority; a representative wit
   };
   expect(await signIn({ user: "c-2001", organisation: "o-77" })).toMatchObject({
     sub: "person:example/c-2001",
-    sbj: "organisation:example/o-77",
+    sbj: "org:example/o-77",
     auth: [],
   });
   expect(
     await signIn({ user: "c-2002", organisation: "o-77", representative: "yes" }),
-  ).toMatchObject({ sbj: "organisation:example/o-77", auth: ["consent.manage"] });
+  ).toMatchObject({ sbj: "org:example/o-77", auth: ["consent.manage"] });
 });

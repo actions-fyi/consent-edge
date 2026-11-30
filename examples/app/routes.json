@@ -1,30 +1,100 @@
 {
   "v": 0,
   "app": "example",
-  "graph": "sha256:5c842121fbefd5bfc2f6353b40efeeeeadd397f68da4bbafa0f082ae98f94ee5",
+  "graph": "sha256:156e99c020a6aed17514159005a6b790950e81ee330e7e5bde150b78b9088b56",
   "routes": [
     {
       "kind": "page",
       "method": "GET",
       "path": "/",
-      "inputs": [],
-      "declarations": []
+      "inputs": [
+        {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#signedIn:party:account",
+          "source": "cookies",
+          "name": "party",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account"]
     },
     {
       "kind": "api",
       "method": "POST",
       "path": "/api/loyalty",
-      "inputs": [],
-      "declarations": [
-        "loyalty"
-      ]
+      "inputs": [
+        {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#signedIn:party:account",
+          "source": "cookies",
+          "name": "party",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account", "loyalty"]
     },
     {
       "kind": "api",
       "method": "GET",
       "path": "/api/me",
-      "inputs": [],
-      "declarations": []
+      "inputs": [
+        {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#signedIn:party:account",
+          "source": "cookies",
+          "name": "party",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account"]
     },
     {
       "kind": "api",
@@ -32,17 +102,30 @@
       "path": "/api/preferences",
       "inputs": [
         {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
           "id": "src/routes.ts#app.get(/api/preferences):cookies:theme:preferences",
           "source": "cookies",
           "name": "theme",
-          "declarations": [
-            "preferences"
-          ]
+          "declarations": ["preferences"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
         }
       ],
-      "declarations": [
-        "preferences"
-      ]
+      "declarations": ["account", "preferences"]
     },
     {
       "kind": "api",
@@ -50,19 +133,30 @@
       "path": "/api/recommendations",
       "inputs": [
         {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
           "id": "src/routes.ts#app.get(/api/recommendations):query:seen:analytics",
           "source": "query",
           "name": "seen",
-          "declarations": [
-            "analytics",
-            "recommendations"
-          ]
+          "declarations": ["analytics", "recommendations"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
         }
       ],
-      "declarations": [
-        "analytics",
-        "recommendations"
-      ]
+      "declarations": ["account", "analytics", "recommendations"]
     },
     {
       "kind": "api",
@@ -70,17 +164,36 @@
       "path": "/api/team/wishlist",
       "inputs": [
         {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
           "id": "src/routes.ts#app.get(/api/team/wishlist):select:d1:DB.team_wishlist(item)",
           "source": "store",
           "name": "d1:DB.team_wishlist",
-          "declarations": [
-            "team"
-          ]
+          "declarations": ["team"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#signedIn:party:account",
+          "source": "cookies",
+          "name": "party",
+          "declarations": ["account"]
         }
       ],
-      "declarations": [
-        "team"
-      ]
+      "declarations": ["account", "team"]
     },
     {
       "kind": "api",
@@ -88,16 +201,35 @@
       "path": "/api/team/wishlist",
       "inputs": [
         {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
           "id": "src/routes.ts#app.post(/api/team/wishlist):body:team",
           "source": "body",
-          "declarations": [
-            "team"
-          ]
+          "declarations": ["team"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#signedIn:party:account",
+          "source": "cookies",
+          "name": "party",
+          "declarations": ["account"]
         }
       ],
-      "declarations": [
-        "team"
-      ]
+      "declarations": ["account", "team"]
     },
     {
       "kind": "api",
@@ -105,17 +237,30 @@
       "path": "/api/users/:id/features",
       "inputs": [
         {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
           "id": "src/routes.ts#app.get(/api/users/:id/features):params:id:account",
           "source": "params",
           "name": "id",
-          "declarations": [
-            "account"
-          ]
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
         }
       ],
-      "declarations": [
-        "account"
-      ]
+      "declarations": ["account"]
     },
     {
       "kind": "api",
@@ -123,31 +268,66 @@
       "path": "/api/views",
       "inputs": [
         {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
           "id": "src/routes.ts#app.post(/api/views):body:analytics",
           "source": "body",
-          "declarations": [
-            "analytics"
-          ]
+          "declarations": ["analytics"]
         },
         {
           "id": "src/routes.ts#app.post(/api/views):cookies:_stats_id:analytics",
           "source": "cookies",
           "name": "_stats_id",
-          "declarations": [
-            "analytics"
-          ]
+          "declarations": ["analytics"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#signedIn:party:account",
+          "source": "cookies",
+          "name": "party",
+          "declarations": ["account"]
         }
       ],
-      "declarations": [
-        "analytics"
-      ]
+      "declarations": ["account", "analytics"]
     },
     {
       "kind": "api",
       "method": "GET",
       "path": "/assets/stats.js",
-      "inputs": [],
-      "declarations": []
+      "inputs": [
+        {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account"]
     },
     {
       "kind": "api",
@@ -155,23 +335,60 @@
       "path": "/session",
       "inputs": [
         {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
           "id": "src/routes.ts#app.post(/session):body:account",
           "source": "body",
-          "declarations": [
-            "account"
-          ]
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
         }
       ],
-      "declarations": [
-        "account"
-      ]
+      "declarations": ["account"]
     },
     {
       "kind": "api",
       "method": "POST",
       "path": "/session/end",
-      "inputs": [],
-      "declarations": []
+      "inputs": [
+        {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#signedIn:party:account",
+          "source": "cookies",
+          "name": "party",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account"]
     }
   ]
 }

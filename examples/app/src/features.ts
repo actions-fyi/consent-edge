@@ -14,6 +14,7 @@ import {
   userConsentToFeature,
   type Features,
   type Labelled,
+  type SessionIdentity,
   type StepResult,
 } from "@consentedge/sdk";
 
@@ -53,25 +54,33 @@ export const SignInSchema = v.object({
 });
 type SignIn = v.InferOutput<typeof SignInSchema>;
 
-/**
- * Wrapper form. Starts a session: tells the SDK who is signed in from now on, and gives the row
- * for the `sessions` table.
- */
-export const startSession = declaration("account")((form: SignIn, token: string) => {
-  const organisation = form.organisation ? form.organisation : null;
-  const representative = organisation !== null && form.representative !== undefined;
-  identify(
-    organisation === null
-      ? { user: form.user }
-      : { user: form.user, organisation, authority: representative ? ["consent.manage"] : [] },
-  );
+/** Who a sign-in form names, as the SDK's session. */
+function identityOf(form: SignIn): SessionIdentity {
+  if (!form.organisation) return { user: form.user };
+  return {
+    user: form.user,
+    organisation: form.organisation,
+    // Only an authorised representative consents for the organisation.
+    authority: form.representative === undefined ? [] : ["consent.manage"],
+  };
+}
+
+/** Wrapper form. The row of the `sessions` table for a sign-in. */
+export const newSession = declaration("account")((form: SignIn, token: string) => {
+  const who = identityOf(form);
   return {
     token,
-    user_id: form.user,
-    organisation,
-    representative: representative ? 1 : 0,
+    user_id: who.user,
+    organisation: who.organisation ?? null,
+    representative: who.authority?.length ? 1 : 0,
     created_at: Date.now(),
   };
+});
+
+/** Wrapper form. Tells the SDK who is signed in from now on; it tells the middleware. */
+export const announce = declaration("account")((form: SignIn) => {
+  identify(identityOf(form));
+  return true;
 });
 
 /** A page view as the statistics script reports it. */

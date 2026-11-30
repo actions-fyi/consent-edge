@@ -2,8 +2,10 @@
  * The shop's own session: a random token in the cookie `session`, and a row in `sessions`.
  *
  * `readSession` is the `session` callback of the SDK. It is the one place that reads the request
- * and the database by itself. Handlers ask `signedIn()` instead, which reads the party the SDK
- * set for the request.
+ * and the database by itself. What it reads is kept under the declaration `account`: the app
+ * says so with the `identity` option, and the analyzer labels these reads with it. Handlers ask
+ * `signedIn()` instead, which reads the party the SDK set for the request; a request that does
+ * processes `account`.
  */
 import { parseSubject } from "@consentedge/schema";
 import { currentParty, type SessionIdentity } from "@consentedge/sdk";
@@ -39,7 +41,10 @@ function cookieOf(request: Request, name: string): string | null {
 }
 
 /** Who is signed in on this request, from the session cookie. `null` for nobody. */
-export async function readSession(db: D1Database, request: Request): Promise<SessionIdentity | null> {
+export async function readSession(
+  db: D1Database,
+  request: Request,
+): Promise<SessionIdentity | null> {
   const token = cookieOf(request, SESSION_COOKIE);
   if (token === null || token === "") return null;
   const row = await db

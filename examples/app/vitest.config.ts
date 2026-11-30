@@ -49,7 +49,14 @@ export default defineConfig({
           // tests, which sign consent headers as the middleware does.
           GATE_KEYS: JSON.stringify({
             keys: [
-              { kty: "OKP", crv: "Ed25519", x: gateKey.x, kid: gateKey.kid, alg: "EdDSA", use: "sig" },
+              {
+                kty: "OKP",
+                crv: "Ed25519",
+                x: gateKey.x,
+                kid: gateKey.kid,
+                alg: "EdDSA",
+                use: "sig",
+              },
             ],
           }),
           TEST_GATE_KEY: JSON.stringify(gateKey),

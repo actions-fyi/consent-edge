@@ -1,224 +1,308 @@
-# Example app: a shop integrated with consentedge
+# Example app: a shop behind consentedge
 
-A small Cloudflare Worker that shows the whole integration of an app with a consentedge
-deployment: declarations in the repository, the generated module, the SDK in the request paths,
-the endpoints core calls, and the background work. Use it as the template for your own app.
+A small Cloudflare Worker that shows the whole integration of an app with consentedge: the
+`PRIVACY.md` it owns, the files the CLI generates from it, and the SDK in its request paths. It
+runs behind the middleware (`workers/gate`), which serves the consent page and decides every
+request before the app sees it. Use it as the template for your own app.
 
-What the shop does:
+The end-to-end tests of the repository are here too: the app behind the real middleware and the
+real core, in a browser.
 
-| Feature          | Purpose            | Permitted by                              | What it shows                                           |
-| ---------------- | ------------------ | ----------------------------------------- | ------------------------------------------------------- |
-| Customer account | `shop/account`     | contract: the customer accepts the terms  | A required purpose; acceptance prompt at sign-in        |
-| Newsletter       | `shop/newsletter`  | consent                                   | An optional feature; deletion when consent is withdrawn |
-| Usage statistics | `shop/usage-stats` | legitimate interest                       | Runs until the customer objects                         |
-| Team notes       | `shop/team-notes`  | confidentiality terms the company accepts | An organisation's data; acceptance by its administrator |
+## What the shop declares
 
-The sign-in is a stub: `POST /sign-in` takes the user's word for who they are. Everything else is
-what a real app does.
+[`PRIVACY.md`](PRIVACY.md) is the policy. Each declaration is a block of it:
+
+| Declaration       | Kind                                    | What it shows                                                 |
+| ----------------- | --------------------------------------- | ------------------------------------------------------------- |
+| `account`         | required                                | The session cookie; sign-in                                   |
+| `preferences`     | optional, category `functionality`      | A cookie, a local-storage key and an inline script            |
+| `analytics`       | optional, the app's category `insights` | A script file, a host, cookie and storage patterns, retention |
+| `recommendations` | optional, depends on `analytics`        | A dependency; the decorator form                              |
+| `loyalty`         | optional, jurisdiction `EU, GB`         | A declaration that exists only in some places                 |
+| `team`            | optional, owned by the organisation     | Decided by an authorised representative for all members       |
+
+The text around the blocks uses a template variable (`{{controller.name}}`) and a conditional
+block by jurisdiction (`{{#if jurisdiction EU, GB}}`). consentedge fills both when it serves an
+approved version. The app never fills them, and no contact detail is in the repository.
 
 ## The integration, step by step
 
-### 1. Declare what the app does with data
-
-Everything under [`privacy/`](privacy) is the source: one file per purpose
-(`privacy/purposes/*.yaml`), the text shown to users for each (`privacy/sections/*.md`), where
-data rests (`privacy/stores.yaml`) and which capability needs which purposes
-(`privacy/features.yaml`). `consentedge init` writes a commented scaffold; the format is described
-in the README of `@consentedge/cli`.
-
-A purpose names its data items, what is done with each, how long they are kept, and the request
-paths that serve it:
-
-```yaml
-# privacy/purposes/newsletter.yaml
-class: personal
-owner: person
-instrument: consent
-optional: true
-revision: 1
-data:
-  contact.email: [use]
-  newsletter.topics: [collect, store, use]
-retention: P2Y
-routes:
-  - /newsletter
-section: sections/newsletter.md
-```
-
-### 2. Build the generated module
+### 1. Write `PRIVACY.md` and generate from it
 
 ```sh
-pnpm privacy:build     # consentedge build
+pnpm privacy:update   # consentedge update
+pnpm privacy:check    # consentedge check
 ```
 
-writes [`src/consentedge.generated.ts`](src/consentedge.generated.ts): the manifest compiled from
-`privacy/` and the text of every section. It is checked in. `consentedge build --check` fails when
-it is stale; `test-node/build.test.ts` runs that check with the tests, and the pull request
-workflow that `consentedge init` writes runs it in CI.
+`consentedge update` reads `PRIVACY.md` and the source code and writes three files, all checked
+in:
 
-### 3. Create the SDK
+| File                                                   | Content                                                   |
+| ------------------------------------------------------ | --------------------------------------------------------- |
+| [`consentedge.lock.json`](consentedge.lock.json)       | The data paths of the app as one graph                    |
+| [`routes.json`](routes.json)                           | The route map: each route and the declarations it reaches |
+| [`src/consentedge.build.ts`](src/consentedge.build.ts) | The module the SDK is given: declarations, policy, routes |
 
-[`src/consent.ts`](src/consent.ts) creates the SDK once per isolate from the generated module, the
-app's slug, core's URL, the app's signing key and the app's own D1 database. The SDK keeps its
-tables in that database (prefix `consentedge_`) and creates them itself.
+`consentedge check` fails when the data paths changed and the declarations did not, when a
+breaking change did not raise a revision, or when one of the three files is stale. `pnpm test`
+runs it. No command talks to a server.
 
-The SDK never touches the shop's tables. It calls back when data has to go or to be handed out:
+### 2. Wrap the Worker
 
-| Option          | Called when                                          | The shop's answer                             |
-| --------------- | ---------------------------------------------------- | --------------------------------------------- |
-| `deletion`      | a customer withdrew consent or objected              | Deletes what is kept only for that purpose    |
-| `retention`     | the scheduled sweep finds a purpose with a retention | Deletes what is older                         |
-| `stores`        | an export or erasure request arrives                 | Exports or erases a subject's rows, per store |
-| `deliverExport` | an export is ready                                   | Keeps it in D1 and returns a download link    |
+[`src/index.ts`](src/index.ts) is the whole setup: `withConsentedge` gets the build module, the
+app's D1 database, core's URL, the app's signing key, the site's origin, the session callback,
+the features and the stores. It serves `PRIVACY.md`, the route map, the identity path and the
+app's key set by itself, and states on every response which declarations the request processed.
 
-### 4. Ask at sign-in
+The Worker needs the `nodejs_compat` flag: the SDK carries the party of a request in an
+`AsyncLocalStorage`.
 
-[`POST /sign-in`](src/index.ts) returns the pending prompts with the session: `pendingPrompts`
-reads the shop's own database and lists what the customer has to be asked or shown.
+### 3. Say who is signed in
 
-| Prompt         | Meaning                                                            | The shop's route        |
-| -------------- | ------------------------------------------------------------------ | ----------------------- |
-| `acceptance`   | A document (terms) has to be accepted, for the first time or again | `POST /prompts/accept`  |
-| `consent`      | A breaking change made an earlier consent invalid: ask again       | `POST /prompts/consent` |
-| `announcement` | There is a new optional purpose; it stays off until switched on    | `POST /prompts/seen`    |
-| `notice`       | A document has to be shown; no answer is needed                    | `POST /prompts/seen`    |
+[`src/session.ts`](src/session.ts) holds the shop's own session: a random token in the cookie
+`session`. `readSession` is the SDK's `session` callback. It is the one place that reads the
+request by itself.
 
-A prompt carries the section text from the build, so the shop shows exactly the published words.
-An answer is recorded in the shop's database, takes effect at once and is sent to core in the
-background.
+At sign-in the handler calls `identify(...)`, inside declaration code. The SDK then adds the
+identity assertion to the response, and the middleware knows from the next request on who the
+party is. When the visitor made choices before, the middleware asks core to merge them into the
+account.
 
-### 5. Guard the features
+A session with an `organisation` makes the organisation the party. Only a representative
+(`authority: ["consent.manage"]`) is asked for the organisation's consent.
 
-Three checks, all answered from the shop's database, none of them calling core:
+### 4. Read inputs through the SDK, and tie code to declarations
 
-- **By declared route.** `ce.middleware({ subject })` lets a request through only if every purpose
-  whose `routes` cover the path is on for the signed-in person. The shop mounts it on `/account`,
-  `/newsletter` and `/page-views`.
-- **By feature.** `ce.guard(person, { feature: "team-notes" }, { org })` for the company's notes:
-  the check names the organisation the person acts within.
-- **Before storing.** `ce.store("d1:newsletter").write({ subject, items: ["newsletter.topics"] }, …)`
-  runs the statement only if the store and the data items are declared and one of their purposes
-  is on for the subject. `ce.filterInput` drops request fields the route is not declared to
-  collect (`PUT /account`).
+[`src/routes.ts`](src/routes.ts) reads every input with a label:
+`readBody("analytics", ViewSchema)`, `readCookie("preferences", "theme")`,
+`readQuery("analytics", "seen")`, `readParam("account", "id", …)`.
 
-A refused request gets a `403` problem document that names the purpose and the reason
-(`consent_missing`, `terms_not_accepted`, `consent_withdrawn`, …), never the subject.
-
-### 6. Link into the privacy centre
-
-`GET /privacy-centre` returns `ce.dashboardUrl(…)`: the URL of core's user dashboard with an
-identity token in its fragment, valid for five minutes and usable once. There the customer changes
-choices, objects, reads every version of every document, and asks for an export or for erasure.
-The token says who is signed in, for which organisation, and what the shop vouches they may do
-(`authority`). The shop asserts `terms.accept` together with an organisation only for the
-company's administrator, because core lets such a person accept documents for the company.
-
-### 7. Mount the endpoints core calls
+[`src/features.ts`](src/features.ts) has the code that works with the data, in both forms:
 
 ```ts
-app.all("/consentedge/*", (c) =>
-  consent(c.env).handler({ basePath: "/consentedge" })(c.req.raw, c.executionCtx),
-);
+// A wrapper of a plain function.
+export const countView = declaration("analytics")((view: View, browser: string | null) => ({
+  path: view.path,
+  known: browser !== null,
+}));
+
+// A decorator on a class method.
+export class Recommender {
+  @declaration("recommendations")
+  async suggest(
+    seen: Labelled<string | null, "analytics">,
+  ): StepResult<string[], "analytics" | "recommendations"> {
+    const path = open(seen);
+    return label(PRODUCTS.filter((product) => product.path !== path).map(({ name }) => name));
+  }
+}
 ```
 
-serves the webhooks (`sync.poke`, `policy.published`, `request.created`), `POST /export`,
-`POST /erase`, `GET /requests/{id}` and the app's public keys. The SDK verifies core's signature on
-every call. When core tells the shop that a customer withdrew consent in the privacy centre, the
-shop syncs, the feature is off, and the `deletion` callback of that purpose runs.
+Such code runs only for a party that is entitled to the declaration. Otherwise the result is a
+`Refused`, and `respondRefused` answers with the problem the middleware would give. A declaration
+ID that is not in `PRIVACY.md` does not compile.
 
-### 8. Run the background work
+Handlers do not check consent for the route. The middleware does that before it forwards.
 
-The `scheduled` handler calls `ce.scheduled()` every five minutes: it sends recorded events to
-core, syncs with it, runs deletions that are owed, fulfils export and erasure requests and reports
-them to core, and sweeps data past its retention. While core is unreachable all of this waits, and
-every request path keeps working.
+### 5. Keep labelled data in labelled stores
 
-### 9. Register the app at core
+[`src/stores.ts`](src/stores.ts) declares each table with the declaration of every column. A
+write is refused without consent. When a customer withdraws, and when a retention runs out, the
+SDK deletes by these labels: the shop has no deletion code. The end-to-end suite does not check
+that deletion behind the real middleware and core; the SDK's own tests do. The tables themselves
+are created by [`migrations/`](migrations).
 
-In core's admin dashboard, under Apps, register the app's slug with
+### 6. Leave features out up front
 
-- the key set URL: `https://<the app>/consentedge/.well-known/jwks.json`,
-- the base URL of its endpoints: `https://<the app>/consentedge`,
-- the repository and ref whose CI may submit its manifests.
+`consentToFeature("suggestions")` answers for the party of the request. The home page uses it to
+leave the list of suggestions out. `userConsentToFeature(user, feature)` answers for any customer
+by the shop's opaque ID, from the app's own copy of the records
+(`GET /api/users/:id/features`).
 
-Make the app's signing key with `node scripts/generate-key.mjs` and store it as the secret
-`APP_SIGNING_KEY`. Set `CORE_URL` and `PUBLIC_URL` in `wrangler.jsonc`, and `core:` in
-`privacy/consentedge.yaml`.
+### 7. Cookies, storage and scripts
 
-### 10. Change the declarations by pull request
+The app sets cookies and writes script tags as any app does ([`src/pages.ts`](src/pages.ts),
+[`src/assets.ts`](src/assets.ts)). The middleware lets through what a declaration the party
+consented to lists, by pattern. An inline script names its declaration with
+`data-consentedge-declaration`.
 
-Change `privacy/`, set `tier` in `privacy/consentedge.yaml` to what the change is (editorial,
-additive, breaking), run `pnpm privacy:build`, and open a pull request.
+The home page also sets a cookie (`legacy_tracker`) and loads a script
+(`cdn.undeclared.example`) that no declaration lists. The middleware removes both and reports
+them. They are there to show that.
 
-- `consentedge check` in the pull request compares with what core has published and fails when
-  the declared tier is too low, or when a breaking change did not raise the purpose's `revision`.
-- After the merge, `consentedge push` submits the manifest. Core creates pending policy versions.
-- The privacy contact approves them in the admin dashboard. At the effective date core publishes
-  them and tells the app.
-- At the next sign-in the customer gets the prompt the tier calls for: nothing for an editorial
-  change, an announcement for a new optional purpose, a new request for consent or acceptance
-  after a breaking change.
+### 8. Deploy
+
+1. Deploy core, and name the privacy contact in its admin dashboard.
+2. Make the app's signing key (an Ed25519 private JWK) and store it as the secret `SIGNING_KEY`.
+   Set `CORE_URL` and `SITE_ORIGIN` in `wrangler.jsonc`.
+3. Register the app in core's admin dashboard: its slug (`example`), its key set
+   (`https://<site>/.well-known/jwks.json`), the base URL of its endpoints
+   (`https://<site>/consentedge`) and the site's origin.
+4. Deploy the middleware on the site's routes with `APP=example` and `CORE_URL`.
+5. Open the site once. The middleware reads `PRIVACY.md` and hands it to core, which keeps it as
+   a pending version. The privacy contact approves it in the admin dashboard, with a value for
+   every template variable. From then on visitors are asked.
+
+### 9. Change the policy by pull request
+
+Change `PRIVACY.md` or the code, run `pnpm privacy:update`, and merge. After the deployment the
+middleware hands the new content to core. The version in force stays in force until the privacy
+contact approves the new one. Then every visitor is asked again.
+
+## What to know when you copy this
+
+- **Hono answers 500 for a thrown error.** The SDK turns an input that does not fit its schema
+  into a 400 problem, so `src/routes.ts` passes errors on with `app.onError`.
+- **Write the session before `identify`.** A write is checked for the party of the request. At
+  sign-in that is still the visitor the middleware let through; after `identify` it is the
+  customer, about whom the app may know nothing yet.
+- **The sign-in is a stub.** `POST /session` takes the customer number as given.
+- **The back-office route is open.** `GET /api/users/:id/features` shows the consent query. A
+  real app puts it behind its own authorisation.
 
 ## Routes
 
-| Route                        | What it does                                                               |
-| ---------------------------- | -------------------------------------------------------------------------- |
-| `POST /sign-in`              | Stub sign-in: `{ user, org?, orgAdmin? }`. Answers a token and the prompts |
-| `GET /prompts`               | The pending prompts                                                        |
-| `POST /prompts/consent`      | `{ purpose, granted }`: grant or withdraw consent                          |
-| `POST /prompts/accept`       | `{ document, for?: "me" \| "organisation" }`                               |
-| `POST /prompts/seen`         | `{ purposes?, documents? }`: announcements and notices shown               |
-| `GET /privacy-centre`        | The link into core's user dashboard                                        |
-| `GET /my-data`               | What the shop holds about the customer, and what is on                     |
-| `GET`, `PUT /account`        | The account (`shop/account`)                                               |
-| `GET`, `PUT /newsletter`     | Newsletter topics (`shop/newsletter`)                                      |
-| `POST /page-views`           | Counts a page view (`shop/usage-stats`)                                    |
-| `GET`, `POST /team/notes`    | The company's notes (`shop/team-notes`)                                    |
-| `GET /exports/:request?key=` | Download of a finished export                                              |
-| `/consentedge/*`             | What core calls                                                            |
+| Route                            | Declarations (beside `account`) | What it does                                  |
+| -------------------------------- | ------------------------------- | --------------------------------------------- |
+| `GET /`                          | none                            | The home page                                 |
+| `GET /assets/stats.js`           | none                            | The statistics script                         |
+| `POST /session`                  | none                            | Stub sign-in: `user`, `organisation?`         |
+| `POST /session/end`              | none                            | Sign-out                                      |
+| `GET /api/me`                    | none                            | Who is signed in; which features may run      |
+| `GET /api/preferences`           | `preferences`                   | The theme the browser keeps                   |
+| `POST /api/views`                | `analytics`                     | Counts a page view                            |
+| `GET /api/recommendations`       | `analytics`, `recommendations`  | Suggestions from the page the visitor opened  |
+| `POST /api/loyalty`              | `loyalty`                       | Joins the loyalty programme                   |
+| `GET`, `POST /api/team/wishlist` | `team`                          | The organisation's wish list                  |
+| `GET /api/users/:id/features`    | none                            | The consent state of a customer, by opaque ID |
 
-All routes but `/sign-in`, `/exports` and `/consentedge/*` want `Authorization: Bearer <token>`.
+Every route lists `account`, a required declaration: the session is read on every request, and
+the shop keeps it under `account` (the `identity` option in [`src/index.ts`](src/index.ts)). A
+request that shows or uses the customer number states `account` in `Consentedge-Processed`.
+
+Handlers do not check consent for the route. The middleware does that before it forwards.
+
+### 5. Keep labelled data in labelled stores
+
+[`src/stores.ts`](src/stores.ts) declares each table with the declaration of every column. A
+write is refused without consent. When a customer withdraws, and when a retention runs out, the
+SDK deletes by these labels: the shop has no deletion code. The end-to-end suite does not check
+that deletion behind the real middleware and core; the SDK's own tests do. The tables themselves
+are created by [`migrations/`](migrations).
+
+### 6. Leave features out up front
+
+`consentToFeature("suggestions")` answers for the party of the request. The home page uses it to
+leave the list of suggestions out. `userConsentToFeature(user, feature)` answers for any customer
+by the shop's opaque ID, from the app's own copy of the records
+(`GET /api/users/:id/features`).
+
+### 7. Cookies, storage and scripts
+
+The app sets cookies and writes script tags as any app does ([`src/pages.ts`](src/pages.ts),
+[`src/assets.ts`](src/assets.ts)). The middleware lets through what a declaration the party
+consented to lists, by pattern. An inline script names its declaration with
+`data-consentedge-declaration`.
+
+The home page also sets a cookie (`legacy_tracker`) and loads a script
+(`cdn.undeclared.example`) that no declaration lists. The middleware removes both and reports
+them. They are there to show that.
+
+### 8. Deploy
+
+1. Deploy core, and name the privacy contact in its admin dashboard.
+2. Make the app's signing key (an Ed25519 private JWK) and store it as the secret `SIGNING_KEY`.
+   Set `CORE_URL` and `SITE_ORIGIN` in `wrangler.jsonc`.
+3. Register the app in core's admin dashboard: its slug (`example`), its key set
+   (`https://<site>/.well-known/jwks.json`), the base URL of its endpoints
+   (`https://<site>/consentedge`) and the site's origin.
+4. Deploy the middleware on the site's routes with `APP=example` and `CORE_URL`.
+5. Open the site once. The middleware reads `PRIVACY.md` and hands it to core, which keeps it as
+   a pending version. The privacy contact approves it in the admin dashboard, with a value for
+   every template variable. From then on visitors are asked.
+
+### 9. Change the policy by pull request
+
+Change `PRIVACY.md` or the code, run `pnpm privacy:update`, and merge. After the deployment the
+middleware hands the new content to core. The version in force stays in force until the privacy
+contact approves the new one. Then every visitor is asked again.
+
+## What to know when you copy this
+
+- **Hono answers 500 for a thrown error.** The SDK turns an input that does not fit its schema
+  into a 400 problem, so `src/routes.ts` passes errors on with `app.onError`.
+- **Write the session before `identify`.** A write is checked for the party of the request. At
+  sign-in that is still the visitor the middleware let through; after `identify` it is the
+  customer, about whom the app may know nothing yet.
+- **The sign-in is a stub.** `POST /session` takes the customer number as given.
+- **The back-office route is open.** `GET /api/users/:id/features` shows the consent query. A
+  real app puts it behind its own authorisation.
+
+## Routes
+
+| Route                            | Declarations                   | What it does                                  |
+| -------------------------------- | ------------------------------ | --------------------------------------------- |
+| `GET /`                          | none                           | The home page                                 |
+| `GET /assets/stats.js`           | none                           | The statistics script                         |
+| `POST /session`                  | `account`                      | Stub sign-in: `user`, `organisation?`         |
+| `POST /session/end`              | none                           | Sign-out                                      |
+| `GET /api/me`                    | none                           | Who is signed in; which features may run      |
+| `GET /api/preferences`           | `preferences`                  | The theme the browser keeps                   |
+| `POST /api/views`                | `analytics`                    | Counts a page view                            |
+| `GET /api/recommendations`       | `analytics`, `recommendations` | Suggestions from the page the visitor opened  |
+| `POST /api/loyalty`              | `loyalty`                      | Joins the loyalty programme                   |
+| `GET`, `POST /api/team/wishlist` | `team`                         | The organisation's wish list                  |
+| `GET /api/users/:id/features`    | `account`                      | The consent state of a customer, by opaque ID |
 
 ## Commands
 
 ```sh
-pnpm dev             # wrangler dev; copy .dev.vars.example to .dev.vars first
-pnpm privacy:build   # consentedge build
+pnpm dev              # applies the migrations, then wrangler dev; needs SIGNING_KEY in .dev.vars
+pnpm privacy:update   # consentedge update, then formats the generated files
+pnpm privacy:check    # consentedge check
 pnpm typecheck
-pnpm test            # the Worker alone in workerd, and the build check
-pnpm test:e2e        # the whole system; see below
+pnpm test             # consentedge check, then the Worker alone in workerd
+pnpm test:e2e         # the whole system in a browser; see below
 ```
 
 ## Tests
 
-- `test/app.test.ts` runs the Worker in workerd with its real local D1 database and no core in
-  reach: what the shop answers before it has ever synced.
-- `test-node/build.test.ts` runs `consentedge build --check` and `consentedge check --no-base`.
-- `e2e/` is the end-to-end suite of the repository. It starts core and this app under
-  `wrangler dev` (real code in workerd, real local bindings, a fresh state directory per run),
-  copies this app into a temporary working copy, and drives everything from outside: the real
-  `consentedge` CLI as a process, the admin API, the shop's routes and core's user API. Only the
-  two identity providers (admin sign-in and CI) are played, by a small HTTP server that publishes
-  RS256 key sets and whose keys sign the tokens.
-  - `e2e/v1.test.ts`: a first publication and an editorial, an additive and a breaking change
-    from `check` and `push` to the prompt at sign-in; acceptance for a company; core stopped and
-    started again; withdrawal and objection in the privacy centre; record export, export request
-    and erasure requests.
-  - `e2e/deploy.test.ts`: core's deploy step refuses without a database ID and passes
-    `wrangler deploy --dry-run` with only `CONSENTEDGE_*` variables. Nothing is deployed.
+- [`test/app.test.ts`](test/app.test.ts) runs the Worker in workerd with its real local D1
+  database. There is no middleware and no core: the tests sign the consent header as the
+  middleware does.
+- [`e2e/`](e2e) starts core, the middleware and this app, each under `wrangler dev` with real
+  local bindings and fresh keys, and drives them with Playwright in Chromium and with the real
+  `consentedge` CLI. Only the admin sign-in is a stand-in (`e2e/support/idp.ts`). The app runs
+  from a working copy in a temporary directory, so a test can change `PRIVACY.md` and run the
+  CLI as a developer would.
 
-  The suite needs the ports 8797 to 8799 (`E2E_APP_CORE_PORT`, `E2E_APP_PORT`,
-  `E2E_APP_ISSUER_PORT` move them) and takes about a minute. `E2E_KEEP_STATE=1` keeps the state
-  directory with both Workers' logs.
+| File                 | What it covers                                                                            |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| `01-policy`          | `PRIVACY.md` observed, kept as a pending version, approved in the admin dashboard         |
+| `02-consent`         | The consent page: unselected boxes, the three buttons, proof and receipt stored in core   |
+| `03-enforcement`     | API requests with and without consent; the processed header; undeclared cookie and script |
+| `04-withdrawal`      | A withdrawal expires cookies and storage at once; no second question for a version        |
+| `05-identity`        | Merge at sign-in, the conflict prompt, the consent query, an organisation's declaration   |
+| `06-policy-change`   | A changed `PRIVACY.md`: the CLI, a pending version beside the one in force, asking again  |
+| `07-proof-and-drift` | The proof in the admin dashboard; a build deployed without the CLI reported as drift      |
+
+The suite uses the ports 8795 to 8798 (`E2E_CORE_PORT`, `E2E_IDP_PORT`, `E2E_SITE_PORT`,
+`E2E_APP_PORT` move them) and takes about three minutes. The visitor's place is fixed to Germany
+for the run. The middleware runs with `CACHE_SECONDS=2`, so a change at core is seen within
+seconds.
 
 ## Layout
 
-| Path                           | What                                                      |
-| ------------------------------ | --------------------------------------------------------- |
-| `privacy/`                     | The declarations and section texts                        |
-| `src/consentedge.generated.ts` | Built from `privacy/` by `consentedge build`. Do not edit |
-| `src/consent.ts`               | The SDK and its callbacks                                 |
-| `src/index.ts`                 | Routes and the scheduled handler                          |
-| `src/data.ts`                  | The shop's own tables                                     |
-| `src/session.ts`               | The sign-in stub                                          |
-| `scripts/generate-key.mjs`     | Makes a signing key                                       |
+| Path                            | What                                      |
+| ------------------------------- | ----------------------------------------- |
+| `PRIVACY.md`                    | The policy with its declarations          |
+| `consentedge.lock.json`         | Generated: the data graph                 |
+| `routes.json`                   | Generated: the route map                  |
+| `src/consentedge.build.ts`      | Generated: the build module               |
+| `src/index.ts`                  | `withConsentedge`                         |
+| `src/routes.ts`                 | The routes                                |
+| `src/features.ts`               | Declaration code, features, input schemas |
+| `src/stores.ts`                 | Labelled tables                           |
+| `src/session.ts`                | The shop's session                        |
+| `src/pages.ts`, `src/assets.ts` | The home page and its scripts             |
+| `migrations/`                   | The shop's own tables                     |

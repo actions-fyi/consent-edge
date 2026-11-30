@@ -114,6 +114,12 @@ importers:
       '@consentedge/cli':
         specifier: workspace:*
         version: link:../../packages/cli
+      '@consentedge/core':
+        specifier: workspace:*
+        version: link:../../workers/core
+      '@consentedge/gate':
+        specifier: workspace:*
+        version: link:../../workers/gate
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.63.0

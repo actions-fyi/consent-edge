@@ -16,6 +16,8 @@ export default withConsentedge<Env>(
     coreUrl: env.CORE_URL,
     signingKey: env.SIGNING_KEY,
     siteOrigin: env.SITE_ORIGIN,
+    // The session, and the customer number it leads to, are kept for the account.
+    identity: "account",
     session: (request) => readSession(env.DB, request),
     organisationOf: (user) => organisationOf(env.DB, user),
     features,
