@@ -1,12 +1,16 @@
 import { beforeEach, expect, test } from "vitest";
 import {
+  age,
   api,
+  call,
   choose,
+  core,
   coreState,
   html,
   Jar,
   jsonPage,
   origin,
+  originSeenAll,
   setUp,
   until,
   view,
@@ -116,13 +120,22 @@ test("files of the site that are neither pages nor endpoints are not reported as
   await origin({
     pages: {
       "/logo.svg": { headers: [["content-type", "image/svg+xml"]], body: "<svg/>" },
+      // What the SDK answers by itself, such as the app's key set: a document, but not from a
+      // handler of the app, so without the header.
+      "/.well-known/jwks.json": {
+        headers: [["content-type", "application/json"]],
+        body: '{"keys":[]}',
+      },
       "/marker": html("<p>x</p>", ""),
     },
   });
   await api("/logo.svg", { jar });
+  await api("/.well-known/jwks.json", { jar });
   await view("/marker", { jar });
   await driftAt("/marker");
-  expect((await coreState()).drift.filter((report) => report.path === "/logo.svg")).toEqual([]);
+  const reported = (await coreState()).drift.map((report) => report.path);
+  expect(reported).not.toContain("/logo.svg");
+  expect(reported).not.toContain("/.well-known/jwks.json");
 });
 
 test("Set-Cookie of the app is filtered by the party's entitlements, and findings are reported", async () => {
@@ -138,7 +151,14 @@ test("Set-Cookie of the app is filtered by the party's entitlements, and finding
           ["set-cookie", "_perf_id=77; Path=/; Domain=.site.test"],
           ["set-cookie", "tracker=zzz; Path=/"],
           ["set-cookie", "__Host-consentedge=forged; Path=/"],
-          ["set-cookie", "_perf_old=; Path=/; Max-Age=0"],
+          ["set-cookie", "_perf_old=; Path=/shop; Domain=site.test; Max-Age=0"],
+          ["set-cookie", "consentedge_tracker_uid=1; Path=/"],
+          // Values that look like a removal and set a cookie.
+          ["set-cookie", "t1=abc; Max-Age=0999999"],
+          ["set-cookie", "t2=abc; Max-Age=0; Max-Age=31536000"],
+          ["set-cookie", "t3=abc; Max-Age=0x"],
+          // A removal that carries a value: only the removal is passed on.
+          ["set-cookie", "t4=payload; Max-Age=3600; Max-Age=0; SameSite=None"],
         ],
         body: "{}",
       },
@@ -148,10 +168,11 @@ test("Set-Cookie of the app is filtered by the party's entitlements, and finding
   expect(answer.setCookies).toEqual([
     "session=abc; Path=/; HttpOnly",
     "nl_seen=1; Path=/",
-    // Removing a cookie is always allowed.
-    "_perf_old=; Path=/; Max-Age=0",
+    // Removing a cookie is always allowed. The middleware writes the removal itself.
+    "_perf_old=; Max-Age=0; Path=/shop; Domain=site.test; Secure",
+    "t4=; Max-Age=0; Secure",
   ]);
-  const findings = await findingsAt("/api/items/:id", 2);
+  const findings = await findingsAt("/api/items/:id", 6);
   expect(findings.toSorted((a, b) => (a.name ?? "").localeCompare(b.name ?? ""))).toMatchObject([
     {
       kind: "cookie",
@@ -163,6 +184,11 @@ test("Set-Cookie of the app is filtered by the party's entitlements, and finding
       where: { path: "/api/items/:id", source: "set_cookie" },
       count: 1,
     },
+    // A name that only starts like the middleware's cookies is no cookie of the middleware.
+    { kind: "cookie", decision: "unknown", name: "consentedge_tracker_uid" },
+    { kind: "cookie", decision: "unknown", name: "t1" },
+    { kind: "cookie", decision: "unknown", name: "t2" },
+    { kind: "cookie", decision: "unknown", name: "t3" },
     { kind: "cookie", decision: "unknown", name: "tracker", where: { source: "set_cookie" } },
   ]);
   // A finding names no value.
@@ -299,7 +325,11 @@ test("the Content-Security-Policy follows the consent state and is report-only b
 test("a site switched to enforcing sends the enforcing header", async () => {
   await newsletterOnly();
   await shop();
-  const page = await view("/", { jar, vars: { CSP_MODE: "enforce" } });
+  // The switch is in core's dashboard. The middleware reads the site's settings from core.
+  await core({ settings: { cspMode: "enforce" } });
+  await age();
+  await view("/", { jar });
+  const page = await view("/", { jar });
   expect(page.headers.get("content-security-policy-report-only")).toBeNull();
   expect(page.headers.get("content-security-policy")).toContain("script-src 'self' 'nonce-");
 });
@@ -313,8 +343,10 @@ test("the page script is injected first, with the patterns the party is entitled
   expect(page.text.indexOf("gate.js")).toBeLessThan(page.text.indexOf("/app.js"));
   const config = /data-consentedge="([^"]+)"/.exec(first ?? "")?.[1] ?? "";
   expect(JSON.parse(config.replaceAll("&quot;", '"'))).toEqual({
-    a: [["__Host-consentedge*", "consentedge*", "nl_*", "session", "theme"], ["ui.*"]],
-    x: [[], []],
+    // The middleware's own cookies are in no list: no script writes them.
+    a: [["nl_*", "session", "theme"], ["ui.*"]],
+    // The patterns of every declaration the party is not entitled to.
+    x: [["_heat", "_perf_*", "offers", "team"], ["perf.*"]],
     r: "/.well-known/consentedge/report",
     p: "/",
   });
@@ -367,4 +399,73 @@ test("a redirect of the app is passed on, with the site's own origin", async () 
   const answer = await view("/old", { jar });
   expect(answer.status).toBe(302);
   expect(answer.headers.get("location")).toBe("https://site.test/new?x=1");
+});
+
+test("on a route the map does not know, what was processed is held against the entitlements", async () => {
+  await newsletterOnly();
+  await origin({
+    pages: { "/hidden": jsonPage({}, "performance-tracking, Not An ID, newsletter") },
+  });
+  expect((await api("/hidden", { jar })).status).toBe(200);
+  const drift = await until(async () => {
+    const reports = (await coreState()).drift.filter((report) => report.path === "/hidden");
+    return reports.length >= 3 && reports;
+  }, "drift at /hidden");
+  const byKind = Object.fromEntries(drift.map((report) => [report.kind, report.declarations]));
+  expect(byKind).toEqual({
+    // The report says what the unmapped route processed.
+    route_unmapped: ["newsletter", "performance-tracking"],
+    processed_not_entitled: ["performance-tracking"],
+    // An entry that is no declaration ID is drift of its own. The entry is not repeated.
+    processed_invalid: ["newsletter", "performance-tracking"],
+  });
+  expect(JSON.stringify(drift)).not.toContain("Not An ID");
+});
+
+test("an app that serves no route map is reported: nothing is validated before forwarding", async () => {
+  await setUp({ routes: false });
+  await origin({ pages: { "/api/stats": jsonPage({}, "") } });
+  // Without a map the request cannot be refused.
+  expect((await api("/api/stats")).status).toBe(200);
+  const [missing] = await driftAt("/.well-known/consentedge/routes.json");
+  expect(missing).toMatchObject({ kind: "route_map_missing", method: "GET", declarations: [] });
+});
+
+test("the documents the app serves for the middleware set no cookies and carry no contract header", async () => {
+  await newsletterOnly();
+  await origin({
+    pages: {
+      "/.well-known/consentedge/PRIVACY.md": { body: "unused" },
+    },
+  });
+  jar.cookies.set("tracker", "1");
+  for (const path of [
+    "/.well-known/consentedge/PRIVACY.md",
+    "/.well-known/consentedge/routes.json",
+    "/.well-known/consentedge/identity",
+  ]) {
+    const answer = await api(path, { jar, headers: { "Consentedge-Consent": "forged" } });
+    expect(answer.status, path).toBe(200);
+    expect(answer.setCookies, path).toEqual([]);
+    expect(answer.headers.get("Consentedge-Identity"), path).toBeNull();
+    expect(answer.headers.get("Consentedge-Processed"), path).toBeNull();
+  }
+  const seen = (await originSeenAll()).filter((request) =>
+    request.path.startsWith("/.well-known/consentedge/"),
+  );
+  for (const request of seen) {
+    expect(request.headers["consentedge-consent"]).toBeUndefined();
+    // No cookie of the middleware and no cookie the party may not send reaches the app.
+    expect(request.headers["cookie"] ?? "").not.toMatch(/consentedge|tracker/);
+    if (!request.path.endsWith("/identity")) expect(request.headers["cookie"]).toBeUndefined();
+  }
+});
+
+test("a protocol switch is passed on with its headers filtered", async () => {
+  await newsletterOnly();
+  const answer = await call("/socket", { jar, headers: { upgrade: "websocket" } });
+  expect(answer.status).toBe(101);
+  expect(answer.setCookies).toEqual(["session=s1; Path=/"]);
+  expect(answer.headers.get("Consentedge-Identity")).toBeNull();
+  expect(answer.headers.get("Consentedge-Processed")).toBeNull();
 });

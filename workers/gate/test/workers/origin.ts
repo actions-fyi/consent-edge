@@ -43,10 +43,19 @@ interface State {
   seen: Seen[];
   /** How long an assertion lasts, in seconds. */
   assertionSeconds: number;
+  /** The site the assertions are made for. */
+  audience: string;
 }
 
 function fresh(): State {
-  return { privacy: null, routes: null, pages: {}, seen: [], assertionSeconds: 240 };
+  return {
+    privacy: null,
+    routes: null,
+    pages: {},
+    seen: [],
+    assertionSeconds: 240,
+    audience: "https://site.test",
+  };
 }
 
 let state = fresh();
@@ -70,6 +79,7 @@ async function assertionFor(env: OriginEnv, session: string): Promise<string | n
   return signIdentityAssertion(
     {
       iss: env.APP,
+      aud: state.audience,
       sub: person,
       sbj: org ? `org:${env.APP}/${org[1]}` : person,
       auth,
@@ -95,6 +105,7 @@ export default {
       if (body.routes !== undefined) state.routes = body.routes;
       if (body.pages) Object.assign(state.pages, body.pages);
       if (body.assertionSeconds !== undefined) state.assertionSeconds = body.assertionSeconds;
+      if (body.audience !== undefined) state.audience = body.audience;
       return new Response(null, { status: 204 });
     }
     if (path === "/__seen") return Response.json(state.seen);
@@ -151,6 +162,21 @@ export default {
           ["content-type", "text/plain"],
           ["set-cookie", "session=; Path=/; Max-Age=0"],
           [IDENTITY_HEADER, IDENTITY_NONE],
+        ],
+      });
+    }
+    if (path === "/socket" && request.headers.get("upgrade") === "websocket") {
+      const pair = new WebSocketPair();
+      pair[1].accept();
+      pair[1].send("hello");
+      return new Response(null, {
+        status: 101,
+        webSocket: pair[0],
+        headers: [
+          ["set-cookie", "tracker=zzz; Path=/"],
+          ["set-cookie", "session=s1; Path=/"],
+          [IDENTITY_HEADER, IDENTITY_NONE],
+          ["Consentedge-Processed", "account"],
         ],
       });
     }

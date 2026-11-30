@@ -2,10 +2,10 @@
  * The deployment settings policies are approved and served with: the privacy contact, the
  * template variable values and the rights sections (protocol §4, §6).
  */
-import { matchesJurisdiction } from "@consentedge/schema";
-import type { RightsSection } from "@consentedge/schema";
+import { rightsVariablesOf } from "@consentedge/schema";
+import type { SiteSettings } from "@consentedge/schema";
 import type { AdminCaller } from "../env.ts";
-import type { AppRecord, RightsSectionSetting, SettingsStore } from "../store/index.ts";
+import type { AppRecord, SettingsStore } from "../store/index.ts";
 import type { Settings } from "./settings-types.ts";
 
 export type { Settings } from "./settings-types.ts";
@@ -41,6 +41,17 @@ export function isContact(contact: string | null, admin: AdminCaller): boolean {
   return admin.kind === "email" && admin.identity === contact.trim().toLowerCase();
 }
 
+/**
+ * True when two contacts name the same identity, as {@link isContact} compares them: an email
+ * address without case, a `sub:` subject exactly. A subject that differs only in case is another
+ * identity, so it is not "the same contact written differently".
+ */
+export function sameContact(a: string, b: string): boolean {
+  const [left, right] = [a.trim(), b.trim()];
+  if (left.startsWith("sub:") || right.startsWith("sub:")) return left === right;
+  return left.toLowerCase() === right.toLowerCase();
+}
+
 /** How the contact names an administrator: the form {@link isContact} compares with. */
 export function contactOf(admin: AdminCaller): string {
   return admin.kind === "sub" ? `sub:${admin.identity}` : admin.identity;
@@ -58,18 +69,18 @@ export function variablesFor(
 }
 
 /**
- * The rights hook of `renderPolicy` (protocol §4) from the deployment's rights sections: the
- * first section whose jurisdiction covers the visitor's and whose locale fits the policy's. A
- * section's locale fits when it is the policy's, or its language, or when the section has none.
+ * The settings of an app's site as the middleware reads them (protocol §11, "Site settings"):
+ * what the site form of the admin dashboard holds, and the deployment's rights sections.
  */
-export function rightsHook(sections: readonly RightsSectionSetting[]): RightsSection {
-  return (jurisdiction, locale) => {
-    const language = locale.split("-")[0];
-    const section = sections.find(
-      (entry) =>
-        (entry.locale === null || entry.locale === locale || entry.locale === language) &&
-        matchesJurisdiction(entry.jurisdiction, jurisdiction),
-    );
-    return section?.markdown ?? null;
+export function siteSettingsOf(
+  settings: Pick<Settings, "rightsSections" | "variables">,
+  app: Pick<AppRecord, "validity" | "cspMode" | "regionRules">,
+): SiteSettings {
+  return {
+    validity: app.validity,
+    cspMode: app.cspMode,
+    regionRules: app.regionRules,
+    rightsSections: settings.rightsSections,
+    rightsVariables: rightsVariablesOf(settings.rightsSections, settings.variables).variables,
   };
 }

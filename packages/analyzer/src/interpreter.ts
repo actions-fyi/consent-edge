@@ -15,6 +15,7 @@ import {
   ROUTER_METHODS,
   ROUTER_MODULE,
   SDK_INPUTS,
+  SDK_PLAIN,
   SDK_MODULE,
   SDK_STORES,
   STORE_READS,
@@ -64,7 +65,14 @@ export function mergeEffects(into: Effects, from: Effects): void {
 
 /** Something in the project the analysis cannot work with. */
 export interface AnalyzerProblem {
-  code: "route_not_literal" | "unsupported_route" | "no_entry";
+  code:
+    | "route_not_literal"
+    | "unsupported_route"
+    | "no_entry"
+    /** A function that calls the SDK or reads around it, and that no entry was seen to reach. */
+    | "unreached_code"
+    /** A route whose handler is no function the analysis can follow. */
+    | "route_without_handler";
   /** Path relative to the project root, with forward slashes. */
   file: string;
   line: number;
@@ -77,8 +85,20 @@ export interface WrappedHandlers {
   fetch?: Value;
   queue?: Value;
   scheduled?: Value;
+  /**
+   * The functions the app gives the SDK in its options (the first argument): the SDK calls them,
+   * so they are code of the app that runs. By option name.
+   */
+  options: ReadonlyMap<string, Value>;
+  /** The `identity` option: the declaration a party's identity is kept under, if it is a literal. */
+  identity?: string | undefined;
   site: ts.Node;
 }
+
+/** The options of `withConsentedge` whose functions the SDK calls while it answers a request. */
+export const REQUEST_OPTIONS = ["session", "organisationOf", "onError"] as const;
+/** The options whose functions the SDK calls in its maintenance run. */
+export const MAINTENANCE_OPTIONS = ["deliverExport"] as const;
 
 interface Step {
   handle: string;
@@ -93,6 +113,11 @@ interface Frame {
   step: Step | undefined;
   returns: Value;
   effects: Effects;
+  /**
+   * Set while the app's session callback is followed: the declaration the app keeps identities
+   * under. What the callback reads by itself is read for the SDK and carries that label.
+   */
+  identity?: string | undefined;
 }
 
 const EXTERNAL = value({ external: true });
@@ -120,6 +145,40 @@ const ROUTER_REQUEST: Readonly<Record<string, InputSource>> = {
   header: "headers",
   param: "params",
 };
+
+/**
+ * The `identity` option in the first argument of `withConsentedge`, when it is a string literal:
+ * in the options object, or in the object a function of `env` returns.
+ */
+function identityOption(argument: ts.Expression): string | undefined {
+  let options: ts.Expression | undefined = skip(argument);
+  if (ts.isArrowFunction(options) || ts.isFunctionExpression(options)) {
+    const body: ts.ConciseBody = options.body;
+    if (ts.isBlock(body)) {
+      const returned = body.statements.find(ts.isReturnStatement)?.expression;
+      options = returned ? skip(returned) : undefined;
+    } else {
+      options = skip(body);
+    }
+  }
+  if (!options || !ts.isObjectLiteralExpression(options)) return undefined;
+  for (const member of options.properties) {
+    if (ts.isPropertyAssignment(member) && memberName(member.name) === "identity") {
+      return literal(member.initializer);
+    }
+  }
+  return undefined;
+}
+
+/** Whether reading the member `name` of a raw value of `kind` is a read around the SDK. */
+function readsRaw(kind: RawKind, name: string): boolean {
+  if (kind === "request") return REQUEST_BODY.has(name) || name === "headers" || name === "url";
+  if (kind === "context") return name === "req" || name === "env";
+  if (kind === "router-request") return Object.hasOwn(ROUTER_REQUEST, name) || name === "raw";
+  if (kind === "env") return true;
+  if (kind === "batch") return name === "body" || name === "messages";
+  return ["searchParams", "search", "href"].includes(name);
+}
 
 function skip(node: ts.Expression): ts.Expression {
   let current = node;
@@ -171,6 +230,10 @@ export class Interpreter {
   readonly #escaped = new Map<ts.Node, Value>();
   readonly #returns = new Map<Fn, Value>();
   readonly #cache = new Map<string, { returns: Value; effects: Effects }>();
+  /** The `identity` option of the app's `withConsentedge`, once it was read. */
+  #identity: string | undefined;
+  /** Every function whose body was followed at least once. */
+  readonly #followed = new Set<Fn>();
   #frames = 0;
 
   /** `reach` gives a declaration and everything it depends on, directly or through others. */
@@ -192,10 +255,17 @@ export class Interpreter {
 
   /**
    * Follows the functions of `handler` as one entry, with the given arguments; parameters beyond
-   * them get `fill`. Returns what was found.
+   * them get `fill`. Returns what was found. With `options.identity`, the handler is the app's
+   * session callback: what it reads by itself is labelled with that declaration.
    */
-  run(handler: Value, args: readonly Value[], fill: Value = EMPTY): Effects {
+  run(
+    handler: Value,
+    args: readonly Value[],
+    fill: Value = EMPTY,
+    options: { identity?: string | undefined } = {},
+  ): Effects {
     const frame = this.#push(undefined, new Map(), undefined);
+    frame.identity = options.identity;
     for (const fn of handler.fns) this.#invoke(fn, args, fill);
     this.#stack.pop();
     return frame.effects;
@@ -473,11 +543,17 @@ export class Interpreter {
     if (ts.isElementAccessExpression(node)) {
       const receiver = this.#eval(node.expression);
       const key = literal(node.argumentExpression);
-      if (key !== undefined) return this.#member(receiver, key, node, node.argumentExpression);
+      // An element of a list of functions may be any of them: `handlers[0]`.
+      const element = value({ fns: receiver.fns });
+      if (key !== undefined) {
+        const member = this.#member(receiver, key, node, node.argumentExpression);
+        return /^\d+$/.test(key) ? union(member, element) : member;
+      }
       this.#eval(node.argumentExpression);
       return union(
         receiver.raw.has("env") ? this.#rawMember(new Set(["env"]), "*", node) : EMPTY,
         value({ nodes: receiver.nodes, raw: receiver.raw, external: receiver.external }),
+        element,
       );
     }
     if (ts.isObjectLiteralExpression(node)) return this.#object(node);
@@ -568,6 +644,19 @@ export class Interpreter {
       if (initial && (ts.isArrowFunction(initial) || ts.isFunctionExpression(initial))) {
         return union(raw, value({ fns: [{ node: initial }] }));
       }
+      // Reading a property that has a getter runs the getter.
+      if (ts.isGetAccessorDeclaration(declaration) && declaration.body) {
+        return union(raw, this.#invoke(this.#functionRef(declaration), []));
+      }
+      // A function or a variable of a module of the project, reached through the module's
+      // namespace: `import * as m` and `await import("./m.ts")` alike.
+      if (
+        (ts.isFunctionDeclaration(declaration) || ts.isVariableDeclaration(declaration)) &&
+        !enclosingFunction(declaration)
+      ) {
+        const symbol = this.#symbol(nameNode);
+        if (symbol) return union(raw, this.#symbolValue(symbol));
+      }
     }
     return union(
       raw,
@@ -580,14 +669,20 @@ export class Interpreter {
   // ---------------------------------------------------------------------------------------------
 
   #rawInput(site: ts.Node, source: InputSource, name?: string): Value {
+    // The session callback reads for the SDK: its inputs belong to the identity declaration.
+    const identity = this.#stack.findLast((frame) => frame.identity !== undefined)?.identity;
     const handle = this.#node(site, {
       kind: "input",
-      key: ["raw", source, ...(name === undefined ? [] : [name])].join(":"),
-      labels: [],
+      key: [
+        identity === undefined ? "raw" : `identity:${identity}`,
+        source,
+        ...(name === undefined ? [] : [name]),
+      ].join(":"),
+      labels: identity === undefined ? [] : [identity],
       source,
       name,
-      sdk: false,
-      opaque: "Read around the SDK: the data has no label",
+      sdk: identity !== undefined,
+      ...(identity === undefined ? { opaque: "Read around the SDK: the data has no label" } : {}),
     });
     this.#frame().effects.inputs.add(handle);
     return ofNodes(handle);
@@ -739,6 +834,17 @@ export class Interpreter {
       this.routers.push(router);
       return value({ routers: [router] });
     }
+    // A class of the project: `new` runs its constructor.
+    const declared = ts.isIdentifier(skip(node.expression))
+      ? this.#declarationOf(skip(node.expression))
+      : undefined;
+    if (declared && ts.isClassLike(declared)) {
+      for (const member of declared.members) {
+        if (ts.isConstructorDeclaration(member) && member.body) {
+          this.#invoke({ node: member }, args);
+        }
+      }
+    }
     const raw = new Set<RawKind>();
     for (const arg of args) {
       for (const kind of arg.raw) if (kind === "url" || kind === "request") raw.add(kind);
@@ -844,6 +950,7 @@ export class Interpreter {
       return cached.returns;
     }
 
+    this.#followed.add(fn);
     const frame = this.#push(fn, new Map(), step);
     for (const [index, parameter] of fn.parameters.entries()) {
       let bound = params[index] ?? EMPTY;
@@ -934,7 +1041,13 @@ export class Interpreter {
         return union(...(args[1]?.fns ?? []).map((fn) => this.#invoke(fn, [])));
       case "withConsentedge": {
         const handlers = args[1]?.props;
-        const wrapped: WrappedHandlers = { site: node };
+        const identity = node.arguments[0] ? identityOption(node.arguments[0]) : undefined;
+        const wrapped: WrappedHandlers = {
+          site: node,
+          options: this.#options(args[0] ?? EMPTY),
+          identity,
+        };
+        this.#identity ??= identity;
         for (const kind of ["fetch", "queue", "scheduled"] as const) {
           const handler = handlers?.get(kind);
           if (handler) wrapped[kind] = handler;
@@ -942,10 +1055,152 @@ export class Interpreter {
         this.wrapped.push(wrapped);
         return EMPTY;
       }
+      case "currentParty": {
+        // The party's IDs are data of the declaration the app keeps identities under.
+        if (this.#identity === undefined) return EMPTY;
+        const handle = this.#node(node, {
+          kind: "input",
+          key: `party:${this.#identity}`,
+          labels: [this.#identity],
+          source: "cookies",
+          name: "party",
+          sdk: true,
+        });
+        frame.effects.inputs.add(handle);
+        // The entry that asks for the party processes that declaration. The IDs are not
+        // followed further as data: the one call site is shared by every route that asks, and
+        // a node per site would tie every such route to whatever any of them does with the ID.
+        return EMPTY;
+      }
       default:
-        // Not a data path: the consent query, the party, the log, a refusal.
+        // Not a data path: the consent query, the log, a refusal.
         return EMPTY;
     }
+  }
+
+  /**
+   * The functions among the options an app gives `withConsentedge`. The first argument is the
+   * options, or a function of `env` that returns them. That function only configures the SDK:
+   * it is followed with a plain `env`, so that handing a binding to the SDK is no read around
+   * it. Afterwards its `env` is the Worker's, so that what an option's function reads from it,
+   * when the SDK calls that function, is seen as what it is.
+   */
+  #options(first: Value): ReadonlyMap<string, Value> {
+    let options = first;
+    for (const factory of first.fns) {
+      options = union(options, this.#invoke(factory, []));
+      for (const parameter of factory.node.parameters) {
+        this.#bind(parameter.name, rawValue("env"), this.#escaped);
+      }
+    }
+    const found = new Map<string, Value>();
+    for (const name of [...REQUEST_OPTIONS, ...MAINTENANCE_OPTIONS]) {
+      const option = options.props?.get(name);
+      if (option && option.fns.length > 0) found.set(name, option);
+    }
+    return found;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // What no entry reached
+  // ---------------------------------------------------------------------------------------------
+
+  /** The kinds of raw value a parameter stands for, by its type, or else by its name. */
+  #probe(parameter: ts.ParameterDeclaration): RawKind[] {
+    if (!ts.isIdentifier(parameter.name)) return [];
+    const type = this.#checker.typeToString(this.#checker.getTypeAtLocation(parameter.name));
+    const name = parameter.name.text;
+    const untyped = type === "any" || type === "unknown";
+    const kinds: RawKind[] = [];
+    if (/\bRequest\b/.test(type) || (untyped && /^(request|req)$/.test(name)))
+      kinds.push("request");
+    if (/\bEnv\b/.test(type) || name === "env") kinds.push("env");
+    if (/\bContext\b/.test(type) || (untyped && /^(c|context)$/.test(name))) kinds.push("context");
+    if (/\bMessageBatch\b/.test(type) || (untyped && name === "batch")) kinds.push("batch");
+    return kinds;
+  }
+
+  /** What an unfollowed function does that would be a data path; `undefined` for nothing. */
+  #matters(fn: Fn): string | undefined {
+    const probes = new Map<ts.Node, RawKind[]>();
+    const note = (parameters: readonly ts.ParameterDeclaration[]): void => {
+      for (const parameter of parameters) probes.set(parameter, this.#probe(parameter));
+    };
+    let found: string | undefined;
+    const visit = (node: ts.Node): void => {
+      if (found !== undefined || ts.isTypeNode(node)) return;
+      if (ts.isFunctionLike(node) && "body" in node) {
+        // A nested function that was followed is in the graph already.
+        if (this.#followed.has(node as Fn)) return;
+        note(node.parameters);
+      }
+      if (ts.isCallExpression(node)) {
+        const callee = skip(node.expression);
+        const sdk = this.#sdkName(callee);
+        const object = ts.isPropertyAccessExpression(callee) ? skip(callee.expression) : undefined;
+        if (sdk !== undefined && !(SDK_PLAIN as readonly string[]).includes(sdk)) {
+          found = `calls ${sdk} of the SDK`;
+        } else if (
+          ts.isIdentifier(callee) &&
+          callee.text === "fetch" &&
+          !this.#declarationOf(callee)
+        ) {
+          found = "calls fetch";
+        } else if (object && ts.isIdentifier(object) && !this.#declarationOf(object)) {
+          const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
+          if (object.text === "console") found = "writes to the console";
+          if (["globalThis", "self"].includes(object.text) && name === "fetch")
+            found = "calls fetch";
+        } else if (object && ts.isIdentifier(object) && this.#lookup(object).stores.length > 0) {
+          found = "uses a store of the SDK";
+        }
+      }
+      if (ts.isPropertyAccessExpression(node)) {
+        const object = skip(node.expression);
+        const declaration = ts.isIdentifier(object) ? this.#declarationOf(object) : undefined;
+        const kinds = declaration ? (probes.get(declaration) ?? []) : [];
+        if (kinds.some((kind) => readsRaw(kind, node.name.text))) {
+          found = "reads the request or the environment by itself";
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    note(fn.parameters);
+    if (fn.body) visit(fn.body);
+    return found;
+  }
+
+  /**
+   * The safety net of the analysis (protocol §13, "Validity": every path is in the graph). Call
+   * it after every entry was followed. It goes through every function of the project that no
+   * entry was seen to reach. One that calls the SDK, uses one of its stores, reads the request
+   * or the environment, calls `fetch` or writes to the console has data paths the graph does
+   * not hold: that is a problem, whatever the reason the analysis did not get there. A function
+   * that does none of these is left alone.
+   */
+  unreached(): void {
+    // Looking a name up needs a frame; nothing is followed here.
+    this.#push(undefined, new Map(), undefined);
+    const visit = (node: ts.Node): void => {
+      if (ts.isFunctionLike(node) && "body" in node && (node as Fn).body) {
+        const fn = node as Fn;
+        if (!this.#followed.has(fn)) {
+          const what = this.#matters(fn);
+          if (what !== undefined) {
+            this.#problem(
+              fn,
+              "unreached_code",
+              `This function ${what}, and the analysis found no entry that reaches it: its data paths are not in the graph. Call it from a handler the analysis can follow, or remove it`,
+            );
+            // What is nested in it is part of the same finding.
+            return;
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    for (const file of this.#project.files) visit(file);
+    this.#stack.pop();
   }
 
   /** `outbound(url, init)` inside declaration code: an output to the host and an input from it. */

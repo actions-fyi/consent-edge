@@ -307,6 +307,7 @@ const PROOF = {
   activation: "pointer",
   landing: { x: 312, y: 905 },
   pressedAt: 871,
+  page: "0123456789abcdef0123456789abcdef",
 } as const;
 
 test("the replay draws the button within its boundaries, its text and the landing point", () => {

@@ -100,9 +100,10 @@ test("policy versions are numbered once, never change their content and move by 
   };
   expect(await store.approvePolicy("app-a", 1, approval)).toBe(true);
   expect(await store.approvePolicy("app-a", 1, approval)).toBe(false);
-  expect(await store.rejectPolicy("app-a", 1, "x", at())).toBe(false);
   expect(await store.enforcePolicy("app-a", 1, at())).toBe(true);
   expect(await store.enforcePolicy("app-a", 1, at())).toBe(false);
+  // A version in force is not rejected; a pending or an approved one that still waits can be.
+  expect(await store.rejectPolicy("app-a", 1, "x", at())).toBe(false);
   expect((await store.policyInForce("app-a"))?.version).toMatchObject({
     number: 1,
     state: "in_force",

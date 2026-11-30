@@ -133,7 +133,9 @@ app's server records origin `app`, the middleware origin `gate`. `screen()` in
   of the version in force and, for an ID that version no longer has, the newest version that
   had it. A party can therefore still withdraw from a declaration the policy has dropped.
 - Events stored for the middleware poke the app (`sync.poke`), so a withdrawal on the site takes
-  effect in the app at once.
+  effect in the app at once. Events stored for the app, and everything core records itself (the
+  privacy portal, requests), poke the middleware of the app's site the same way, so they take
+  effect on the site at once.
 - Grants are not stored. The state of a party is computed from its events when it is read,
   because it depends on the version in force and on the time.
 
@@ -161,9 +163,12 @@ app's server records origin `app`, the middleware origin `gate`. `screen()` in
   message `notify`, handled by the notifier plugins (see "Plugins"). No request waits for it.
 - **Approval.** `approvePolicy` compares again with the version in force now and refuses a
   change that breaks a revision rule (`invalid_policy`, with `errors`). It needs a value for
-  every variable the policy uses, in every branch, and for every variable the deployment's
-  rights sections use (`invalid_request`, code `missing_variables`, with `missing`). Only those
-  values are kept on the version. `effectiveAt` in the past or absent means now.
+  every variable the policy uses, in every branch (`invalid_request`, code `missing_variables`,
+  with `missing`). Only those values are kept on the version. `effectiveAt` in the past or
+  absent means now.
+- **A change of values** (`policy/values.ts`). When `PUT /setup` or `PUT /apps/:app` gives a
+  variable another value than the served version was approved with, core makes a new `pending`
+  version of the same text for the privacy contact to approve. The app does not redeploy.
 - **In force.** A version whose date has come is brought into force at once, otherwise by the
   scheduled run. The app gets the `policy.in_force` webhook, once per version (`announced_at` is
   set by compare and set, and taken back if enqueuing fails), and the notifiers are told.
@@ -174,7 +179,9 @@ app's server records origin `app`, the middleware origin `gate`. `screen()` in
 
 Rights sections are a deployment setting: a list of `{ jurisdiction, locale, markdown }`. The
 first whose selectors cover the visitor's jurisdiction and whose locale fits the policy's is
-rendered after the policy's own parts and before consentedge's own section.
+rendered after the policy's own parts and before consentedge's own section. They are not part of
+a version: a variable only they use is filled with the deployment's current value, and a section
+that names a variable without a deployment value is not saved (`missing_variables`).
 
 ## Consents, proofs and state
 
@@ -204,8 +211,13 @@ grant older than the validity reads `expired`. The skew window of grant state is
 default (0), so core, the middleware and the app compute the same state from the same records.
 `SKEW_WINDOW_SECONDS` only bounds how far ahead a record may be dated.
 
-**Erasure.** When an erasure request without `declaration` is completed, core deletes the
-proofs of that party (`deleteProofs`). The events stay in the hash-chained log; see "Limits".
+**Erasure** (`requests/erasure.ts`, protocol §7). `afterStored` runs for every event that was
+just stored, whoever recorded it. When it completes an erasure without `declaration`, core
+deletes the proofs of the party and of every visitor its `merged` records link. The grants end
+by the schema package's rule (`erasurePosition`): the state reads `none`. A request event of the
+middleware becomes a request core follows and hands to the app. A consent core already has is
+not stored again, so its proof does not come back. The events stay in the hash-chained log; see
+"Limits".
 
 **Identity merge.** `POST …/merges` takes `{ anonymous, account, occurredAt, answer? }`
 (`mergeIdentities`). A pair merged before answers `merged` again with the stored records.
@@ -276,10 +288,14 @@ Under `/admin/api`. Every route requires an administrator, answers JSON and is s
 | `baseUrl`        | Base URL of the endpoints the app implements                                                       | none          |
 | `gateOrigin`     | The origin of the site the middleware stands on: an `https:` origin without a path                 | none          |
 | `validity`       | How long a consent lasts: an ISO 8601 duration of at least a day                                   | `P1Y`         |
-| `cspMode`        | `report-only` or `enforce`. The middleware reads it with the app record; core only stores it       | `report-only` |
+| `cspMode`        | `report-only` or `enforce`. The middleware reads it from `GET /v1/apps/{app}/settings`             | `report-only` |
 | `regionRules`    | IDs of the regional rules chosen for the site; `null` for all that consentedge ships               | `null`        |
 | `variables`      | Template variable values of this app; they override the deployment's when an approval is prefilled | `{}`          |
 | `privacyContact` | The contact who decides on this app's versions                                                     | deployment's  |
+
+`validity`, `cspMode` and `regionRules` are served to the site's middleware, with the
+deployment's rights sections, on `GET /v1/apps/{app}/settings` (protocol §11, "Site settings").
+The middleware has no variables for them, so the form is the one place they are set.
 
 A `PUT` replaces the whole record: members left out go back to their defaults. Once a privacy
 contact is named, only they change an app's `privacyContact` and `variables`.
@@ -294,7 +310,8 @@ and the `key` to remove it by.
 `PUT /admin/api/setup` names the privacy contact, the deployment's template variable values and
 the rights sections. Naming the first contact is open to any administrator. After that only the
 contact names another one, and only the contact changes variables and rights sections: they
-decide what approved versions say. The setup status has one required check (`privacy_contact`)
+decide what approved versions say. An email contact is the same in any case; a `sub:` contact is
+compared exactly, so one that differs only in case is another identity. The setup status has one required check (`privacy_contact`)
 and two advisory ones (`core_origin`, `apps`).
 
 ## User API
@@ -385,8 +402,10 @@ base URL leaves its requests `pending`; the deployer fulfils them and calls
 ## Webhooks and the queue
 
 Nothing in a request handler calls an app. Handlers enqueue; `handleQueue` (`src/queue.ts`)
-delivers. Three kinds of message: a webhook (`sync.poke`, `policy.in_force`, `request.created`),
-the hand-over of a request, and a notification for the notifier plugins (`notify`). A webhook is a `POST` to `<baseUrl>/webhooks` with the envelope
+delivers. Four kinds of message: a webhook (`sync.poke`, `policy.in_force`, `request.created`),
+a poke for the middleware (`gate.poke`: the `sync.poke` body as a signed `POST` to
+`<gateOrigin>/.well-known/consentedge/poke`), the hand-over of a request, and a notification for
+the notifier plugins (`notify`). A webhook is a `POST` to `<baseUrl>/webhooks` with the envelope
 `{ v, id, sentAt, type, … }`; `id` is the same on every attempt. Every call to an app carries
 `Consentedge-Signature` (`signRequest`: method, URL and body hash, issuer core's origin, audience
 the app); the app verifies it against `/.well-known/jwks.json`.
@@ -706,7 +725,7 @@ sees are also in PROTOCOL.md.
 | A new version supersedes earlier `pending` versions at once; an `approved` one waits for its date                      | `policy/observe.ts`   |
 | An approved version older than the one in force never comes into force; it is superseded                               | `policy/lifecycle.ts` |
 | Approval compares again with the version in force now; the stored tier stays the one of the first comparison           | `policy/lifecycle.ts` |
-| Approval also needs the variables of the deployment's rights sections; only needed values are kept                     | `policy/lifecycle.ts` |
+| Rights sections are filled with the deployment's current values, not with a version's; approval keeps only needed ones | `policy/serve.ts`     |
 | `observedAt` of a report is not used to order versions: core's clock is                                                | `routes/policy.ts`    |
 | A consent may name any version that was in force at some time, not only the current one                                | `consents/record.ts`  |
 | Grant state uses the protocol's default skew window (0), not `SKEW_WINDOW_SECONDS`                                     | `consents/state.ts`   |
@@ -715,7 +734,7 @@ sees are also in PROTOCOL.md.
 | An `answer` to a merge without conflicts is refused; a merge with nothing to carry is still recorded                   | `consents/merge.ts`   |
 | A portal consent offers exactly what was switched on, and core signs its receipt with its own key                      | `user/portal.ts`      |
 | A CSP violation is decided against the declarations in force when it is received, and both it and its finding are kept | `reports/intake.ts`   |
-| Completing an erasure of everything deletes the party's proofs; an erasure of one declaration deletes none             | `requests/service.ts` |
+| Completing an erasure of everything deletes the party's proofs; an erasure of one declaration deletes none             | `requests/erasure.ts` |
 | The privacy contact can be set per app; the app's contact then decides instead of the deployment's                     | `policy/settings.ts`  |
 
 ## Limits
@@ -723,25 +742,28 @@ sees are also in PROTOCOL.md.
 The limits of the whole system are collected in [ARCHITECTURE.md](../../ARCHITECTURE.md#known-limitations).
 These are core's.
 
-- **Erasure does not remove events.** Core deletes the proofs of consent of a party when an
-  erasure of everything is completed. The consent records themselves stay in the hash-chained
-  log: removing an entry would break the chain, and removing them soundly is not built. They
-  hold the opaque ID, the choices and hashes, no text and no trace.
+- **Erasure does not remove events.** A completed erasure of everything ends the grants and
+  deletes the proofs. The consent records themselves stay in the hash-chained log: removing an
+  entry would break the chain, and removing them soundly is not built. They hold the opaque ID,
+  the choices and hashes, no text and no trace.
 - **Archived rows stay in D1** (see "Archive").
-- **Approved versions cannot be withdrawn.** A wrong approval is corrected by new content,
-  which gets a new version.
-- **The middleware's settings are stored, not served on a route of their own.** `validity`,
-  `cspMode` and `regionRules` are part of the app record of the admin API; the protocol has no
-  endpoint through which a middleware reads them, so a middleware is configured with the same
-  values. Core applies `validity` and `regionRules` itself where it computes state and renders.
+- **A version in force cannot be withdrawn.** A wrong approval of a version that is in force
+  is corrected by new content, which gets a new version. An approved version that still waits
+  for its date can be taken back by the privacy contact: it is then `rejected`.
 - **No rights texts are shipped.** The rights section of a jurisdiction is what the deployment
   writes in setup.
 - **One locale per policy.** A version has the locale of its `PRIVACY.md`.
 - **Record search by declaration is a scan** over the event bodies of the filtered rows.
-- **Findings are never expired** and have no state beyond being there: an administrator deletes
-  a finding, and it comes back when seen again. There is no catalogue lookup.
+- **Findings have no state beyond being there.** An administrator deletes a finding, and it
+  comes back when seen again. There is no catalogue lookup. Reports are bounded: at most 2000
+  distinct rows per app of drift, of violations and of findings of each source
+  (`MAX_REPORT_ROWS`), and rows not seen for 90 days are removed by the scheduled run.
+  `GET /admin/api/findings?source=csp` lists what browsers reported, which nobody verified, and
+  `DELETE /admin/api/findings?app=…&source=csp` dismisses it in one step. The dashboard has no
+  button for the bulk dismissal yet.
 - **Request events an app submits are not tracked as requests.** They are stored (with a
-  deadline of at most a month), but only requests filed in the user API get a row core follows.
+  deadline of at most a month) and the app completes them itself. Requests filed in the user
+  API, and request events of the middleware, get a row core follows.
 - **Enqueueing is not transactional with the database write.** If the queue refuses a message
   after the write, a webhook or a notification is missing; apps find the change at their next
   scheduled sync, a pending version shows in the admin API, and an unannounced version in force

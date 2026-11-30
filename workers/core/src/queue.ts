@@ -1,7 +1,7 @@
 /**
  * The queue consumer of core (architecture, "Storage": "Queues: webhook delivery, with a
- * dead-letter queue"). It delivers webhooks, hands data-subject requests to apps and runs the
- * notifier plugins, so that no request to core ever waits for an app or a notifier (protocol §11).
+ * dead-letter queue"). It delivers webhooks, pokes the middleware of a site, hands data-subject
+ * requests to apps and runs the notifier plugins, so that no request to core ever waits for an app or a notifier (protocol §11).
  *
  * A message that cannot be delivered is retried with a growing delay. After the retries the
  * queue's configuration allows (`max_retries` in `wrangler.jsonc`), the platform moves it to the
@@ -14,7 +14,7 @@ import type { Notification } from "@consentedge/plugin-api";
 import { notifyAll } from "./plugins/notify.ts";
 import { dispatchRequest } from "./requests/service.ts";
 import { ensureSchema, openStore } from "./store/index.ts";
-import { deliverWebhook } from "./webhooks/deliver.ts";
+import { deliverGatePoke, deliverWebhook } from "./webhooks/deliver.ts";
 import { QueueMessageSchema, type QueueMessage } from "./webhooks/messages.ts";
 
 /** Seconds to wait before the next attempt: 30 s, doubling, at most one hour. */
@@ -55,7 +55,9 @@ export async function handleQueue(
       settled =
         body.kind === "webhook"
           ? (await deliverWebhook(context, body)) !== "retry"
-          : (await dispatchRequest(context, body.request)) !== "retry";
+          : body.kind === "gate.poke"
+            ? (await deliverGatePoke(context, body)) !== "retry"
+            : (await dispatchRequest(context, body.request)) !== "retry";
     }
     if (settled) message.ack();
     else message.retry({ delaySeconds: retryDelaySeconds(message.attempts) });

@@ -96,9 +96,25 @@ These make an input with `sdk: false`, which `validateGraph` reports as `input_a
 | The request, a router's context or `env` handed whole to a library function                  | `headers`, `store` |
 
 Not inputs: `request.method`, the path of the URL, `request.cf`, and `c.req.param(...)` as the
-third argument of `readParam`. The setup function and the `session` callback of
-`withConsentedge` are not followed. The request is known by where it comes from (the parameters
-of the handlers), not by its type, so the analysis does not need the Worker's types.
+third argument of `readParam`. The request is known by where it comes from (the parameters of
+the handlers), not by its type, so the analysis does not need the Worker's types.
+
+**The setup and the SDK's callbacks.** The first argument of `withConsentedge` only configures
+the SDK: handing it a binding (`db: env.DB`) is no read. The functions it gives the SDK to call
+are code of the app and are followed: `session`, `organisationOf` and `onError` count for every
+route, `deliverExport` for the scheduled entry. What `session` and `organisationOf` read by
+themselves (the cookie header, the session table) is read for the SDK: with the option
+`identity: "<declaration>"` these inputs carry that declaration and `sdk: true`. Without the
+option they are reads around the SDK. `currentParty()` is an input of that declaration for the
+entry that asks; the IDs are not followed further as data.
+
+**The safety net.** After every entry was followed, the analyzer goes through every function of
+the project that no entry was seen to reach. One that calls the SDK (other than the consent
+query and its like), uses a store of the SDK, reads the request or the environment, calls
+`fetch` or writes to the console is reported as the problem `unreached_code`: it has data paths
+the graph does not hold, whatever the reason the analysis did not get there. A route whose
+handler is no function is the problem `route_without_handler`. With a problem the check is
+invalid. So a path the analysis cannot follow is reported and never silently left out.
 
 Labelled data handed to `console.*` makes a node without a label: the label is dropped there.
 Labelled data handed to the global `fetch` also makes an output `host`.
@@ -108,8 +124,10 @@ Labelled data handed to the global `fetch` also makes an output `host`.
 - **Routers.** `new Hono()` from `hono`: `get`, `post`, `put`, `patch`, `delete`, `options`,
   `head`, `all`, `on`, `use`, `route`, `basePath`, also chained. Paths and prefixes must be
   string literals. `:id{[0-9]+}` loses its expression; a final optional `:id?` gives two entries.
-  A middleware's inputs count for every route its path covers, whatever the order of
-  registration.
+  A middleware's inputs count for every route whose pattern can match a path the middleware's
+  pattern matches, whatever the order of registration: patterns are compared by what they mean
+  (a parameter matches any segment, a final `*` the rest), so `/users/:id/*` covers
+  `/users/:uid/profile`, and a catch-all route takes the inputs of a middleware for `/api/*`.
 - **No router.** An app whose `fetch` handler does everything gets one entry, `ALL /*`.
 - What the `fetch` handler given to `withConsentedge` reads before it hands over to the router
   counts for every entry.
@@ -142,16 +160,27 @@ Labelled data handed to the global `fetch` also makes an output `host`.
 - TypeScript only. Routers other than Hono are not read: such an app gets the one entry `ALL /*`
   if it uses `withConsentedge`, and the request handed to the other router is a read around the
   SDK.
-- Values are followed through variables, parameters, results, object literals and destructuring.
-  They are not followed through fields of class instances (`this.x = value`), through
-  constructors, getters and setters, or through members assigned after an object was made.
+- Values are followed through variables, parameters, results, object literals, destructuring,
+  elements of a list taken by index, constructors, getters, and functions of a module reached
+  through `await import("./module.ts")`. They are not followed through fields of class instances
+  (`this.x = value`), setters, members assigned after an object was made (`holder.v = x`),
+  values put into a list or a map (`list.push(x)`, `map.set(k, x)`), destructuring assignment to
+  existing variables, or thrown values. Data that travels this way has no edge in the graph.
+- Only `respond` makes a response output. Labelled data put into a plain `Response`, or into a
+  router's `c.json(...)`, is not an output in the graph. The SDK's types refuse a labelled value
+  there unless it was opened inside declaration code.
+- The party's IDs from `currentParty()` are not followed as data: the entry lists the identity
+  declaration, the output that shows an ID does not carry its label.
+- The safety net is syntactic. A function nobody reaches that does none of the things it looks
+  for is not reported, and a parameter is taken for the request or `env` by its type or name.
 - Flow inside a function is not ordered: a variable is the union of everything assigned to it.
 - `where` conditions of a table read are not edges into the read.
 - `declaration("<id>")` kept in a variable and applied later is not recognised; the call is
   reported as one that cannot be followed.
 - The analyzer does not check that data only flows into declarations that depend on its labels.
   The SDK's types and its run time do.
-- `app.onError` handlers are not followed.
+- `app.onError` and `app.notFound` handlers of a router are not followed. One that calls the SDK,
+  reads the request, calls `fetch` or logs is reported by the safety net.
 
 ## Commands and tests
 

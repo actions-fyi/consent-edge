@@ -9,15 +9,26 @@ import { RESERVED_DECLARATION_ID } from "./identifiers.ts";
  * policy version records which one it is served with. Raise it with any change to the texts or
  * to the declaration.
  */
-export const CONSENTEDGE_SECTION_VERSION = 1;
+export const CONSENTEDGE_SECTION_VERSION = 2;
 
 /** The languages {@link CONSENTEDGE_SECTION} exists in. */
 export const CONSENTEDGE_SECTION_LANGUAGES = ["en", "de"] as const;
 /** One of {@link CONSENTEDGE_SECTION_LANGUAGES}. */
 export type ConsentedgeSectionLanguage = (typeof CONSENTEDGE_SECTION_LANGUAGES)[number];
 
-/** The name patterns of the middleware's own cookies. They are decided before any declaration. */
-export const OWN_COOKIE_PATTERNS = ["__Host-consentedge*", "consentedge*"] as const;
+/**
+ * The names of the middleware's own cookies, under both spellings (protocol §12, "Names"). They
+ * are exact names, not prefixes: any other name is decided by the declarations. They are decided
+ * before any declaration, and are the cookie patterns of consentedge's own declaration.
+ */
+export const OWN_COOKIE_PATTERNS = [
+  "__Host-consentedge",
+  "__Host-consentedge-identity",
+  "__Host-consentedge-party",
+  "consentedge",
+  "consentedge-identity",
+  "consentedge-party",
+] as const;
 
 /** The text of consentedge's own section, in Markdown, without variables. */
 export const CONSENTEDGE_SECTION: Readonly<Record<ConsentedgeSectionLanguage, string>> = {

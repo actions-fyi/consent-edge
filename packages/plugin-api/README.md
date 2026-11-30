@@ -71,7 +71,7 @@ pnpm --filter @consentedge/plugin-api test    # Vitest in Node
 
 ## State
 
-Core calls evidence exports and stores plugin configuration. The other kinds are interfaces
-only: nothing calls a storage adapter, detection source, notifier, consent sync or dashboard
+Core calls evidence exports and notifiers (through its queue) and stores plugin configuration. The other kinds are interfaces
+only: nothing calls a storage adapter, detection source, consent sync or dashboard
 panel yet, and `Notification`, `GrantChange`, `Detection` and the panel blocks may still change
 when their first caller is written.

@@ -58,4 +58,5 @@ export * from "./api/policy.ts";
 export * from "./api/consents.ts";
 export * from "./api/findings.ts";
 export * from "./api/app.ts";
+export * from "./api/site.ts";
 export * from "./api/webhooks.ts";

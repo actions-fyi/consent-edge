@@ -13,9 +13,11 @@ import {
 } from "@consentedge/schema";
 import type {
   PolicyDecisionResponse,
+  PolicySource,
   PolicyInForceResponse,
   PolicyVersionRecord,
   PolicyVersionsResponse,
+  SiteSettings,
 } from "@consentedge/schema";
 import { Hono, type Context } from "hono";
 import * as v from "valibot";
@@ -27,7 +29,13 @@ import { HttpProblem } from "../http/problem.ts";
 import { jsonBody, parseInput } from "../http/validate.ts";
 import { approvePolicy, rejectPolicy, type LifecycleContext } from "../policy/lifecycle.ts";
 import { observePolicy } from "../policy/observe.ts";
-import { contactOf, isContact, loadSettings, privacyContactOf } from "../policy/settings.ts";
+import {
+  contactOf,
+  isContact,
+  loadSettings,
+  privacyContactOf,
+  siteSettingsOf,
+} from "../policy/settings.ts";
 import type { AppRecord } from "../store/index.ts";
 
 const NumberParamSchema = v.pipe(
@@ -74,10 +82,31 @@ export async function requirePrivacyContact(c: Context<CoreEnv>, app: AppRecord)
   return settings;
 }
 
+/**
+ * The policy of a site has one source (protocol §6): the app serves it, or an administrator
+ * writes it. The first version decides. Content of the other source answers `conflict`, code
+ * `policy_source_mismatch`: an authored text must not replace what an app with the SDK serves,
+ * and what the middleware reads from a site must not replace an authored policy.
+ */
+export async function requireSource(
+  c: Context<CoreEnv>,
+  app: string,
+  source: PolicySource,
+): Promise<void> {
+  const latest = await c.var.store.latestPolicy(app);
+  if (latest && latest.version.source !== source) {
+    throw new HttpProblem("conflict", {
+      detail: `The policy of this site is ${latest.version.source}, not ${source}.`,
+      extensions: { code: "policy_source_mismatch", source: latest.version.source },
+    });
+  }
+}
+
 /** `POST …/policy/authored`: an administrator writes the policy of a site without the SDK. */
 export async function authored(c: Context<CoreEnv>): Promise<Response> {
   const app = await appOf(c);
   const input = parseInput(PolicyAuthoredRequestSchema, await jsonBody(c), "policy");
+  await requireSource(c, app.id, "authored");
   const response = await observePolicy(
     { store: c.var.store, queue: c.env.WEBHOOK_QUEUE },
     app.id,
@@ -94,12 +123,11 @@ export async function approve(c: Context<CoreEnv>): Promise<Response> {
   const app = await appOf(c);
   const number = numberOf(c);
   const input = parseInput(PolicyApproveRequestSchema, await jsonBody(c), "approval");
-  const settings = await requirePrivacyContact(c, app);
+  await requirePrivacyContact(c, app);
   const version = await approvePolicy(lifecycleContext(c), app.id, number, {
     variables: input.variables,
     effectiveAt: input.effectiveAt,
     approvedBy: contactOf(c.var.admin),
-    rights: settings.rightsSections,
   });
   const response: PolicyDecisionResponse = { version };
   return c.json(response);
@@ -122,6 +150,7 @@ export function policyRoutes(): Hono<CoreEnv> {
 
   routes.post(ROUTES.policyObserved.path, requireCaller("gate"), async (c) => {
     const input = parseInput(PolicyObservedRequestSchema, await jsonBody(c), "report");
+    await requireSource(c, c.var.caller.app.id, "served");
     const response = await observePolicy(
       { store: c.var.store, queue: c.env.WEBHOOK_QUEUE },
       c.var.caller.app.id,
@@ -149,6 +178,14 @@ export function policyRoutes(): Hono<CoreEnv> {
       content: inForce.content,
       pending: latest?.version.state === "pending" ? latest.version.number : null,
     };
+    return c.json(response);
+  });
+
+  routes.get(ROUTES.siteSettings.path, requireCaller("gate", "app"), async (c) => {
+    const response: SiteSettings = siteSettingsOf(
+      await loadSettings(c.var.store),
+      c.var.caller.app,
+    );
     return c.json(response);
   });
 

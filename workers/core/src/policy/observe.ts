@@ -95,6 +95,9 @@ export async function compareWithInForce(
  *   approved version that is not yet in force stays as it is.
  * - The privacy contact is told through the queue (`policy.pending`). A notification that cannot
  *   be enqueued is dropped: the version waits in the dashboard either way.
+ *
+ * `options.again` makes a version of content the app already has: the same text, to be approved
+ * again with other variable values (see values.ts).
  */
 export async function observePolicy(
   context: ObserveContext,
@@ -103,6 +106,7 @@ export async function observePolicy(
   source: PolicySource,
   at: Timestamp,
   origin?: string,
+  options: { again?: boolean } = {},
 ): Promise<PolicyObservedResponse> {
   const parsed = parsePrivacyMd(content);
   if (!parsed.ok) {
@@ -121,7 +125,7 @@ export async function observePolicy(
   const root = await hashPolicy(policy);
   for (let attempt = 1; ; attempt++) {
     const latest = await context.store.latestPolicy(app);
-    if (latest && !isNewPolicyContent(latest.version, root)) {
+    if (latest && !options.again && !isNewPolicyContent(latest.version, root)) {
       return { status: "known", version: latest.version };
     }
     const { comparison, comparedWith } = await compareWithInForce(context.store, app, policy);

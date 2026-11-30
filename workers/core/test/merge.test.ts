@@ -313,3 +313,32 @@ test("a merge needs a policy in force, a device and a person of this app, and th
   );
   expect(result).toMatchObject({ status: "rejected", reason: "origin_not_allowed" });
 });
+
+test("a merge is not dated ahead of now", async () => {
+  const version = await inForce(APP);
+  await consent(APP, version, { subject: VISITOR, granted: ["newsletter"], occurredAt: at(-900) });
+  const decade = 10 * 365 * 24 * 60 * 60 * 1000;
+  const future = await merge({ occurredAt: at(decade) });
+  expect(future.status).toBe(422);
+  expect(future.body["code"]).toBe("in_the_future");
+  expect((await events(ACCOUNT)).filter((event) => event.type === "merged")).toEqual([]);
+  // Dated now, it is recorded, and a later withdrawal of what it carried takes effect.
+  expect((await merge()).body["status"]).toBe("merged");
+  await sendEvents([withdrawal(APP, ACCOUNT, ["newsletter"], "gate", at(-10))], { gate: APP });
+  expect((await stateOf(APP, ACCOUNT)).grants["newsletter"]?.state).toBe("withdrawn");
+});
+
+test("a visitor is linked to one account only", async () => {
+  const version = await inForce(APP);
+  await consent(APP, version, { subject: VISITOR, granted: ["newsletter"], occurredAt: at(-900) });
+  expect((await merge()).body["status"]).toBe("merged");
+  const other = `person:${APP}/72`;
+  const second = await merge({ account: other });
+  expect(second.status).toBe(409);
+  expect(second.body["code"]).toBe("already_merged");
+  // The second person never consented.
+  expect(await events(other)).toEqual([]);
+  expect((await stateOf(APP, other)).grants["newsletter"]?.state).toBe("none");
+  // The first account's merge is still answered as merged.
+  expect((await merge()).body["status"]).toBe("merged");
+});

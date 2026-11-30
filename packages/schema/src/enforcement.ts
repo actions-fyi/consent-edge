@@ -91,8 +91,8 @@ function nameCandidates(
 }
 
 /**
- * Decides a cookie name (protocol §12, "Cookies and storage"). The middleware's own cookies are
- * `own`. Otherwise the name is `allowed` when a cookie pattern of a declaration the party is
+ * Decides a cookie name (protocol §12, "Cookies and storage"). The middleware's own cookies, by
+ * their exact names, are `own`. Otherwise the name is `allowed` when a cookie pattern of a declaration the party is
  * entitled to matches it, `blocked` when only patterns of other declarations match, and `unknown`
  * when none matches. A blocked or unknown cookie is removed from `Set-Cookie`, from the request
  * that is forwarded, and its write by a script is refused.
@@ -196,56 +196,84 @@ function scriptHosts(patterns: readonly ScriptPattern[]): HostPattern[] {
   });
 }
 
-/** What a withdrawal expires in the browser. */
-export interface WithdrawalScope {
+/** What the middleware expires in the browser for a party. */
+export interface ExpiryScope {
   /** The cookies among those present that must be expired, sorted. */
   cookies: string[];
   /** The local-storage keys among those present that must be removed, sorted. */
   storage: string[];
   /**
-   * The patterns of the withdrawn declarations, for the page script: a name that matches one
-   * and that no pattern of a declaration still entitled matches is removed.
+   * The patterns of the declarations the party is not entitled to, for the page script: a name
+   * that matches one, and that no pattern of an entitled declaration matches, is removed.
    */
   patterns: { cookies: NamePattern[]; storage: NamePattern[] };
 }
 
 /**
- * What to expire when declarations are withdrawn (protocol §12, "Withdrawal"). A cookie or
- * storage key goes when a pattern of a withdrawn declaration matches it and no pattern of a
- * declaration the party is still entitled to does. The middleware's own cookies stay. An erasure
- * request removes everything instead, the middleware's own cookies included.
+ * What to expire for a party (protocol §12, "Cookies and storage"). It follows from the
+ * entitlements alone, not from one kind of record: a cookie or storage key goes when its decision
+ * is `blocked`, that is when declarations cover it and the party is entitled to none of them.
+ * One rule therefore covers a withdrawal, a decline after a grant, a declaration that lost a
+ * dependency, an expired or outdated grant and a declaration the signal refuses. The
+ * middleware's own cookies stay. A name no declaration covers is not expired here: it is removed
+ * from requests and flagged. An erasure request removes everything instead.
  */
-export function withdrawalScope(input: {
+export function expiryScope(input: {
   declarations: readonly EnforcedDeclaration[];
-  /** The declarations withdrawn. */
-  withdrawn: Iterable<DeclarationId>;
-  /** The declarations the party is entitled to after the withdrawal. */
+  /** The declarations the party is entitled to. */
   entitled: Iterable<DeclarationId>;
   /** The names of the cookies the request carried. */
   cookies?: Iterable<string>;
   /** The local-storage keys the page reports. */
   storage?: Iterable<string>;
-}): WithdrawalScope {
-  const withdrawn = new Set(input.withdrawn);
-  const entitled = new Set([...input.entitled].filter((id) => !withdrawn.has(id)));
-  const gone = input.declarations.filter((declaration) => withdrawn.has(declaration.id));
+}): ExpiryScope {
+  const entitled = new Set(input.entitled);
+  const others = input.declarations.filter((declaration) => !entitled.has(declaration.id));
   const expire = (names: Iterable<string> | undefined, list: "cookies" | "storage"): string[] =>
     [...new Set(names)]
       .filter(
         (name) =>
           !(list === "cookies" && isOwnCookie(name)) &&
-          nameCandidates(gone, list, name).length > 0 &&
-          decideAmong(nameCandidates(input.declarations, list, name), entitled).decision !==
-            "allowed",
+          decideAmong(nameCandidates(input.declarations, list, name), entitled).decision ===
+            "blocked",
       )
       .toSorted();
   const patterns = (list: "cookies" | "storage"): NamePattern[] =>
-    [...new Set(gone.flatMap((declaration) => declaration[list]))].toSorted();
+    [...new Set(others.flatMap((declaration) => declaration[list]))].toSorted();
   return {
     cookies: expire(input.cookies, "cookies"),
     storage: expire(input.storage, "storage"),
     patterns: { cookies: patterns("cookies"), storage: patterns("storage") },
   };
+}
+
+/**
+ * True when a `Set-Cookie` value, or a string assigned to `document.cookie`, removes its cookie
+ * instead of setting one (protocol §12, "Cookies and storage"). Browsers use the last `Max-Age`
+ * attribute, and `Max-Age` before `Expires`; so does this:
+ *
+ * 1. If the value has a `Max-Age`, the last one decides: it removes when it is an integer (digits
+ *    with an optional leading minus) that is zero or negative. A `Max-Age` that is not an
+ *    integer is ignored by browsers and does not count.
+ * 2. Otherwise the last `Expires` decides: it removes when it is a date that is not after `now`.
+ * 3. Otherwise the value sets a cookie.
+ */
+export function removesCookie(value: string, now: number): boolean {
+  let maxAge: number | undefined;
+  let expires: number | undefined;
+  for (const attribute of value.split(";").slice(1)) {
+    const at = attribute.indexOf("=");
+    if (at === -1) continue;
+    const key = attribute.slice(0, at).trim().toLowerCase();
+    const text = attribute.slice(at + 1).trim();
+    if (key === "max-age" && /^-?[0-9]+$/.test(text)) maxAge = Number(text);
+    if (key === "expires") {
+      const time = Date.parse(text);
+      expires = Number.isNaN(time) ? undefined : time;
+    }
+  }
+  if (maxAge !== undefined) return maxAge <= 0;
+  return expires !== undefined && expires <= now;
 }
 
 /** The two modes of the Content-Security-Policy. A site starts in `report-only`. */

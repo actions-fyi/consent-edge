@@ -9,6 +9,7 @@ import { defaultDeps } from "./deps.ts";
 import { writeCheckpoint } from "./log/checkpoint.ts";
 import type { Deps } from "./env.ts";
 import { enforceDuePolicies } from "./policy/lifecycle.ts";
+import { REPORT_RETENTION_DAYS } from "./reports/intake.ts";
 import { pollOpenRequests } from "./requests/service.ts";
 import { ensureSchema, openStore } from "./store/index.ts";
 
@@ -22,6 +23,8 @@ export interface ScheduledReport {
   archived: number;
   /** Expired token IDs forgotten. */
   tokensForgotten: number;
+  /** Findings, drift reports and violations removed because they were not seen for long. */
+  reportsPruned: number;
 }
 
 /** Runs a job; a job that throws yields `fallback`, and the next run tries again. */
@@ -43,6 +46,7 @@ async function quietly<T>(job: () => Promise<T>, fallback: T): Promise<T> {
  * 4. Signs the head of the log and keeps it in the archive bucket, so that a log cut back or
  *    rewritten later is noticed.
  * 5. Forgets the IDs of identity tokens that have expired, and write budgets that have ended.
+ * 6. Removes findings, drift reports and violations that were not seen for 90 days.
  */
 export async function runScheduled(
   env: Env,
@@ -95,5 +99,9 @@ export async function runScheduled(
   await quietly(() => writeCheckpoint(store, env.ARCHIVE, env, now), null);
   const tokensForgotten = await quietly(() => store.forgetExpiredTokens(toTimestamp(now)), 0);
   await quietly(() => store.forgetExpiredBudgets(toTimestamp(now)), 0);
-  return { inForce, requestsChanged, archived, tokensForgotten };
+  const reportsPruned = await quietly(
+    () => store.pruneReports(toTimestamp(now - REPORT_RETENTION_DAYS * 86_400_000)),
+    0,
+  );
+  return { inForce, requestsChanged, archived, tokensForgotten, reportsPruned };
 }

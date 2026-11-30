@@ -323,6 +323,7 @@ export function proofOf(surface: ConsentProof["surface"] = "consent_page"): Cons
     activation: "pointer",
     landing: { x: 312, y: 905 },
     pressedAt: summary.durationMs,
+    ...(surface === "portal" ? {} : { page: "0123456789abcdef0123456789abcdef" }),
   };
 }
 

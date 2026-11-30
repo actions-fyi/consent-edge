@@ -225,3 +225,51 @@ test("background work runs for a party with asParty, under the same rules", asyn
   expect(results.bySubject.entitled).toBe(true);
   expect(results.nobody).toMatchObject({ reason: "consent_missing" });
 });
+
+test("a withdrawal also switches off, and deletes the data of, what depends on the declaration", async () => {
+  const w = await world();
+  const id = w.user();
+  await seed(w, id);
+  // Derived from the page statistics, kept under the declaration that depends on them.
+  await env.CACHE.put(
+    `habits:${id}`,
+    JSON.stringify({
+      consentedge: 0,
+      labels: ["performance-tracking", "reading-habits"],
+      body: { top: "/pricing" },
+    }),
+  );
+  await w.core.consent(person(id), ["newsletter", "performance-tracking", "reading-habits"], {
+    at: w.clock.now - DAY,
+  });
+  // The middleware's state lists all three throughout: it has not heard of the withdrawal.
+  const stale = await w.gate.header(w.core, person(id));
+  const { value } = await w.call({ session: { user: id }, consent: stale }, async () => {
+    const before = await consentTo("reading-habits");
+    await withdraw(["performance-tracking"]);
+    return {
+      before,
+      tracking: await consentTo("performance-tracking"),
+      habits: await consentTo("reading-habits"),
+      newsletter: await consentTo("newsletter"),
+    };
+  });
+  expect(value.before.entitled).toBe(true);
+  expect(value.tracking.reason).toBe("consent_withdrawn");
+  // At once, in this request: what depends on the withdrawn declaration is not entitled.
+  expect(value.habits).toEqual({
+    declaration: "reading-habits",
+    entitled: false,
+    reason: "dependency_not_entitled",
+  });
+  expect(value.newsletter.entitled).toBe(true);
+  // Deleted: the page views, and the profile derived from them. The newsletter's data stays.
+  expect(await env.CACHE.get(`habits:${id}`)).toBeNull();
+  expect(await newsletterData(id)).toEqual({ ...KEPT, views: 0 });
+
+  // And in every later request with the middleware's old state.
+  const later = await w.call({ session: { user: id }, consent: stale }, () =>
+    consentTo("reading-habits"),
+  );
+  expect(later.value.reason).toBe("dependency_not_entitled");
+});

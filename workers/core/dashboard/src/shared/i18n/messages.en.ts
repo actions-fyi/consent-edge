@@ -312,6 +312,10 @@ export const en = {
     "It comes into force at once and cannot be withdrawn afterwards. A mistake is corrected by a new version.",
   "policy.approve_text":
     "It comes into force at {when} and cannot be withdrawn afterwards. A mistake is corrected by a new version.",
+  "policy.take_back": "Take the approval back",
+  "policy.take_back_title": "Approved, not in force yet",
+  "policy.take_back_text":
+    "This version is approved and waits for its date. The privacy contact can take the approval back. The version is then rejected and never comes into force.",
   "policy.reject_title": "Reject this version?",
   "policy.reject_text":
     "It will never come into force. The version before it stays. New content becomes a new version.",
@@ -506,6 +510,8 @@ export const en = {
   "drift.kind.route_unmapped": "Route missing from the route map",
   "drift.kind.declaration_not_offered": "Needs a declaration no approved version offers",
   "drift.kind.processed_missing": "Response did not say what it processed",
+  "drift.kind.processed_invalid": "Response named something that is not a declaration",
+  "drift.kind.route_map_missing": "The app serves no usable route map",
   "findings.csp_text":
     "What browsers reported. A violation that names a host is also a finding in the first tab.",
   "findings.csp_none": "No violations reported.",
@@ -567,6 +573,8 @@ export const en = {
   "proof.failure.landing_outside_button": "The press landed outside the button",
   "proof.failure.press_outside_button": "The press began outside the button",
   "proof.failure.end_reached_mismatch": "The proof of read does not follow from the trace",
+  "proof.failure.page_mismatch":
+    "A page of the site without its page token, or a portal page with one",
   "proof.failure.hash_mismatch": "The record names another proof",
   "proof.failure.button_mismatch": "The choices are not what the pressed button means",
   "proof.receipt": "Receipt",

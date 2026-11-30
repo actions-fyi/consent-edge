@@ -41,9 +41,17 @@ export function identify(session: SessionIdentity | null): void {
   forgetDecisions(scope);
 }
 
-/** The party of the current request, or `null`: its subject ID, the actor and the authority. */
+/**
+ * The party of the current request, or `null`: its subject ID, the actor and the authority.
+ * With the `identity` option the request then counts as processing that declaration.
+ */
 export function currentParty(): Readonly<Party> | null {
-  return currentScope().party;
+  const scope = currentScope();
+  // The IDs are data of the declaration the app keeps identities under: using them is
+  // processing it, and the response says so.
+  const { identity } = scope.inst.options;
+  if (identity !== undefined && scope.party !== null) scope.processed.add(identity);
+  return scope.party;
 }
 
 /**

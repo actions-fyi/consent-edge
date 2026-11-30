@@ -13,6 +13,7 @@ import type {
   EventRecord,
   Finding,
   PolicyVersion,
+  SiteSettings,
   StoredEvent,
 } from "@consentedge/schema";
 import { resetMemoryCache } from "../../src/cache.ts";
@@ -102,7 +103,12 @@ export async function call(path: string, options: CallOptions = {}): Promise<Ans
 export function view(path: string, options: CallOptions = {}): Promise<Answer> {
   return call(path, {
     ...options,
-    headers: { "sec-fetch-mode": "navigate", accept: "text/html", ...options.headers },
+    headers: {
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+      accept: "text/html",
+      ...options.headers,
+    },
   });
 }
 
@@ -134,6 +140,12 @@ export async function core(control: {
   fail?: number;
   events?: EventRecord[];
   validityMs?: number;
+  /** What an administrator set for the site in core. */
+  settings?: Partial<SiteSettings>;
+  /** Refuse this many `POST` requests whose path ends with `path`, with `status`. */
+  refuse?: { path: string; status: number; times: number };
+  /** The key set core publishes, for the requests it signs. */
+  jwks?: unknown;
 }): Promise<{ events: StoredEvent[]; version: PolicyVersion | null }> {
   const response = await fetch("https://core.test/__control", {
     method: "POST",
@@ -161,6 +173,8 @@ export async function origin(control: {
   routes?: unknown;
   pages?: Record<string, OriginPage>;
   assertionSeconds?: number;
+  /** The site the app's assertions are made for. */
+  audience?: string;
 }): Promise<void> {
   await fetch("https://origin.test/__control", { method: "POST", body: JSON.stringify(control) });
 }
@@ -277,7 +291,7 @@ export interface PageData {
   post: string;
   policy: boolean;
   return: string;
-  echo: { version: number; root?: string; offered: string[] };
+  echo: { version: number; root?: string; offered: string[]; token: string };
 }
 
 /** Reads the data a consent page or merge prompt embeds for its script. */
@@ -319,6 +333,8 @@ export function clickCapture(id: string, text: string, policy = true): Record<st
 export interface ChooseOptions extends CallOptions {
   /** The boxes ticked, for `allow_selected`. */
   selected?: string[];
+  /** The consent page to open, with its query. Default: the plain consent page. */
+  page?: string;
   /** Changes to the body the page would post. */
   change?: (body: Record<string, unknown>) => void | Promise<void>;
 }
@@ -332,8 +348,8 @@ export async function choose(
   button: "allow_all" | "only_required" | "allow_selected" = "allow_all",
   options: ChooseOptions = {},
 ): Promise<Answer> {
-  const { selected, change, ...rest } = options;
-  const page = await view("/.well-known/consentedge/consent?return=%2F", { ...rest, jar });
+  const { selected, change, page: path, ...rest } = options;
+  const page = await view(path ?? "/.well-known/consentedge/consent?return=%2F", { ...rest, jar });
   if (page.status !== 200) throw new Error(`The consent page answered ${page.status}`);
   const data = pageData(page);
   const body: Record<string, unknown> = {

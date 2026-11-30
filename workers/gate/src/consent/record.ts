@@ -91,7 +91,7 @@ async function stateAfter(
     subject: event.subject,
     events: [event],
     version: bundle.version,
-    expiry: { now: runtime.now, validityMs: runtime.config.validityMs },
+    expiry: { now: runtime.now, validityMs: runtime.site.validityMs },
   });
   const grants: Record<DeclarationId, ConsentGrant> = {};
   for (const declaration of bundle.declarations) {

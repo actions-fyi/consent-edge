@@ -2,6 +2,7 @@
  * Data-subject requests the app fulfils for core (protocol §11): export and erasure, driven by
  * the stores' labels.
  */
+import { eraseDeclaration } from "./deletions.ts";
 import {
   toTimestamp,
   type RequestKind,
@@ -127,11 +128,11 @@ async function fulfil(
   request: Row,
 ): Promise<{ url: string; expiresAt: string } | null> {
   if (request.kind === "erasure") {
-    for (const store of inst.stores) {
-      if (request.declaration === null) await store.erase(inst, request.subject);
-      else if (store.declarations.includes(request.declaration)) {
-        await store.erase(inst, request.subject, request.declaration);
-      }
+    if (request.declaration === null) {
+      for (const store of inst.stores) await store.erase(inst, request.subject);
+    } else {
+      // The declaration's data, and the data of what depends on it (see deletions.ts).
+      await eraseDeclaration(inst, request.subject, request.declaration);
     }
     return null;
   }

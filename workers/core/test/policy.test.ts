@@ -3,6 +3,7 @@
  * decides, and when a version comes into force.
  */
 import { env } from "cloudflare:workers";
+import type { PolicyVersion } from "@consentedge/schema";
 import { beforeEach, expect, test } from "vitest";
 import { runScheduled } from "../src/scheduled.ts";
 import {
@@ -275,7 +276,10 @@ test("the privacy contact is told of a new pending version through the queue, ne
   const notified = await waitForReceived(
     "app-hooks",
     // Notifications of earlier tests may still be in the queue: take this version's.
-    (request) => request.path === "/__notify" && request.body?.["type"] === "policy.pending",
+    (request) =>
+      request.path === "/__notify" &&
+      request.body?.["type"] === "policy.pending" &&
+      request.body["root"] === observed.body.version.root,
   );
   expect(notified.body).toEqual({
     type: "policy.pending",
@@ -313,4 +317,120 @@ test("an app's policy is its own: another app's middleware and server see nothin
   });
   expect(byServer.status).toBe(403);
   expect(byServer.body["code"]).toBe("wrong_caller");
+});
+
+test("a changed variable value becomes a new pending version of the same text", async () => {
+  const first = await inForce(APP);
+  expect(first.variables).toEqual(VARIABLES);
+  const preview = async (number: number) =>
+    (await callAdmin<Json>(`/apps/${APP}/policy/versions/${number}/preview?country=DE`)).body;
+  expect((await preview(1))["markdown"]).toContain("Example Ltd");
+
+  // The privacy contact changes the contact's name in the deployment settings.
+  await setUp({ variables: { "contact.name": "Example GmbH" } });
+  // The version in force is untouched: what was approved is what is served.
+  expect(await versions()).toEqual([
+    [2, "pending"],
+    [1, "in_force"],
+  ]);
+  expect((await preview(1))["markdown"]).toContain("Example Ltd");
+  const store = await testStore();
+  const pending = await store.getPolicy(APP, 2);
+  expect(pending?.version).toMatchObject({ root: first.root, source: "served", variables: null });
+  expect(pending?.content).toBe(privacyMd(APP));
+  // The app serves the same text as before: nothing new for core, and no further version.
+  expect((await observe(APP, privacyMd(APP))).body).toMatchObject({
+    status: "known",
+    version: { number: 2 },
+  });
+
+  // Approved with the new value, it is in force. The app did not change a line.
+  const approved = await approve(APP, 2, { variables: { "contact.name": "Example GmbH" } });
+  expect(approved.body.version).toMatchObject({ state: "in_force", number: 2 });
+  expect((await preview(2))["markdown"]).toContain("Example GmbH");
+  const served = await callJson<{ version: PolicyVersion }>(`/v1/apps/${APP}/policy`, {
+    gate: APP,
+  });
+  expect(served.body.version.variables).toEqual({ "contact.name": "Example GmbH" });
+
+  // Saving the same values again, or a value no version uses, makes no version.
+  await setUp({ variables: { "contact.name": "Example GmbH", unused: "x" } });
+  expect((await versions()).map(([number]) => number)).toEqual([2, 1]);
+});
+
+test("a value an app overrides is the one that counts for that app", async () => {
+  await inForce(APP);
+  await inForce("app-b");
+  const put = (variables: Record<string, string>) =>
+    callAdmin(`/apps/${APP}`, {
+      method: "PUT",
+      body: {
+        jwksUrl: `https://${APP}.test/.well-known/jwks.json`,
+        baseUrl: `https://${APP}.test`,
+        variables,
+      },
+    });
+  expect((await put({ "contact.name": "Shop Ltd" })).status).toBe(200);
+  expect(await versions(APP)).toEqual([
+    [2, "pending"],
+    [1, "in_force"],
+  ]);
+  expect(await versions("app-b")).toEqual([[1, "in_force"]]);
+  // While that version waits, a further change makes no second one: it is approved with the
+  // values of then.
+  expect((await put({ "contact.name": "Shop GmbH" })).status).toBe(200);
+  expect((await versions(APP)).map(([number]) => number)).toEqual([2, 1]);
+  // A deployment value the app overrides does not reach it.
+  await setUp({ variables: { "contact.name": "Group Ltd" } });
+  expect((await versions(APP)).map(([number]) => number)).toEqual([2, 1]);
+  expect(await versions("app-b")).toEqual([
+    [2, "pending"],
+    [1, "in_force"],
+  ]);
+});
+
+test("an approved version that waits for its date can be taken back; one in force cannot", async () => {
+  await inForce(APP);
+  const second = await observe(APP, privacyMd(APP, { withoutAnalytics: true }));
+  expect(second.body.version.number).toBe(2);
+  const approved = await approve(APP, 2, { variables: VARIABLES, effectiveAt: at(86_400_000) });
+  expect(approved.body.version.state).toBe("approved");
+  const reject = (number: number, email?: string) =>
+    callAdmin(`/apps/${APP}/policy/versions/${number}/reject`, {
+      method: "POST",
+      body: {},
+      ...(email === undefined ? {} : { email }),
+    });
+  // Only the privacy contact takes an approval back.
+  expect((await reject(2, OTHER_ADMIN)).status).toBe(403);
+  const taken = await reject(2);
+  expect(taken.status).toBe(200);
+  expect(await versions()).toEqual([
+    [2, "rejected"],
+    [1, "in_force"],
+  ]);
+  // It never comes into force, also when its date has come.
+  await runScheduled(env, Date.now() + 2 * 86_400_000);
+  expect((await versions())[0]).toEqual([2, "rejected"]);
+  // A version in force is replaced, not rejected.
+  const inForceNow = await reject(1);
+  expect(inForceNow.status).toBe(409);
+  expect(inForceNow.body["type"]).toBe("urn:consentedge:problem:invalid_transition");
+});
+
+test("the policy of a site has one source: served or authored", async () => {
+  await inForce(APP);
+  const author = (app: string, content: string) =>
+    callAdmin(`/apps/${app}/policy/authored`, { method: "POST", body: { content } });
+  // The app serves its policy: an administrator cannot write over it.
+  const over = await author(APP, privacyMd(APP, { withoutAnalytics: true }));
+  expect(over.status).toBe(409);
+  expect(over.body).toMatchObject({ code: "policy_source_mismatch", source: "served" });
+  expect(await versions()).toEqual([[1, "in_force"]]);
+  // A site whose policy is authored: what a middleware reads there does not replace it.
+  expect((await author("app-b", privacyMd("app-b"))).status).toBe(201);
+  const observed = await observe("app-b", privacyMd("app-b", { withoutAnalytics: true }));
+  expect(observed.status).toBe(409);
+  expect(observed.body).toMatchObject({ code: "policy_source_mismatch", source: "authored" });
+  expect(await versions("app-b")).toEqual([[1, "pending"]]);
 });

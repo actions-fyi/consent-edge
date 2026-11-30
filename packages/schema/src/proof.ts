@@ -298,6 +298,12 @@ export const ConsentProofSchema = v.strictObject({
   landing: v.nullable(PointSchema),
   /** When the button was pressed, in milliseconds since the page was shown. */
   pressedAt: count,
+  /**
+   * The ID (`jti`) of the page token under which the middleware served the page (protocol §12).
+   * It ties the act to one page the middleware served, and the receipt covers it. A page of the
+   * privacy portal has none.
+   */
+  page: v.exactOptional(v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{16,64}$/))),
 });
 /** A proof of consent. */
 export type ConsentProof = v.InferOutput<typeof ConsentProofSchema>;
@@ -352,6 +358,8 @@ export const PROOF_FAILURES = [
   "press_outside_button",
   /** `endReached` does not follow from the trace, the viewport and `policyEnd`. */
   "end_reached_mismatch",
+  /** A page of the middleware without the ID of its page token, or a portal page with one. */
+  "page_mismatch",
 ] as const;
 /** One of {@link PROOF_FAILURES}. */
 export type ProofFailure = (typeof PROOF_FAILURES)[number];
@@ -373,6 +381,8 @@ export type ProofVerification =
  *    start before it. For `keyboard` `landing` is `null`.
  * 5. `endReached` is true exactly when `policyEnd` is not `null` and
  *    {@link endOfPolicyReached} holds for the viewport's height and the summary's `maxScrollY`.
+ * 6. A page of the middleware (`consent_page`, `merge_prompt`) names its page token in `page`;
+ *    a page of the portal names none.
  *
  * A proof with very little interaction is valid: a keyboard or screen reader user may produce a
  * single key press.
@@ -392,6 +402,8 @@ export function verifyProof(input: unknown): ProofVerification {
       : summary[key] === proof.summary[key],
   );
   if (!same) failures.push("summary_mismatch");
+
+  if ((proof.surface === "portal") !== (proof.page === undefined)) failures.push("page_mismatch");
 
   const last = samples.at(-1);
   if (last?.t !== proof.pressedAt) failures.push("press_time_mismatch");

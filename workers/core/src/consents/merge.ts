@@ -2,11 +2,18 @@
  * Identity merge (protocol §7, "Identity merge"; §11, `POST /v1/apps/{app}/merges`): an anonymous
  * visitor signs in. The merge is its own record; nothing earlier is rewritten.
  */
-import { EventSchema, eventId, mergeConsent, mergeRecord, toTimestamp } from "@consentedge/schema";
+import {
+  EventSchema,
+  eventId,
+  mergeConsent,
+  mergeRecord,
+  timestampMs,
+  toTimestamp,
+} from "@consentedge/schema";
 import type { MergeRequest, MergeResponse, StoredEvent } from "@consentedge/schema";
 import * as v from "valibot";
 import { HttpProblem } from "../http/problem.ts";
-import type { AppRecord } from "../store/index.ts";
+import type { AppRecord, Store } from "../store/index.ts";
 import {
   checkConsentRecord,
   pokeApp,
@@ -22,6 +29,28 @@ function refused(code: string, detail: string): HttpProblem {
   return new HttpProblem("invalid_event", { detail, extensions: { code } });
 }
 
+/** True when a `merged` record of another account of the app already names the visitor. */
+async function mergedElsewhere(
+  store: Store,
+  app: string,
+  anonymous: string,
+  account: string,
+): Promise<boolean> {
+  for (let after = 0; ;) {
+    const page = await store.searchEvents({ app, type: "merged", after, limit: 500 });
+    if (
+      page.entries.some(
+        ({ event }) =>
+          event.type === "merged" && event.from === anonymous && event.subject !== account,
+      )
+    ) {
+      return true;
+    }
+    if (page.next === null) return false;
+    after = page.next;
+  }
+}
+
 /**
  * Merges an anonymous visitor into an account, or says what to ask first.
  *
@@ -33,7 +62,8 @@ function refused(code: string, detail: string): HttpProblem {
  *   merge, with a proof and a receipt that verify. Core then records the merge and the answer.
  *
  * Answers `conflict` (409) while no policy version is in force: there is nothing to merge
- * against. An `answer` for a merge without conflicts is refused (`nothing_to_answer`).
+ * against; and when the visitor is already linked to another account (`already_merged`). A merge
+ * dated ahead of now beyond the skew window is refused (`in_the_future`). An `answer` for a merge without conflicts is refused (`nothing_to_answer`).
  */
 export async function mergeIdentities(
   context: ConsentContext,
@@ -55,6 +85,19 @@ export async function mergeIdentities(
       events: answer ? [merged, answer] : [merged],
       state: accountSide.state,
     };
+  }
+  // A merge is a record like any other: it is not dated ahead of now beyond the skew window.
+  // One dated far ahead would outrank every later withdrawal of what it carries.
+  if (timestampMs(request.occurredAt) > context.now + context.skewWindowMs) {
+    throw refused("in_the_future", "The merge is dated in the future.");
+  }
+  // A visitor is one person. Once it is linked to an account, it is not linked to another:
+  // the second account never made the visitor's choices.
+  if (await mergedElsewhere(store, app.id, anonymous, account)) {
+    throw new HttpProblem("conflict", {
+      detail: "The visitor is already linked to another account.",
+      extensions: { code: "already_merged" },
+    });
   }
   const { inForce } = accountSide;
   if (!inForce) {

@@ -19,6 +19,17 @@ import type {
 } from "@consentedge/schema";
 import type { PolicyStore, ReportStore, Seen } from "../store/index.ts";
 
+/**
+ * The most distinct rows core keeps per app: of findings of one source, of drift reports, and of
+ * Content-Security-Policy violations. What browsers report reaches core without a party and
+ * without proof, so anybody can invent hosts and pages. Beyond the cap a report still counts up
+ * what is known, and adds nothing new; an administrator dismisses rows to make room.
+ */
+export const MAX_REPORT_ROWS = 2000;
+
+/** Rows that were not seen for this many days are removed by the scheduled run. */
+export const REPORT_RETENTION_DAYS = 90;
+
 /** Merges entries with the same key: counts add up, the earliest and the latest time are kept. */
 function merge<T extends { key: string; count: number; seenAt: Timestamp }>(rows: T[]): Seen<T>[] {
   const byKey = new Map<string, Seen<T>>();
@@ -59,7 +70,7 @@ export async function recordFindings(
   app: string,
   findings: readonly Finding[],
 ): Promise<number> {
-  await store.recordFindings(app, await seenFindings(app, findings));
+  await store.recordFindings(app, await seenFindings(app, findings), MAX_REPORT_ROWS);
   return findings.length;
 }
 
@@ -75,7 +86,7 @@ export async function recordDrift(
       return { ...identity, count, seenAt, key: await keyOf(app, identity) };
     }),
   );
-  await store.recordDrift(app, merge(rows));
+  await store.recordDrift(app, merge(rows), MAX_REPORT_ROWS);
   return reports.length;
 }
 
@@ -127,12 +138,12 @@ export async function recordCspReports(
       key: await keyOf(app, violation),
     })),
   );
-  await store.recordCspViolations(app, merge(rows));
+  await store.recordCspViolations(app, merge(rows), MAX_REPORT_ROWS);
   const declarations = (await store.policyInForce(app))?.version.declarations ?? [];
   const findings = violations.flatMap((violation) => {
     const finding = cspFinding(violation, receivedAt, coverage(violation, declarations));
     return finding ? [finding] : [];
   });
-  await store.recordFindings(app, await seenFindings(app, findings));
+  await store.recordFindings(app, await seenFindings(app, findings), MAX_REPORT_ROWS);
   return violations.length;
 }

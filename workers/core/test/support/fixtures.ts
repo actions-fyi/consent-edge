@@ -233,6 +233,10 @@ export function proofOf(options: ProofOptions = {}): ConsentProof {
     activation: keyboard ? "keyboard" : "pointer",
     landing: keyboard ? null : { x: 312, y: 905 },
     pressedAt: summary.durationMs,
+    // A page of the middleware names its page token; a page of the portal has none.
+    ...((options.surface ?? "consent_page") === "portal"
+      ? {}
+      : { page: "0123456789abcdef0123456789abcdef" }),
   };
 }
 

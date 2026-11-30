@@ -1,14 +1,9 @@
 /**
  * The middleware's configuration: variables only (see wrangler.jsonc). Nothing about a site is
- * in the code.
+ * in the code. What an administrator sets for the site (validity, Content-Security-Policy mode,
+ * regional rules, rights sections) is not a variable: it is read from core (see site.ts).
  */
-import {
-  consentValidityMs,
-  CSP_MODES,
-  DEFAULT_CONSENT_VALIDITY,
-  isAppSlug,
-  type CspMode,
-} from "@consentedge/schema";
+import { isAppSlug } from "@consentedge/schema";
 
 /** Where the policy of the site comes from. */
 export const POLICY_SOURCES = ["served", "authored"] as const;
@@ -30,9 +25,6 @@ export interface Config {
   /** True on an `https:` site: cookies get the `__Host-` prefix and `Secure`. */
   secure: boolean;
   policySource: PolicySource;
-  cspMode: CspMode;
-  /** How long a consent lasts, in milliseconds. */
-  validityMs: number;
   /** Where the permanent link to the privacy portal points. */
   portalUrl: string;
   /** How long cached documents are used before a background refresh, in milliseconds. */
@@ -42,15 +34,7 @@ export interface Config {
 /** The variables the configuration is read from. */
 export type ConfigVariables = Pick<
   Env,
-  | "APP"
-  | "CORE_URL"
-  | "ORIGIN"
-  | "SITE_ORIGIN"
-  | "POLICY_SOURCE"
-  | "CSP_MODE"
-  | "CONSENT_VALIDITY"
-  | "PORTAL_URL"
-  | "CACHE_SECONDS"
+  "APP" | "CORE_URL" | "ORIGIN" | "SITE_ORIGIN" | "POLICY_SOURCE" | "PORTAL_URL" | "CACHE_SECONDS"
 >;
 
 /** A configuration, or the name of the variable that is wrong. */
@@ -93,19 +77,10 @@ export function readConfig(env: ConfigVariables, requestUrl: URL): ConfigResult 
   if (siteOrigin === undefined) return fail("SITE_ORIGIN");
   const policySource = (env.POLICY_SOURCE || "served") as PolicySource;
   if (!POLICY_SOURCES.includes(policySource)) return fail("POLICY_SOURCE");
-  const cspMode = (env.CSP_MODE || "report-only") as CspMode;
-  if (!CSP_MODES.includes(cspMode)) return fail("CSP_MODE");
-  let validityMs: number;
-  try {
-    validityMs = consentValidityMs(env.CONSENT_VALIDITY || DEFAULT_CONSENT_VALIDITY);
-  } catch {
-    return fail("CONSENT_VALIDITY");
-  }
-  if (validityMs <= 0) return fail("CONSENT_VALIDITY");
   const portalUrl = env.PORTAL_URL ? baseUrl(env.PORTAL_URL) : coreUrl;
   if (portalUrl === undefined) return fail("PORTAL_URL");
   const cacheSeconds = Number(env.CACHE_SECONDS || "60");
-  if (!Number.isFinite(cacheSeconds) || cacheSeconds < 60) return fail("CACHE_SECONDS");
+  if (!Number.isFinite(cacheSeconds) || cacheSeconds < 1) return fail("CACHE_SECONDS");
   return {
     ok: true,
     config: {
@@ -116,8 +91,6 @@ export function readConfig(env: ConfigVariables, requestUrl: URL): ConfigResult 
       siteOrigin,
       secure: siteOrigin.startsWith("https:"),
       policySource,
-      cspMode,
-      validityMs,
       portalUrl,
       cacheMs: cacheSeconds * 1000,
     },

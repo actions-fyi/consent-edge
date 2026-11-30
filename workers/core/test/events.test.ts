@@ -187,20 +187,30 @@ test("before any policy is known a withdrawal waits; a dropped declaration can s
   );
 });
 
-test("a withdrawal from the middleware pokes the app; one from the app does not need to", async () => {
+test("a withdrawal from the middleware pokes the app, and one from the app pokes the middleware", async () => {
   const { controlApp, waitForReceived, received } = await import("./support/harness.ts");
   await controlApp("app-hooks", { reset: true });
   await registerApp("app-hooks", undefined, { baseUrl: "https://app-hooks.test" });
   await inForce("app-hooks");
-  const subject = "device:poke";
-  await sendEvents([withdrawal("app-hooks", subject, ["newsletter"], "app")], { as: "app-hooks" });
-  await sendEvents([withdrawal("app-hooks", subject, ["analytics"], "gate")], {
+  const fromApp = "person:app-hooks/poke-a";
+  const fromGate = "device:poke";
+  await sendEvents([withdrawal("app-hooks", fromApp, ["newsletter"], "app")], { as: "app-hooks" });
+  await sendEvents([withdrawal("app-hooks", fromGate, ["analytics"], "gate")], {
     gate: "app-hooks",
   });
-  const poke = await waitForReceived("app-hooks", (entry) => entry.body?.["type"] === "sync.poke");
-  expect(poke.body?.["subjects"]).toEqual([subject]);
-  const pokes = (await received("app-hooks")).filter(
-    (entry) => entry.body?.["type"] === "sync.poke",
+  const isPoke = (entry: { body?: Record<string, unknown> | null }): boolean =>
+    entry.body?.["type"] === "sync.poke";
+  // Each learns at once what the other recorded, and is not told what it recorded itself.
+  const toApp = await waitForReceived(
+    "app-hooks",
+    (entry) => isPoke(entry) && entry.path === "/webhooks",
   );
-  expect(pokes).toHaveLength(1);
+  expect(toApp.body?.["subjects"]).toEqual([fromGate]);
+  const toGate = await waitForReceived(
+    "app-hooks",
+    (entry) => isPoke(entry) && entry.path === "/.well-known/consentedge/poke",
+  );
+  expect(toGate.body?.["subjects"]).toEqual([fromApp]);
+  expect(toGate.signature).toBe("ok");
+  expect((await received("app-hooks")).filter(isPoke)).toHaveLength(2);
 });

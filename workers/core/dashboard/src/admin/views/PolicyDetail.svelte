@@ -327,6 +327,19 @@
           >
         </div>
       </section>
+    {:else if state === "approved"}
+      <section class="card stack" aria-labelledby="pv-take-back">
+        <h2 id="pv-take-back">{t("policy.take_back_title")}</h2>
+        <p class="prose">{t("policy.take_back_text")}</p>
+        <div class="row">
+          <button
+            type="button"
+            class="button danger"
+            disabled={!row.mayDecide}
+            onclick={() => (rejecting = true)}>{t("policy.take_back")}</button
+          >
+        </div>
+      </section>
     {/if}
 
     <Confirm

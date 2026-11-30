@@ -13,9 +13,9 @@ import {
 import * as v from "valibot";
 import { buildProof, CaptureSchema, MAX_SUBMISSION_LENGTH } from "../consent/capture.ts";
 import { recordContext, RecordError, sealConsent, type ConsentAct } from "../consent/record.ts";
-import { json, readBody, redirect, refuse, withCookies } from "../http.ts";
+import { json, notRecorded, readBody, redirect, refuse, withCookies } from "../http.ts";
 import { writeMergeState } from "../merge-state.ts";
-import { enqueue } from "../outbox.ts";
+import { send } from "../outbox.ts";
 import { mergePage } from "../pages/merge-page.ts";
 import type { Runtime } from "../runtime.ts";
 import {
@@ -25,7 +25,8 @@ import {
   safeReturn,
   type Session,
 } from "../session.ts";
-import { consentRequest, keepState } from "./consent.ts";
+import { issuePageToken } from "../consent/page-token.ts";
+import { consentRequest, keepState, takeToken } from "./consent.ts";
 
 const ids = v.pipe(v.array(v.string()), v.maxLength(256));
 
@@ -36,6 +37,8 @@ export const MergeSubmissionSchema = v.strictObject({
   return: v.exactOptional(v.string()),
   version: v.number(),
   offered: ids,
+  /** The page token the prompt was served with. */
+  token: v.pipe(v.string(), v.maxLength(4096)),
   capture: CaptureSchema,
 });
 
@@ -56,7 +59,16 @@ async function show(session: Session): Promise<Response> {
   const merge = conflictsOf(session);
   const rendered = renderForSession(session);
   if (!merge || !rendered) return withCookies(redirect(returnTo, 302), cookies);
-  return withCookies(mergePage(session, rendered.view, merge.state.conflicts, returnTo), cookies);
+  const token = await issuePageToken(session, {
+    surface: "merge_prompt",
+    version: session.bundle?.version.number ?? 1,
+    root: session.bundle?.version.root ?? "",
+    offered: merge.state.conflicts.map((conflict) => conflict.declaration),
+  });
+  return withCookies(
+    mergePage(session, rendered.view, merge.state.conflicts, returnTo, token),
+    cookies,
+  );
 }
 
 async function answer(session: Session): Promise<Response> {
@@ -87,7 +99,14 @@ async function answer(session: Session): Promise<Response> {
   if (submission.capture.button.id !== "confirm") {
     return refuse("invalid_request", "The recorded button is not the pressed one");
   }
-  const built = buildProof(submission.capture, "merge_prompt");
+  const taken = await takeToken(session, submission.token, submission.capture, {
+    surface: "merge_prompt",
+    version: bundle.version.number,
+    root: bundle.version.root,
+    offered: asked,
+  });
+  if (taken instanceof Response) return taken;
+  const built = buildProof(submission.capture, "merge_prompt", taken);
   if (!built.ok) {
     return refuse("invalid_proof", "The recorded interaction does not verify", {
       failures: built.failures,
@@ -130,21 +149,22 @@ async function answer(session: Session): Promise<Response> {
     }
     throw error;
   }
-  const settle = async (): Promise<void> => {
-    await writeMergeState(runtime, visitor.subject, { status: "answered", account: party.subject });
-    await enqueue(runtime.env, [
-      {
-        kind: "merge",
-        request: {
-          anonymous: visitor.subject,
-          account: party.subject,
-          occurredAt,
-          answer: consentRequest(act),
-        },
+  // The answer is a consent record: it is on its way to core before it takes effect.
+  const queued = await send(runtime.env, [
+    {
+      kind: "merge",
+      request: {
+        anonymous: visitor.subject,
+        account: party.subject,
+        occurredAt,
+        answer: consentRequest(act),
       },
-    ]);
-  };
-  runtime.waitUntil(settle());
+    },
+  ]);
+  if (!queued) return withCookies(notRecorded(), session.identity.setCookies);
+  runtime.waitUntil(
+    writeMergeState(runtime, visitor.subject, { status: "answered", account: party.subject }),
+  );
   const response = json({ redirect: safeReturn(submission.return, runtime.config.siteOrigin) });
   return withCookies(response, [
     ...session.identity.setCookies,

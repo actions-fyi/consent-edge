@@ -70,7 +70,7 @@ export function policyAdminRoutes(): Hono<CoreEnv> {
       : row.version.comparedWith === null
         ? null
         : await store.getPolicy(app.id, row.version.comparedWith);
-    const required = requiredVariables(row, settings.rightsSections);
+    const required = requiredVariables(row);
     const values = variablesFor(settings, app);
     const detail: PolicyVersionDetail = {
       ...summary(row),
@@ -107,6 +107,7 @@ export function policyAdminRoutes(): Hono<CoreEnv> {
     const rendered = servePolicy(row, {
       jurisdiction,
       rights: settings.rightsSections,
+      deployment: settings.variables,
       variables: row.version.variables ?? variablesFor(settings, app),
     });
     return c.json(

@@ -211,3 +211,15 @@ test("a request about another app's party is refused", async () => {
   );
   expect(malformed.status).toBe(400);
 });
+
+test("an erasure of one declaration also removes the data of what depends on it", async () => {
+  const { dependentsOf } = await import("../src/instance.ts");
+  const w = await world();
+  expect(dependentsOf(w.inst, "performance-tracking")).toEqual([
+    "performance-tracking",
+    "reading-habits",
+  ]);
+  expect(dependentsOf(w.inst, "reading-habits")).toEqual(["reading-habits"]);
+  // Everything depends on the account.
+  expect(dependentsOf(w.inst, "account")).toContain("newsletter");
+});

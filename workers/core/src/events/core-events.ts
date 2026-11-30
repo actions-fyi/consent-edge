@@ -6,8 +6,9 @@
 import { EventSchema, eventId, toTimestamp } from "@consentedge/schema";
 import type { EventInput, StoredEvent } from "@consentedge/schema";
 import * as v from "valibot";
+import { afterStored } from "../requests/erasure.ts";
 import type { Store } from "../store/index.ts";
-import { enqueueWebhook, type WebhookQueue } from "../webhooks/messages.ts";
+import { enqueueGatePoke, enqueueWebhook, type WebhookQueue } from "../webhooks/messages.ts";
 
 /** What recording needs from its surroundings. */
 export interface RecordContext {
@@ -23,7 +24,8 @@ export interface RecordContext {
 export type CoreEventInput = EventInput & { origin: "core" };
 
 /**
- * Stores an event of origin `core` for `app` and enqueues a `sync.poke` for its subject. The
+ * Stores an event of origin `core` for `app` and enqueues a `sync.poke` for its subject, for the
+ * app and for the middleware of its site. The
  * event is validated like any other: it cannot carry anything the schema does not know. The poke
  * is enqueued after the event is stored; if enqueuing fails, the app still finds the event at its
  * next scheduled sync.
@@ -35,12 +37,17 @@ export async function recordCoreEvent(
 ): Promise<StoredEvent> {
   const event = v.parse(EventSchema, input);
   const stored = { ...event, id: await eventId(event) } as StoredEvent;
-  await context.store.appendEvents(app, [stored], { receivedAt: toTimestamp(context.now) });
+  const appended = await context.store.appendEvents(app, [stored], {
+    receivedAt: toTimestamp(context.now),
+  });
+  if (appended.outcomes[0] === "stored") await afterStored(context, app, [stored]);
   await enqueueWebhook(
     context.queue,
     app,
     { type: "sync.poke", subjects: [stored.subject] },
     context.origin,
   );
+  // The middleware did not record this either: it is told, so that the change counts at once.
+  await enqueueGatePoke(context.queue, app, [stored.subject], context.origin);
   return stored;
 }

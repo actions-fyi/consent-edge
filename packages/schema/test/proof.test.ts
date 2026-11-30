@@ -46,6 +46,7 @@ function exampleProof(change: (proof: ConsentProof) => void = () => {}): Consent
     activation: "pointer",
     landing: { x: 312, y: 905 },
     pressedAt: 871,
+    page: "0123456789abcdef0123456789abcdef",
   };
   change(proof);
   return proof;
@@ -210,7 +211,7 @@ describe("the proof of consent (§7)", () => {
   test("the example verifies, and has a fixed hash", async () => {
     expect(verifyProof(exampleProof())).toEqual({ ok: true, proof: exampleProof() });
     expect(await hashProof(exampleProof())).toBe(
-      "sha256:76fd183182ee8128c0bd83ad7c80c44e2de23547eafabc4c19a898e12d61246a",
+      "sha256:39b551eb84b8db27a0651fdee093f95faff21f4f4d0e9faf89aa3f123f3a04b5",
     );
   });
 
@@ -377,11 +378,19 @@ describe("the proof of consent (§7)", () => {
   test("the merge prompt and the portal show no policy", () => {
     const portal = exampleProof((proof) => {
       proof.surface = "portal";
+      delete proof.page;
       proof.policyEnd = null;
       proof.endReached = false;
       proof.button = { ...proof.button, id: "confirm", text: "Confirm" };
     });
     expect(verifyProof(portal).ok).toBe(true);
+    // A page of the middleware names the page token it was served with; the portal has none.
+    expect(failures({ ...portal, page: "0123456789abcdef0123456789abcdef" })).toEqual([
+      "page_mismatch",
+    ]);
+    const { page: _page, ...unserved } = exampleProof();
+    expect(failures(unserved)).toEqual(["page_mismatch"]);
+    expect(failures({ ...unserved, page: "short" })).toEqual(["malformed"]);
     expect(failures({ ...portal, endReached: true })).toEqual(["end_reached_mismatch"]);
   });
 });

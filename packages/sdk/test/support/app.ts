@@ -85,6 +85,14 @@ export const previews = kv("CACHE", {
   schema: DraftSchema,
 });
 
+/** What depends on the page statistics: derived from them, and kept under its own declaration. */
+export const habits = kv("CACHE", {
+  declaration: "reading-habits",
+  prefix: "habits:",
+  subject: "person",
+  schema: v.object({ top: v.string() }),
+});
+
 export const avatars = r2("FILES", {
   declaration: "account",
   prefix: "avatar/",
@@ -93,7 +101,17 @@ export const avatars = r2("FILES", {
 
 export const jobs = queue("JOBS", { declaration: "newsletter", schema: DraftSchema });
 
-export const stores = [users, drafts, pageViews, teamMembers, editions, previews, avatars, jobs];
+export const stores = [
+  users,
+  drafts,
+  pageViews,
+  teamMembers,
+  editions,
+  previews,
+  habits,
+  avatars,
+  jobs,
+];
 
 export const features = {
   digest: ["newsletter"],

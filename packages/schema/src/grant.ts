@@ -121,9 +121,55 @@ function actOf(event: StoredEvent, declaration: DeclarationId): Act | undefined 
   return undefined;
 }
 
+/** A place in the order of a party's records: the time in milliseconds, then the ID. */
+export interface RecordPosition {
+  ms: number;
+  id: string;
+}
+
+/**
+ * Where a party's records begin to count (protocol §7, "Erasure"): the position of its latest
+ * completed erasure of everything, or `undefined` when it has none. An erasure of everything is
+ * a `request_erasure` without `declaration`; it is completed by a `request_completed` of the same
+ * subject that names the same `request`. Whoever recorded the two (the app, the middleware,
+ * core) does not matter. Records at or before that position no longer count for the state: the
+ * party is as if it had never answered.
+ *
+ * `events` are the events of one party, or of several with `subject` given.
+ */
+export function erasurePosition(
+  events: Iterable<StoredEvent>,
+  subject?: string,
+): RecordPosition | undefined {
+  const erasures = new Set<string>();
+  const completions: Extract<StoredEvent, { type: "request_completed" }>[] = [];
+  for (const event of events) {
+    if (subject !== undefined && event.subject !== subject) continue;
+    if (event.type === "request_erasure" && event.declaration === undefined) {
+      erasures.add(`${event.subject}\n${event.request}`);
+    } else if (event.type === "request_completed") {
+      completions.push(event);
+    }
+  }
+  let latest: RecordPosition | undefined;
+  for (const event of completions) {
+    if (!erasures.has(`${event.subject}\n${event.request}`)) continue;
+    const position = { ms: Date.parse(event.occurredAt), id: event.id };
+    if (!latest || comparePositions(position, latest) > 0) latest = position;
+  }
+  return latest;
+}
+
+/** Orders two positions: by time, then by ID. */
+export function comparePositions(a: RecordPosition, b: RecordPosition): number {
+  return a.ms - b.ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 /**
  * Computes the grant of one party for one declaration from a set of events (protocol §7, State).
  *
+ * 0. Records at or before the party's latest completed erasure of everything do not count
+ *    ({@link erasurePosition}).
  * 1. Take the records that name the declaration (of `options.subject`, if given; otherwise the
  *    caller passes the events of one party): a `consent` that offered it allows it if it is in
  *    `granted` and declines it otherwise; a `withdrawn` that lists it withdraws it; a `merged`
@@ -139,15 +185,15 @@ function actOf(event: StoredEvent, declaration: DeclarationId): Act | undefined 
  */
 export function computeGrant(events: Iterable<StoredEvent>, options: ComputeGrantOptions): Grant {
   const skewWindowMs = options.skewWindowMs ?? DEFAULT_SKEW_WINDOW_MS;
+  const all = [...events];
+  const erased = erasurePosition(all, options.subject);
   const byId = new Map<string, Act>();
-  for (const event of events) {
+  for (const event of all) {
     if (options.subject !== undefined && event.subject !== options.subject) continue;
     const act = actOf(event, options.declaration);
-    if (act) byId.set(event.id, act);
+    if (act && !(erased && comparePositions(act, erased) <= 0)) byId.set(event.id, act);
   }
-  const ordered = [...byId.values()].toSorted(
-    (a, b) => a.ms - b.ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-  );
+  const ordered = [...byId.values()].toSorted(comparePositions);
 
   let decider: Act | undefined;
   let lastWithdrawalMs = -Infinity;

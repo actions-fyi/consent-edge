@@ -2,11 +2,13 @@ import {
   decodeTrace,
   matchesNamePattern,
   MAX_TRACE_LENGTH,
+  removesCookie,
   verifyProof,
 } from "@consentedge/schema";
 import * as v from "valibot";
 import { expect, test } from "vitest";
 import { glob } from "../page/glob.ts";
+import { removes } from "../page/removal.ts";
 import { readConfig } from "../src/config.ts";
 import { buildProof, CaptureSchema, type Capture } from "../src/consent/capture.ts";
 import {
@@ -16,11 +18,16 @@ import {
   ownCookieNames,
   parseCookies,
   parseSetCookie,
+  removalCookie,
+  expireCookie,
 } from "../src/cookies.ts";
 import { errorCode } from "../src/log.ts";
 import { escapeHtml, firstHeading, renderMarkdown } from "../src/pages/markdown.ts";
 import { fromThisSite, safeReturn } from "../src/session.ts";
 import { clickCapture } from "./support/harness.ts";
+
+/** The ID of a page token, as a proof names it. */
+const PAGE = "0123456789abcdef0123456789abcdef";
 
 test("the page script's pattern matching is the schema package's", () => {
   const patterns = ["session", "_perf_*", "*s*", "a*b*c", "*.id", "x*", "ui.*.*", "a**"];
@@ -126,7 +133,7 @@ function capture(change: Partial<Capture> = {}): Capture {
 }
 
 test("the proof is made from what the page recorded, and verifies", () => {
-  const built = buildProof(capture(), "consent_page");
+  const built = buildProof(capture(), "consent_page", PAGE);
   expect(built).toMatchObject({
     ok: true,
     proof: {
@@ -152,6 +159,7 @@ test("the proof is made from what the page recorded, and verifies", () => {
       },
     }),
     "consent_page",
+    PAGE,
   );
   expect(unread).toMatchObject({ ok: true, proof: { endReached: false } });
   // A touch.
@@ -164,6 +172,7 @@ test("the proof is made from what the page recorded, and verifies", () => {
       activation: "touch",
     }),
     "consent_page",
+    PAGE,
   );
   expect(touch).toMatchObject({
     ok: true,
@@ -177,7 +186,7 @@ test("a long recording is thinned to the limits of the protocol", () => {
     samples.push(["m", index * 10, 100000 + (index % 900), 200000 + (index % 700)]);
   }
   samples.push(["d", 150_000, 312, 905], ["u", 150_050, 312, 905]);
-  const built = buildProof(capture({ samples, dropped: 7 }), "consent_page");
+  const built = buildProof(capture({ samples, dropped: 7 }), "consent_page", PAGE);
   expect(built.ok).toBe(true);
   if (!built.ok) return;
   expect(built.proof.trace.length).toBeLessThanOrEqual(MAX_TRACE_LENGTH);
@@ -195,10 +204,11 @@ test("a recording that cannot be a proof is refused with the reason", () => {
         ],
       }),
       "consent_page",
+      PAGE,
     ),
   ).toEqual({ ok: false, failures: ["out_of_order"] });
-  expect(buildProof(capture({ samples: [] }), "consent_page")).toMatchObject({ ok: false });
-  expect(buildProof(capture({ activation: "keyboard" }), "consent_page")).toEqual({
+  expect(buildProof(capture({ samples: [] }), "consent_page", PAGE)).toMatchObject({ ok: false });
+  expect(buildProof(capture({ activation: "keyboard" }), "consent_page", PAGE)).toEqual({
     ok: false,
     failures: ["press_not_in_trace"],
   });
@@ -208,6 +218,7 @@ test("a recording that cannot be a proof is refused with the reason", () => {
         button: { id: "allow_all", text: " ", rect: { x: 280, y: 890, width: 160, height: 40 } },
       }),
       "consent_page",
+      PAGE,
     ),
   ).toEqual({ ok: false, failures: ["malformed"] });
   // The button's text is kept as one line.
@@ -220,6 +231,7 @@ test("a recording that cannot be a proof is refused with the reason", () => {
       },
     }),
     "consent_page",
+    PAGE,
   );
   expect(spaced).toMatchObject({ ok: true, proof: { button: { text: "Allow all" } } });
   // What the page may send is bounded.
@@ -245,7 +257,10 @@ test("cookie headers are read and written without touching values", () => {
   expect(parseSetCookie("id=7; Path=/; Domain=.Shop.Example.; Secure")).toEqual({
     name: "id",
     domain: "shop.example",
+    path: "/",
   });
+  expect(parseSetCookie("id=7; Path=/a; path=/shop/x")).toEqual({ name: "id", path: "/shop/x" });
+  expect(parseSetCookie("id=7; Path=relative")).toEqual({ name: "id" });
   expect(parseSetCookie("id=7; Domain=1.2.3.4")).toEqual({ name: "id" });
   expect(parseSetCookie("=novalue")).toBeUndefined();
   expect(parseSetCookie("nameless")).toBeUndefined();
@@ -273,8 +288,6 @@ const VARS = {
   ORIGIN: "",
   SITE_ORIGIN: "",
   POLICY_SOURCE: "",
-  CSP_MODE: "",
-  CONSENT_VALIDITY: "",
   PORTAL_URL: "",
   CACHE_SECONDS: "",
 };
@@ -291,8 +304,6 @@ test("the configuration is read from variables, with defaults", () => {
       siteOrigin: "http://localhost:8787",
       secure: false,
       policySource: "served",
-      cspMode: "report-only",
-      validityMs: 365 * 24 * 60 * 60 * 1000,
       portalUrl: "https://core.example/base",
       cacheMs: 60_000,
     },
@@ -303,8 +314,6 @@ test("the configuration is read from variables, with defaults", () => {
       ORIGIN: "https://app.internal/ignored/path",
       SITE_ORIGIN: "https://www.example",
       POLICY_SOURCE: "authored",
-      CSP_MODE: "enforce",
-      CONSENT_VALIDITY: "P6M",
       PORTAL_URL: "https://privacy.example/me",
       CACHE_SECONDS: "300",
     },
@@ -317,7 +326,6 @@ test("the configuration is read from variables, with defaults", () => {
       siteOrigin: "https://www.example",
       secure: true,
       policySource: "authored",
-      cspMode: "enforce",
       portalUrl: "https://privacy.example/me",
       cacheMs: 300_000,
     },
@@ -334,10 +342,8 @@ test("a wrong variable is named, never repeated", () => {
     [{ ORIGIN: "not a url" }, "ORIGIN"],
     [{ SITE_ORIGIN: "javascript:1" }, "SITE_ORIGIN"],
     [{ POLICY_SOURCE: "magic" }, "POLICY_SOURCE"],
-    [{ CSP_MODE: "block" }, "CSP_MODE"],
-    [{ CONSENT_VALIDITY: "a year" }, "CONSENT_VALIDITY"],
     [{ PORTAL_URL: "nope" }, "PORTAL_URL"],
-    [{ CACHE_SECONDS: "5" }, "CACHE_SECONDS"],
+    [{ CACHE_SECONDS: "0" }, "CACHE_SECONDS"],
   ];
   for (const [change, variable] of wrong) {
     expect(readConfig({ ...VARS, ...change }, url)).toEqual({ ok: false, variable });
@@ -389,4 +395,48 @@ test("a log line never carries an error's message", () => {
     "Error",
   );
   expect(errorCode("a string")).toBe("error");
+});
+
+test("the page script's removal test is the schema package's", () => {
+  const now = Date.parse("2026-11-30T12:00:00Z");
+  for (const value of [
+    "id=; Max-Age=0",
+    "id=x; max-age = -1; Path=/",
+    "id=x; Max-Age=3600; Max-Age=0",
+    "id=abc; Max-Age=0999999",
+    "id=abc; Max-Age=0; Max-Age=31536000",
+    "id=abc; Max-Age=0x",
+    "id=abc; Max-Age=-",
+    "id=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+    "id=x; Expires=Thu, 01 Jan 2099 00:00:00 GMT",
+    "id=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=60",
+    "id=x; Expires=never",
+    "id=max-age=0",
+    "id=abc",
+  ]) {
+    expect([value, removes(value, now)]).toEqual([value, removesCookie(value, now)]);
+  }
+});
+
+test("a cookie of the app is expired for the host, its parent domains and the path prefixes", () => {
+  expect(expireCookie("_ga", { host: "shop.example.com", path: "/a/b/c" })).toEqual([
+    "_ga=; Path=/; Max-Age=0",
+    "_ga=; Path=/a; Max-Age=0",
+    "_ga=; Path=/a/b; Max-Age=0",
+    "_ga=; Path=/; Domain=shop.example.com; Max-Age=0",
+    "_ga=; Path=/a; Domain=shop.example.com; Max-Age=0",
+    "_ga=; Path=/a/b; Domain=shop.example.com; Max-Age=0",
+    "_ga=; Path=/; Domain=example.com; Max-Age=0",
+    "_ga=; Path=/a; Domain=example.com; Max-Age=0",
+    "_ga=; Path=/a/b; Domain=example.com; Max-Age=0",
+  ]);
+  expect(expireCookie("_ga", { host: "localhost", path: "/" })).toEqual([
+    "_ga=; Path=/; Max-Age=0",
+  ]);
+  expect(expireCookie("_ga", { host: "127.0.0.1", path: "/x" })).toEqual([
+    "_ga=; Path=/; Max-Age=0",
+  ]);
+  expect(removalCookie({ name: "id", path: "/shop", domain: "example.com" }, true)).toBe(
+    "id=; Max-Age=0; Path=/shop; Domain=example.com; Secure",
+  );
 });

@@ -4,18 +4,19 @@
  * erasure request and applies its effect on cookies and storage at once.
  */
 import {
+  decideAll,
   GATE_WELL_KNOWN,
   partyClearCookie,
   PRIVACY_MD_CONTENT_TYPE,
   visitorClearCookie,
-  withdrawalScope,
   type ConsentState,
 } from "@consentedge/schema";
 import { makeErasureRequest, makeWithdrawal, RecordError } from "../consent/record.ts";
 import { expireCookie, identityClearCookie, isGateCookie } from "../cookies.ts";
-import { redirect, refuse, withCookies } from "../http.ts";
-import { enqueue } from "../outbox.ts";
+import { notRecorded, redirect, refuse, withCookies } from "../http.ts";
+import { send } from "../outbox.ts";
 import { noPolicyPage, policyPage } from "../pages/policy-page.ts";
+import { expiryCookies } from "../response.ts";
 import { partyCookie, storePartyState, visitorCookie } from "../party.ts";
 import type { Runtime } from "../runtime.ts";
 import { fromThisSite, openSession, renderForSession, type Session } from "../session.ts";
@@ -76,19 +77,22 @@ async function withdraw(session: Session, declaration: string): Promise<Response
     if (error instanceof RecordError) return refuse("forbidden", undefined, { code: error.code });
     throw error;
   }
-  runtime.waitUntil(enqueue(runtime.env, [{ kind: "events", events: [made.event] }]));
-  // The withdrawal takes effect at once: the cookies it covers are expired on this response,
-  // and the page script removes the storage keys on the next page.
-  const scope = withdrawalScope({
-    declarations: decisions.declarations,
-    withdrawn: [declaration],
-    entitled: decisions.entitled,
-    cookies: session.cookies.map((cookie) => cookie.name),
-  });
+  // No effect without a record on its way to core.
+  if (!(await send(runtime.env, [{ kind: "events", events: [made.event] }]))) return notRecorded();
+  // The withdrawal takes effect at once: what the party is entitled to is decided again with
+  // the new state, so that the cookies of the withdrawn declaration and of every declaration
+  // that depends on it are expired on this response. The page script removes the storage keys
+  // on the next page.
+  const after = decideAll({
+    ...decisions.context,
+    party: { kind: party.kind, grants: made.state.grants },
+  })
+    .filter((decision) => decision.entitled)
+    .map((decision) => decision.declaration);
   return withCookies(back, [
     ...session.identity.setCookies,
     await stateCookie(runtime, made.state, party.kind === "device"),
-    ...scope.cookies.map(expireCookie),
+    ...expiryCookies(session, after),
   ]);
 }
 
@@ -107,7 +111,7 @@ async function erase(session: Session): Promise<Response> {
     if (error instanceof RecordError) return refuse("forbidden", undefined, { code: error.code });
     throw error;
   }
-  runtime.waitUntil(enqueue(runtime.env, [{ kind: "events", events: [event] }]));
+  if (!(await send(runtime.env, [{ kind: "events", events: [event] }]))) return notRecorded();
   // An erasure request removes everything, the middleware's own cookies included.
   const secure = { secure: runtime.config.secure };
   const response = redirect(`${GATE_WELL_KNOWN.policy}?${ERASED_PARAMETER}=1`);
@@ -118,7 +122,7 @@ async function erase(session: Session): Promise<Response> {
     identityClearCookie(runtime.config.secure),
     ...session.cookies
       .filter((cookie) => cookie.name !== "" && !isGateCookie(cookie.name))
-      .map((cookie) => expireCookie(cookie.name)),
+      .flatMap((cookie) => expireCookie(cookie.name, { host: session.url.hostname, path: "/" })),
   ]);
 }
 

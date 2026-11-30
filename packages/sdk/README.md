@@ -38,6 +38,7 @@ export default withConsentedge<Env>(
     coreUrl: env.CORE_URL,
     signingKey: env.SIGNING_KEY, // a Worker secret: the app's Ed25519 private JWK
     siteOrigin: env.SITE_ORIGIN, // the site the middleware stands on
+    identity: "account", // the declaration the session and the party's IDs are kept under
     session: (request) => readSession(request), // { user, organisation?, authority? } or null
     stores: [users, jobs],
   }),
@@ -74,7 +75,7 @@ The cost is the compatibility flag. Every exported function that needs the party
 
 ## The build module
 
-The CLI's `build` step emits one module beside the app's `PRIVACY.md`. Its file name is
+`consentedge update` emits one module beside the app's `PRIVACY.md`. Its file name is
 `consentedge.build.ts` (`BUILD_FILE_NAME`). Its shape is the type `Build`:
 
 ```ts
@@ -268,6 +269,8 @@ esbuild do it.
   their part: `readBody("account", AccountSchema)`, `readBody("newsletter", OptInSchema)`.
 - A body that does not fit throws an `InputError`. If the handler lets it pass, the response is a
   400 problem with the paths and expectations, never the value received.
+  A router that catches errors itself has to pass this one on. Hono answers 500 for anything a
+  handler throws unless the app says `app.onError((error) => { throw error; })`.
 - Reading and labelling is not processing. Consent is checked where data is used: in declaration
   code, at a write, at a response.
 
@@ -392,7 +395,12 @@ once, before the handler runs:
   (`area: "consent_header"`).
 - User IDs are opaque IDs (protocol §2). An email address throws a `ConfigurationError`.
 
-`currentParty()` gives the party. `asParty(sessionOrSubject, fn, { region? })` runs `fn` for
+`currentParty()` gives the party. With the option `identity: "<declaration>"` the app names the
+declaration it keeps a party's identity under (the session, the opaque IDs), usually a required
+one such as `account`. A request that asks for the party then states that declaration in
+`Consentedge-Processed`, and the analyzer labels what the `session` and `organisationOf`
+callbacks read with it. The IDs themselves stay plain strings: the types do not carry that
+label. `asParty(sessionOrSubject, fn, { region? })` runs `fn` for
 another party, for background work. What it processes counts for the request around it.
 
 ### Decisions
@@ -401,7 +409,8 @@ another party, for background work. What it processes counts for the request aro
 
 - **For the party the consent header names**, the middleware's decision counts: the declaration
   is entitled exactly when the header's `ent` lists it. One exception: a withdrawal recorded in
-  the app that is later than the consent the header names refuses it (`consent_withdrawn`), so a
+  the app that is later than the consent the header names refuses it (`consent_withdrawn`), and
+  refuses every declaration that depends on the withdrawn one (`dependency_not_entitled`), so a
   withdrawal takes effect at once, also while the middleware's state is older. When `ent` does
   not list a declaration, the reason is worked out from the state the header carries.
 - **For any other party, and without a consent header**, the decision is made from the app's own
@@ -449,8 +458,9 @@ To leave a feature out up front:
   - a table whose subject column belongs to the declaration loses the subject's rows;
   - any other table has the declaration's columns set to `NULL` for the subject;
   - a KV or R2 store of the declaration loses the subject's keys.
-  - Only the withdrawn declaration's own data goes. Data of a declaration that depends on it
-    stays: that declaration is no longer entitled, but it was not withdrawn.
+  - The data of the withdrawn declaration goes, and the data of every declaration that depends
+    on it (`dependentsOf`): such data may be derived from the withdrawn one, and the dependent
+    declaration is no longer entitled. The same holds for an erasure of one declaration.
   - An order that a later consent superseded is dropped. A failed order stays and is retried.
 - **Retention.** `sweepRetention` goes through every declaration with a `retention`: rows whose
   `age` column for that declaration is older are deleted or have the columns set to `NULL`, by
@@ -571,7 +581,7 @@ declaration. The target names are the stores' `id` at run time.
 | `outbound(url, init)` inside a step [`host`]                           | The host of a literal URL                     |
 
 **Not data paths.** `consentTo`, `consentToFeature`, `userConsentTo`, `userConsentToFeature`,
-`withdraw`, `identify`, `asParty`, `currentParty`, `portalUrl`, `maintain`, `log`,
+`withdraw`, `identify`, `asParty`, `portalUrl`, `maintain`, `log`,
 `respondRefused`, `isRefused`, `isLabelled`, `withConsentedge`.
 
 **Reading around the SDK** is what the analyzer has to find, because the SDK cannot: `request.json()`,
@@ -640,7 +650,7 @@ Where the model and PROTOCOL.md leave something open, this is what the SDK does.
 | A feature is a name for a list of declarations, given in the options; it is entitled when all of them are            |
 | A query for a user ID picks the party by the declaration's owner; the organisation comes from `organisationOf`       |
 | A member's authority defaults to none; a person's own to both scopes                                                 |
-| Withdrawal deletes the declaration's own data, not the data of declarations that depend on it                        |
+| Withdrawal deletes the declaration's data and the data of every declaration that depends on it                       |
 | A row goes when its subject column belongs to the declaration; otherwise the declaration's columns are set to `NULL` |
 | The age of data is given per declaration and table; KV uses the retention as expiry; R2 goes by upload time          |
 | An erasure does not remove the app's copy of the consent records: core holds them, and sync would bring them back    |

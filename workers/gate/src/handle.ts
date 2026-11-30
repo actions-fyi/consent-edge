@@ -3,6 +3,7 @@
  * the declarations of the requested route, and refuse, ask or forward.
  */
 import {
+  APP_WELL_KNOWN,
   clientRequestKind,
   consentRequiredProblem,
   declarationNotOfferedProblem,
@@ -68,6 +69,16 @@ export async function handleRequest(runtime: Runtime, request: Request): Promise
   const kind = clientRequestKind(request.method, request.headers);
   const route = decideRoute(decisions, routeMap, kind, request.method, url.pathname);
   const returnTo = `${url.pathname}${url.search}`;
+  if (!routeMap && runtime.config.policySource === "served") {
+    // Without a map nothing is validated before forwarding. That is a finding of its own.
+    noteDrift({
+      kind: "route_map_missing",
+      method: "GET",
+      path: APP_WELL_KNOWN.routeMap,
+      declarations: [],
+      policyVersion: session.bundle?.version.number ?? null,
+    });
+  }
 
   const prompt = mergeStep(session, kind, returnTo);
   const cookies = session.identity.setCookies;

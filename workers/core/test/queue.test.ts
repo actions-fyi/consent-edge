@@ -246,3 +246,44 @@ test("a notification goes to the notifier plugins; one that fails is tried again
   const noOrigin = await consume([NOTIFY], undefined, { CORE_ORIGIN: "" });
   expect(noOrigin.result.explicitAcks).toEqual(["m0"]);
 });
+
+test("a poke for the middleware is a signed POST to the poke path of the app's site", async () => {
+  const message: QueueMessage = {
+    kind: "gate.poke",
+    app: APP,
+    id: "poke-1",
+    origin: ORIGIN,
+    subjects: [`person:${APP}/u1`],
+  };
+  const { sent, result } = await consume([message]);
+  expect(result.explicitAcks).toEqual(["m0"]);
+  expect(sent).toHaveLength(1);
+  const { request, body } = sent[0]!;
+  expect(request.method).toBe("POST");
+  expect(request.url).toBe(`https://${APP}.test/.well-known/consentedge/poke`);
+  expect(v.parse(WebhookSchema, JSON.parse(body))).toMatchObject({
+    id: "poke-1",
+    type: "sync.poke",
+    subjects: [`person:${APP}/u1`],
+  });
+  // The middleware's side: core's key set, this URL and body, the app slug as audience.
+  const jwks = (await (
+    await exports.default.fetch(`${ORIGIN}/.well-known/jwks.json`)
+  ).json()) as Jwks;
+  await verifySignedRequest(
+    { method: "POST", url: request.url, body, signature: request.headers.get(SIGNATURE_HEADER) },
+    jwks,
+    { issuer: ORIGIN, audience: APP },
+  );
+
+  // A middleware that does not take it is tried again; an app without a site gets none.
+  const refused = await consume([message], () => new Response(null, { status: 503 }));
+  expect(refused.result.retryMessages).toHaveLength(1);
+  await registerApp("app-b", undefined, { gateOrigin: null });
+  const none = await consume([
+    { ...message, app: "app-b" },
+    { ...message, subjects: ["nobody"] },
+  ]);
+  expect(none.sent).toEqual([]);
+  expect(none.result.explicitAcks).toEqual(["m0", "m1"]);
+});

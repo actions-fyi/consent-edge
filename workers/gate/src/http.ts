@@ -49,3 +49,17 @@ export async function readBody(request: Request, limit: number): Promise<string 
   const text = await request.text();
   return text.length > limit ? undefined : text;
 }
+
+/**
+ * The answer when a choice could not be put on its way to core: status 503, and nothing is set.
+ * The party chooses again.
+ */
+export function notRecorded(): Response {
+  return problemResponse(
+    problem("internal", {
+      status: 503,
+      title: "The choice could not be recorded",
+      detail: "The choice was not recorded and has no effect. Try again.",
+    }),
+  );
+}

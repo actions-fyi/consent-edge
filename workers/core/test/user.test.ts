@@ -125,7 +125,17 @@ test("an explicit grant needs a proof, is signed by core, and takes effect at on
     verifyConsentReceipt(proof.receipt, event, jwks, { issuer: "https://core.example" }),
   ).resolves.toMatchObject({ evt: event.id });
   // The app is poked to fetch the record.
-  await waitForReceived(APP, (request) => request.body?.["type"] === "sync.poke");
+  await waitForReceived(
+    APP,
+    (request) => request.body?.["type"] === "sync.poke" && request.path === "/webhooks",
+  );
+  // So is the middleware of the site: what the portal records counts there at once.
+  const toGate = await waitForReceived(
+    APP,
+    (request) => request.path === "/.well-known/consentedge/poke",
+  );
+  expect(toGate).toMatchObject({ method: "POST", signature: "ok" });
+  expect(toGate.body?.["subjects"]).toEqual([PERSON]);
 
   // Without a proof, with a proof of another page, or with one that does not verify: nothing.
   const refusals: [Record<string, unknown>, number][] = [
@@ -357,4 +367,21 @@ test("one signed-in user cannot fill the log", async () => {
   expect(refused.status).toBe(429);
   expect(Number(refused.response.headers.get("retry-after"))).toBeGreaterThan(0);
   expect(await store.subjectEvents(APP, PERSON)).toHaveLength(1);
+});
+
+test("a withdrawal in the portal takes effect against a consent dated ahead of core's clock", async () => {
+  const version = await inForce(APP);
+  // The middleware's clock runs two minutes ahead; core accepts its record within the skew window.
+  await consent(APP, version, {
+    subject: PERSON,
+    granted: ["newsletter"],
+    occurredAt: at(120_000),
+  });
+  const session = await userSession(U1);
+  const withdrawn = await callUser<Json>("/withdrawals", session, {
+    body: { declarations: ["newsletter"] },
+  });
+  expect(withdrawn.status).toBe(201);
+  expect(withdrawn.body["state"].grants["newsletter"].state).toBe("withdrawn");
+  expect((await stateOf(APP, PERSON)).grants["newsletter"]?.state).toBe("withdrawn");
 });

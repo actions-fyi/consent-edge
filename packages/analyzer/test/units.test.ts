@@ -7,6 +7,7 @@ import {
   BUILD_FILE_NAME,
   joinPath,
   middlewareCovers,
+  patternsOverlap,
   readExportedLiteral,
   routePatterns,
   SDK_NAMES,
@@ -60,6 +61,16 @@ test("middlewareCovers tells which routes a middleware runs for", () => {
   expect(middlewareCovers("/api/*", "/apiary")).toBe(false);
   expect(middlewareCovers("/api", "/api")).toBe(true);
   expect(middlewareCovers("/api", "/api/users")).toBe(false);
+  // By what the patterns mean: a parameter matches a parameter of any name and literal text.
+  expect(middlewareCovers("/users/:id/*", "/users/:uid/profile")).toBe(true);
+  expect(middlewareCovers("/users/:id/*", "/users/me")).toBe(true);
+  expect(middlewareCovers("/users/:id/x", "/users/:uid/y")).toBe(false);
+  // A broader route answers requests the narrower middleware runs for.
+  expect(middlewareCovers("/api/*", "/*")).toBe(true);
+  expect(middlewareCovers("/api/*", "/:section/list")).toBe(true);
+  expect(middlewareCovers("/api/v1/*", "/api")).toBe(false);
+  expect(patternsOverlap("/", "/")).toBe(true);
+  expect(patternsOverlap("/a", "/")).toBe(false);
 });
 
 test("readExportedLiteral reads the value of an exported constant, however it is laid out", () => {

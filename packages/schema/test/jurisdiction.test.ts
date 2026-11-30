@@ -130,7 +130,13 @@ describe("resolveJurisdiction (§8)", () => {
     "an unknown location (%j) gets the strictest rule and reads as the European Union",
     (country) => {
       const jurisdiction = resolveJurisdiction({ country, region: "CA" });
-      expect(jurisdiction).toEqual({ country: null, region: null, rule: "europe", gpc: [] });
+      // For the signal the strictest reading is every category some rule names.
+      expect(jurisdiction).toEqual({
+        country: null,
+        region: null,
+        rule: "europe",
+        gpc: ["measurement", "marketing"],
+      });
       expect(matchesJurisdiction(["EU"], jurisdiction)).toBe(true);
     },
   );
@@ -140,7 +146,7 @@ describe("resolveJurisdiction (§8)", () => {
       country: "US",
       region: null,
       rule: "europe",
-      gpc: [],
+      gpc: ["measurement", "marketing"],
     });
     expect(resolveJurisdiction({ country: "CA", region: "not a region" }).rule).toBe("europe");
   });
@@ -293,7 +299,13 @@ describe("Global Privacy Control (§8)", () => {
       [],
     );
     expect(gpcRefused({ signal: true, jurisdiction: DE, declarations, categories })).toEqual([]);
+  });
+
+  test("for an unknown location the signal refuses what it refuses anywhere", () => {
     expect(gpcRefused({ signal: true, jurisdiction: UNKNOWN, declarations, categories })).toEqual(
+      gpcRefused({ signal: true, jurisdiction: US_CA, declarations, categories }),
+    );
+    expect(gpcRefused({ signal: false, jurisdiction: UNKNOWN, declarations, categories })).toEqual(
       [],
     );
   });

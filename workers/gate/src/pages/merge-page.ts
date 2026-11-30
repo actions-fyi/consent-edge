@@ -17,12 +17,13 @@ import { pageResponse } from "./layout.ts";
 import { escapeHtml, renderMarkdown } from "./markdown.ts";
 import { declarationTitles } from "./policy-view.ts";
 
-/** Builds the merge prompt for the conflicts core named. */
+/** Builds the merge prompt for the conflicts core named. `token` is its page token. */
 export function mergePage(
   session: Session,
   view: PolicyView,
   conflicts: readonly MergeConflict[],
   returnTo: string,
+  token: string,
 ): Response {
   const { texts, language } = session;
   const labels = CHOICE_LABELS[language];
@@ -79,6 +80,7 @@ ${items}
     echo: {
       version: session.bundle?.version.number ?? 0,
       offered: conflicts.map((conflict) => conflict.declaration).toSorted(),
+      token,
     },
     failed: texts.failed,
     changed: texts.changed,

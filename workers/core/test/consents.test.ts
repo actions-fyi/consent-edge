@@ -14,6 +14,7 @@ import {
   privacyMd,
   proofOf,
   sendConsent,
+  sendEvents,
   setUp,
   stateOf,
   type Json,
@@ -366,4 +367,152 @@ test("an administrator reads a proof; an erasure of everything removes it", asyn
       })
     ).status,
   ).toBe(404);
+});
+
+test("an erasure of everything ends the grants and removes the merged visitor's proof too", async () => {
+  const version = await inForce(APP);
+  await registerApp(APP, undefined, { baseUrl: `https://${APP}.test` });
+  const visitor = "device:erase-visitor";
+  const person = `person:${APP}/3`;
+  const asVisitor = await consentOf(APP, version, {
+    subject: visitor,
+    granted: ["newsletter", "analytics"],
+    occurredAt: at(-9000),
+  });
+  expect((await sendConsent(APP, asVisitor)).status).toBe(201);
+  const merged = await callJson<Json>(`/v1/apps/${APP}/merges`, {
+    gate: APP,
+    body: { anonymous: visitor, account: person, occurredAt: at(-8000) },
+  });
+  expect(merged.body["status"]).toBe("merged");
+  const asPerson = await consentOf(APP, version, { subject: person, occurredAt: at(-7000) });
+  expect((await sendConsent(APP, asPerson)).status).toBe(201);
+  expect((await stateOf(APP, person)).grants["newsletter"]?.state).toBe("granted");
+
+  const { identityToken, callUser } = await import("./support/harness.ts");
+  const opened = await call("/user/api/session", {
+    method: "POST",
+    token: await identityToken({ app: APP, user: "3" }),
+    protocol: null,
+  });
+  const { token } = (await opened.json()) as { token: string };
+  const filed = await callUser<Json>("/requests", token, { body: { kind: "erasure" } });
+  const request = filed.body["request"].id as string;
+  const store = await testStore();
+  // Requested is not erased.
+  expect(await store.getProof(APP, asPerson.id)).not.toBeNull();
+  expect((await stateOf(APP, person)).grants["newsletter"]?.state).toBe("granted");
+  await callJson(`/v1/requests/${request}/status`, {
+    as: APP,
+    body: { id: `job-${request}`, kind: "erasure", status: "completed" },
+  });
+
+  // The person's proof and the proof of the visitor the merge linked: the same human's trace.
+  expect(await store.getProof(APP, asPerson.id)).toBeNull();
+  expect(await store.getProof(APP, asVisitor.id)).toBeNull();
+  // The grants have ended: the party reads as never asked.
+  const after = await stateOf(APP, person);
+  expect(after.answered).toBeNull();
+  expect(Object.values(after.grants).map((grant) => grant.state)).toEqual(["none", "none"]);
+
+  // The same consent sent again is known, and its proof does not come back.
+  const again = await sendConsent(APP, asPerson);
+  expect(again.status).toBe(200);
+  expect(again.body["status"]).toBe("duplicate");
+  expect(await store.getProof(APP, asPerson.id)).toBeNull();
+  expect((await stateOf(APP, person)).grants["newsletter"]?.state).toBe("none");
+  // A new consent after the erasure counts.
+  const fresh = await consentOf(APP, version, { subject: person, occurredAt: at(-10) });
+  expect((await sendConsent(APP, fresh)).status).toBe(201);
+  expect((await stateOf(APP, person)).grants["newsletter"]?.state).toBe("granted");
+});
+
+test("an erasure the app records itself is an erasure all the same", async () => {
+  const version = await inForce(APP);
+  const person = `person:${APP}/4`;
+  const built = await consentOf(APP, version, { subject: person, occurredAt: at(-9000) });
+  expect((await sendConsent(APP, built)).status).toBe(201);
+  const common = {
+    v: 0,
+    app: APP,
+    subject: person,
+    actor: person,
+    authority: ["data.request"],
+    origin: "app",
+    request: "app-req-1",
+  };
+  const results = await sendEvents(
+    [
+      { ...common, type: "request_erasure", occurredAt: at(-600), deadline: at(86_400_000) },
+      { ...common, type: "request_completed", occurredAt: at(-300) },
+    ],
+    { as: APP },
+  );
+  expect(results.map((result) => result.status)).toEqual(["stored", "stored"]);
+  const store = await testStore();
+  expect(await store.getProof(APP, built.id)).toBeNull();
+  expect((await stateOf(APP, person)).grants["newsletter"]?.state).toBe("none");
+  // The app tracks its own request: core follows none for it.
+  expect(await store.getRequest("app-req-1")).toBeNull();
+});
+
+test("a visitor's erasure request on the site is followed and carried out through the app", async () => {
+  const version = await inForce(APP);
+  await registerApp(APP, undefined, { baseUrl: `https://${APP}.test` });
+  const visitor = "device:erase-me";
+  const built = await consentOf(APP, version, { subject: visitor, occurredAt: at(-9000) });
+  expect((await sendConsent(APP, built)).status).toBe(201);
+  // The middleware records the request for the visitor; the portal has no session for a device.
+  const results = await sendEvents(
+    [
+      {
+        v: 0,
+        app: APP,
+        type: "request_erasure",
+        subject: visitor,
+        origin: "gate",
+        request: "gate-req-1",
+        occurredAt: at(-500),
+        deadline: at(86_400_000),
+      },
+    ],
+    { gate: APP },
+  );
+  expect(results[0]?.status).toBe("stored");
+  const store = await testStore();
+  // Core follows it like a request filed in the portal, and hands it to the app.
+  expect(await store.getRequest("gate-req-1")).toMatchObject({
+    app: APP,
+    subject: visitor,
+    kind: "erasure",
+    declaration: null,
+  });
+  const { waitForReceived } = await import("./support/harness.ts");
+  const handed = await waitForReceived(APP, (entry) => entry.path === "/erase");
+  expect(handed.body).toMatchObject({ request: "gate-req-1", subject: visitor });
+  // Sent again, it is the same request.
+  await sendEvents(
+    [
+      {
+        v: 0,
+        app: APP,
+        type: "request_erasure",
+        subject: visitor,
+        origin: "gate",
+        request: "gate-req-1",
+        occurredAt: at(-500),
+        deadline: at(86_400_000),
+      },
+    ],
+    { gate: APP },
+  );
+  expect(await store.getProof(APP, built.id)).not.toBeNull();
+  // The app reports it done: the visitor's trace is gone.
+  const done = await callJson<Json>("/v1/requests/gate-req-1/status", {
+    as: APP,
+    body: { id: "job-1", kind: "erasure", status: "completed" },
+  });
+  expect(done.status).toBe(200);
+  expect(await store.getProof(APP, built.id)).toBeNull();
+  expect((await stateOf(APP, visitor)).grants["newsletter"]?.state).toBe("none");
 });

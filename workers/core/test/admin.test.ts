@@ -25,10 +25,13 @@ import {
   adminToken,
   call,
   callAdmin,
+  callUser,
   clearRecords,
   OTHER_ADMIN,
   PRIVACY_CONTACT,
   registerApp,
+  testStore,
+  userSession,
 } from "./support/harness.ts";
 
 const APP = "app-admin";
@@ -294,14 +297,11 @@ test("the rights section of the visitor's jurisdiction is added when the policy 
   });
   await registerApp(APP);
   await observe(APP, privacyMd(APP));
-  // The rights sections' variables are part of what is approved.
-  const missing = await approve(APP, 1);
-  expect(missing.status).toBe(400);
-  expect(missing.body["missing"]).toEqual(["authority.name"]);
-  const approved = await approve(APP, 1, {
-    variables: { ...VARIABLES, "authority.name": "the supervisory authority" },
-  });
+  // The rights sections are not part of a version: an approval names the policy's variables
+  // only, and the sections are filled from the deployment's values as they are.
+  const approved = await approve(APP, 1);
   expect(approved.status).toBe(200);
+  expect(approved.body.version.variables).toEqual(VARIABLES);
   const render = async (query: string) =>
     (await callAdmin<Json>(`/apps/${APP}/policy/versions/1/preview?${query}`)).body;
   const germany = await render("country=DE");
@@ -316,6 +316,95 @@ test("the rights section of the visitor's jurisdiction is added when the policy 
   expect(california["markdown"]).toContain("You may opt out of sale.");
   const texas = await render("country=US&region=TX");
   expect(texas["view"].parts.some((part: Json) => part["kind"] === "rights")).toBe(false);
+
+  // A new value shows at once, without a new version: the section is the deployment's.
+  await setUp({
+    variables: { ...VARIABLES, "authority.name": "the data protection authority" },
+  });
+  expect((await render("country=DE"))["markdown"]).toContain(
+    "Complain to the data protection authority.",
+  );
+  expect(await (await testStore()).latestPolicy(APP)).toMatchObject({ version: { number: 1 } });
+});
+
+test("a rights section that names a variable without a value is not saved", async () => {
+  await setUp({ variables: VARIABLES });
+  await registerApp(APP);
+  await inForce(APP);
+  const session = await userSession({ app: APP, user: "u1" });
+  const choices = async () =>
+    (await callUser<{ categories: unknown[]; missing: string[] }>("/choices", session)).body;
+  const before = await choices();
+  expect(before.categories.length).toBeGreaterThan(0);
+
+  const refused = await callAdmin("/setup", {
+    method: "PUT",
+    body: {
+      privacyContact: PRIVACY_CONTACT,
+      rightsSections: [{ jurisdiction: [], locale: null, markdown: "Write to {{dpo.email}}." }],
+    },
+  });
+  expect(refused.status).toBe(400);
+  expect(refused.body).toMatchObject({ code: "missing_variables", missing: ["dpo.email"] });
+  // Nothing was saved: the portal still shows the choices.
+  expect((await choices()).categories).toEqual(before.categories);
+
+  // With a value it is saved, and the portal and the version still render: the value is the
+  // deployment's, not one of the version in force.
+  const saved = await callAdmin("/setup", {
+    method: "PUT",
+    body: {
+      privacyContact: PRIVACY_CONTACT,
+      variables: { ...VARIABLES, "dpo.email": "dpo@example.org" },
+      rightsSections: [{ jurisdiction: [], locale: null, markdown: "Write to {{dpo.email}}." }],
+    },
+  });
+  expect(saved.status).toBe(200);
+  const after = await choices();
+  expect(after.missing).toEqual([]);
+  expect(after.categories).toEqual(before.categories);
+  expect((await callUser("/versions/1", session)).status).toBe(200);
+  // Taking the value away again is refused as well.
+  const removed = await callAdmin("/setup", {
+    method: "PUT",
+    body: { privacyContact: PRIVACY_CONTACT, variables: VARIABLES },
+  });
+  expect(removed.status).toBe(400);
+});
+
+test("a subject contact is not replaced by one that differs only in case", async () => {
+  const asSub = (sub: string) => adminToken("", { sub, email: undefined });
+  const first = await callAdmin("/setup", {
+    method: "PUT",
+    token: await asSub("UserA"),
+    body: { privacyContact: "sub:UserA" },
+  });
+  expect(first.status).toBe(200);
+  expect(first.body).toMatchObject({ isPrivacyContact: true });
+  // Another administrator, whose subject differs only in case, is another identity.
+  const other = await callAdmin("/setup", {
+    method: "PUT",
+    token: await asSub("usera"),
+    body: { privacyContact: "sub:usera" },
+  });
+  expect(other.status).toBe(403);
+  expect(other.body["code"]).toBe("not_privacy_contact");
+  const still = await callAdmin<{ settings: { privacyContact: string } }>("/setup", {
+    token: await asSub("UserA"),
+  });
+  expect(still.body.settings.privacyContact).toBe("sub:UserA");
+  // An email contact is the same contact in any case.
+  await callAdmin("/setup", {
+    method: "PUT",
+    token: await asSub("UserA"),
+    body: { privacyContact: PRIVACY_CONTACT },
+  });
+  const cased = await callAdmin("/setup", {
+    method: "PUT",
+    email: OTHER_ADMIN,
+    body: { privacyContact: PRIVACY_CONTACT.toUpperCase() },
+  });
+  expect(cased.status).toBe(200);
 });
 
 test("a stored proof is verified again and shown with its trace, button, landing point and proof of read", async () => {

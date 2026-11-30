@@ -1,6 +1,12 @@
 import { beforeEach, expect, test } from "vitest";
-import { noteFinding, flushReports, REPORT_INTERVAL_MS, resetReports } from "../src/reports.ts";
-import { call, choose, coreState, Jar, setUp, until } from "./support/harness.ts";
+import {
+  CSP_BUDGET_PER_MINUTE,
+  flushReports,
+  noteFinding,
+  REPORT_INTERVAL_MS,
+  resetReports,
+} from "../src/reports.ts";
+import { call, choose, coreState, Jar, quiet, setUp, until } from "./support/harness.ts";
 import { env } from "cloudflare:workers";
 
 const CSP = "/.well-known/consentedge/csp-report";
@@ -114,7 +120,7 @@ test("the page script's report becomes findings, decided for the party of the re
     const all = (await coreState()).findings.filter(
       (finding) => finding.where.path === "/shop/:id",
     );
-    return all.length >= 4 && all;
+    return all.length >= 5 && all;
   }, "findings of the page script");
   expect(findings.toSorted((a, b) => (a.name ?? "").localeCompare(b.name ?? ""))).toMatchObject([
     {
@@ -125,6 +131,8 @@ test("the page script's report becomes findings, decided for the party of the re
       declaration: "performance-tracking",
       where: { source: "document_cookie" },
     },
+    // A name that only starts like the middleware's cookies is decided like any other.
+    { kind: "cookie", decision: "unknown", name: "consentedge-x" },
     { kind: "storage", decision: "unknown", name: "mystery", where: { source: "local_storage" } },
     {
       kind: "storage",
@@ -186,4 +194,34 @@ test("the isolate sends a finding once a minute, with the number of times it was
   // Something that would not be a valid finding is not kept.
   noteFinding({ ...input, where: { path: "no-slash", source: "set_cookie" } });
   noteFinding({ ...input, name: "" });
+});
+
+test("Content-Security-Policy reports are bounded per isolate and taken from this site only", async () => {
+  const violation = (index: number) => ({
+    "csp-report": {
+      "document-uri": `https://site.test/p${index}`,
+      "violated-directive": "connect-src",
+      "effective-directive": "connect-src",
+      "blocked-uri": `https://h${index}.attacker.example/x`,
+      disposition: "report",
+    },
+  });
+  const send = (index: number, headers: Record<string, string> = {}) =>
+    call(CSP, {
+      method: "POST",
+      headers: { "content-type": "application/csp-report", ...headers },
+      body: JSON.stringify(violation(index)),
+    });
+  // A request that says it comes from another site is not a browser's report for this one.
+  expect((await send(9001, { "sec-fetch-site": "cross-site" })).status).toBe(204);
+  expect((await send(9002, { origin: "https://attacker.example" })).status).toBe(204);
+  // The isolate passes on a bounded number a minute, whoever sends them.
+  for (let index = 0; index < CSP_BUDGET_PER_MINUTE + 40; index += 1) {
+    expect((await send(index, { "sec-fetch-site": "same-origin" })).status).toBe(204);
+  }
+  await quiet();
+  const hosts = (await coreState()).csp.flatMap((batch) => batch.reports.map((r) => r.host));
+  expect(hosts).toHaveLength(CSP_BUDGET_PER_MINUTE);
+  expect(hosts).not.toContain("h9001.attacker.example");
+  expect(hosts).not.toContain("h9002.attacker.example");
 });

@@ -263,3 +263,92 @@ test("reports come from the app's own middleware only, and stay with their app",
   // Reading them is the administrator's.
   expect((await call("/admin/api/findings", { gate: APP, protocol: null })).status).toBe(401);
 });
+
+test("invented reports cannot grow without bound or push real findings off the list", async () => {
+  await inForce(APP);
+  // What the middleware itself saw: a real finding.
+  await report("findings", { findings: [unknownCookie(1, at(-5000))] });
+  // Anybody can post Content-Security-Policy reports to the site. Three thousand invented hosts.
+  for (let batch = 0; batch < 6; batch += 1) {
+    const sent = await report("csp-reports", {
+      receivedAt: at(-1000 + batch),
+      reports: Array.from({ length: 500 }, (_unused, index) => ({
+        directive: "connect-src",
+        host: `h${batch}-${index}.attacker.example`,
+        page: `/r${batch}/p${index}`,
+        enforced: false,
+      })),
+    });
+    expect(sent.status).toBe(202);
+  }
+  const { MAX_REPORT_ROWS } = await import("../src/reports/intake.ts");
+  const count = async (table: string, where = "") =>
+    (
+      await env.DB.prepare(`SELECT count(*) AS n FROM ${table} WHERE app = ? ${where}`)
+        .bind(APP)
+        .first<{ n: number }>()
+    )?.n;
+  // Core keeps a bounded number of distinct rows per app, and per source of findings.
+  expect(await count("csp_violations")).toBe(MAX_REPORT_ROWS);
+  expect(await count("findings", "AND source = 'csp'")).toBe(MAX_REPORT_ROWS);
+  // The middleware's own finding is still there, and is found by its source.
+  const own = await callAdmin<{ findings: Json[] }>(`/findings?app=${APP}&source=set_cookie`);
+  expect(own.body.findings).toMatchObject([{ name: "_ga", where: { source: "set_cookie" } }]);
+  // A row that is known still counts up, and a real finding of another source is still taken.
+  await report("csp-reports", {
+    receivedAt: at(-10),
+    reports: [
+      { directive: "connect-src", host: "h0-0.attacker.example", page: "/r0/p0", enforced: false },
+    ],
+  });
+  const known = await env.DB.prepare(
+    "SELECT count AS n FROM csp_violations WHERE app = ? AND host = 'h0-0.attacker.example'",
+  )
+    .bind(APP)
+    .first<{ n: number }>();
+  expect(known?.n).toBe(2);
+  await report("findings", {
+    findings: [{ ...unknownCookie(), name: "_new", where: { path: "/", source: "set_cookie" } }],
+  });
+  expect(await count("findings", "AND source = 'set_cookie'")).toBe(2);
+
+  // An administrator dismisses what browsers reported in one step.
+  const dismissed = await callAdmin<{ removed: number }>(`/findings?app=${APP}&source=csp`, {
+    method: "DELETE",
+  });
+  expect(dismissed.body.removed).toBe(MAX_REPORT_ROWS);
+  expect(await count("findings")).toBe(2);
+  expect((await callAdmin("/findings?source=csp", { method: "DELETE" })).status).toBe(400);
+});
+
+test("reports that were not seen for ninety days are removed by the scheduled run", async () => {
+  const { runScheduled } = await import("../src/scheduled.ts");
+  const day = 86_400_000;
+  await report("findings", { findings: [unknownCookie(1, at(-100 * day))] });
+  await report("findings", {
+    findings: [{ ...unknownCookie(1, at(-10 * day)), name: "_recent" }],
+  });
+  await report("drift", {
+    reports: [
+      {
+        kind: "route_unmapped",
+        method: "GET",
+        path: "/old",
+        declarations: [],
+        policyVersion: null,
+        count: 1,
+        seenAt: at(-100 * day),
+      },
+    ],
+  });
+  await report("csp-reports", {
+    receivedAt: at(-100 * day),
+    reports: [{ directive: "img-src", host: "old.example", page: "/", enforced: false }],
+  });
+  const done = await runScheduled(env);
+  // The old finding, the finding of the old violation, the drift report and the violation.
+  expect(done.reportsPruned).toBe(4);
+  const left = await callAdmin<{ findings: Json[] }>(`/findings?app=${APP}`);
+  expect(left.body.findings.map((finding) => finding["name"])).toEqual(["_recent"]);
+  expect((await callAdmin<{ reports: Json[] }>(`/drift?app=${APP}`)).body.reports).toEqual([]);
+});

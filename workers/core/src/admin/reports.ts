@@ -4,7 +4,7 @@
  * violations. A finding carries what a later lookup in a catalogue of declaration templates
  * needs: its kind, the name or pattern, the host, and where it was seen.
  */
-import { DRIFT_KINDS, FINDING_KINDS, HashSchema } from "@consentedge/schema";
+import { DRIFT_KINDS, FINDING_KINDS, FINDING_SOURCES, HashSchema } from "@consentedge/schema";
 import { Hono } from "hono";
 import * as v from "valibot";
 import type { CoreEnv } from "../env.ts";
@@ -17,7 +17,15 @@ const FindingQuerySchema = v.object({
   app: v.exactOptional(v.string()),
   kind: v.exactOptional(v.picklist(FINDING_KINDS)),
   decision: v.exactOptional(v.picklist(["unknown", "blocked"])),
+  /** Where it was seen: `csp` is what browsers reported, which nobody verified. */
+  source: v.exactOptional(v.picklist(FINDING_SOURCES)),
   limit: v.exactOptional(limit),
+});
+
+const FindingDismissSchema = v.object({
+  app: v.string(),
+  source: v.exactOptional(v.picklist(FINDING_SOURCES)),
+  decision: v.exactOptional(v.picklist(["blocked", "unknown"])),
 });
 
 const DriftQuerySchema = v.object({
@@ -38,6 +46,13 @@ export function reportAdminRoutes(): Hono<CoreEnv> {
   routes.get("/findings", async (c) => {
     const query = parseInput(FindingQuerySchema, c.req.query(), "query");
     return c.json({ findings: await c.var.store.listFindings(query) });
+  });
+
+  // Dismisses the findings of an app at once: all of them, or those of one source or decision.
+  // What browsers report (`source=csp`) is unverified and can be invented by anybody.
+  routes.delete("/findings", async (c) => {
+    const query = parseInput(FindingDismissSchema, c.req.query(), "query");
+    return c.json({ removed: await c.var.store.deleteFindings(query) });
   });
 
   // Removes a finding that was dealt with. It comes back when the middleware sees it again.

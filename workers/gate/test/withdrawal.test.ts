@@ -62,6 +62,8 @@ test("a withdrawal takes effect at once and expires the cookies it covers", asyn
   expect(withdrawn.headers.get("location")).toBe(POLICY);
   // The cookie of the withdrawn declaration is expired; the others stay.
   expect(withdrawn.setCookies).toContain("_perf_id=; Path=/; Max-Age=0");
+  // It is expired for the parent domain too: the middleware does not know how it was set.
+  expect(withdrawn.setCookies).toContain("_perf_id=; Path=/; Domain=site.test; Max-Age=0");
   expect(jar.cookies.has("_perf_id")).toBe(false);
   expect(jar.cookies.has("nl_seen")).toBe(true);
   expect(jar.cookies.has("theme")).toBe(true);
@@ -92,7 +94,10 @@ test("after a withdrawal the page script is told what to remove, and stray cooki
   expect(page.setCookies).toContain("_perf_id=; Path=/; Max-Age=0");
   const config = /data-consentedge="([^"]+)"/.exec(page.text)?.[1] ?? "";
   const parsed = JSON.parse(config.replaceAll("&quot;", '"')) as { a: string[][]; x: string[][] };
-  expect(parsed.x).toEqual([["_perf_*"], ["perf.*"]]);
+  // The patterns of what is not entitled: the withdrawn declaration and what depends on it.
+  expect(parsed.x[0]).toEqual(expect.arrayContaining(["_perf_*", "_heat"]));
+  expect(parsed.x[0]).not.toContain("nl_*");
+  expect(parsed.x[1]).toEqual(["perf.*"]);
   expect(parsed.a[0]).not.toContain("_perf_*");
   // What depends on the withdrawn declaration is not entitled either.
   expect(await forwardedClaims("/")).toMatchObject({
@@ -214,4 +219,36 @@ test("a person needs the authority to request erasure; nobody has nothing to era
 
   const nobody = await post(new Jar(), { action: "erase" });
   expect(nobody.headers.get("clear-site-data")).toBeNull();
+});
+
+test("a withdrawal also expires the cookies of what depends on the withdrawn declaration", async () => {
+  const jar = new Jar();
+  await choose(jar, "allow_all");
+  jar.cookies.set("_heat", "1");
+  jar.cookies.set("nl_seen", "1");
+  const withdrawn = await post(jar, { action: "withdraw", declaration: "performance-tracking" });
+  // `heatmaps` depends on `performance-tracking`: its cookie goes on the same response.
+  expect(withdrawn.setCookies).toContain("_heat=; Path=/; Max-Age=0");
+  expect(jar.cookies.has("_heat")).toBe(false);
+  expect(jar.cookies.has("nl_seen")).toBe(true);
+});
+
+test("a decline after a grant expires the cookies like a withdrawal", async () => {
+  const jar = new Jar();
+  await choose(jar, "allow_all");
+  jar.cookies.set("_perf_id", "1");
+  jar.cookies.set("nl_seen", "1");
+  // Choosing again on the consent page and allowing less is a decline, not a `withdrawn` state.
+  await choose(jar, "allow_selected", { selected: ["newsletter"] });
+  expect((await api("/api/stats", { jar })).status).toBe(403);
+  await origin({ pages: { "/": html("<h1>Home</h1>", "") } });
+  const page = await view("/", { jar });
+  expect(page.status).toBe(200);
+  expect(page.setCookies).toContain("_perf_id=; Path=/; Max-Age=0");
+  expect(jar.cookies.has("_perf_id")).toBe(false);
+  expect(jar.cookies.has("nl_seen")).toBe(true);
+  const config = /data-consentedge="([^"]+)"/.exec(page.text)?.[1] ?? "";
+  const parsed = JSON.parse(config.replaceAll("&quot;", '"')) as { x: string[][] };
+  expect(parsed.x[0]).toContain("_perf_*");
+  expect(parsed.x[1]).toContain("perf.*");
 });

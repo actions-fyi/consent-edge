@@ -6,7 +6,7 @@
  * travel as one JSON parameter per statement, so a full report costs one statement.
  */
 import type { ConsentProof, DriftReport, Finding, Hash } from "@consentedge/schema";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, lt, sql } from "drizzle-orm";
 import { consentProofs, cspViolations, driftReports, findings } from "../schema.ts";
 import type { ProofStore, ReportStore } from "../store.ts";
 import type { CspViolationRecord, DriftRecord, FindingRecord, ReportFilter } from "../types.ts";
@@ -80,7 +80,7 @@ const SEEN_AGAIN = `count = count + excluded.count,
 /** The report part of the store on D1. */
 export function reportStore(db: Db): ReportStore {
   return {
-    async recordFindings(app, rows) {
+    async recordFindings(app, rows, cap) {
       if (rows.length === 0) return;
       await statement(
         db,
@@ -91,14 +91,20 @@ export function reportStore(db: Db): ReportStore {
                 value ->> '$.where.path', value ->> '$.where.source',
                 value ->> '$.where.directive', value ->> 'count', value ->> 'firstSeenAt',
                 value ->> 'seenAt'
-         FROM json_each(?) WHERE true
+         FROM json_each(?) AS entry
+         WHERE (entry.value ->> 'key') IN (SELECT key FROM findings WHERE app = ?)
+            OR (SELECT count(*) FROM findings
+                WHERE app = ? AND source = entry.value ->> '$.where.source') + entry.key < ?
          ON CONFLICT (key) DO UPDATE SET ${SEEN_AGAIN}`,
         app,
         JSON.stringify(rows),
+        app,
+        app,
+        cap,
       ).run();
     },
 
-    async recordDrift(app, rows) {
+    async recordDrift(app, rows, cap) {
       if (rows.length === 0) return;
       await statement(
         db,
@@ -107,14 +113,19 @@ export function reportStore(db: Db): ReportStore {
          SELECT value ->> 'key', ?, value ->> 'kind', value ->> 'method', value ->> 'path',
                 value -> 'declarations', value ->> 'policyVersion', value ->> 'count',
                 value ->> 'firstSeenAt', value ->> 'seenAt'
-         FROM json_each(?) WHERE true
+         FROM json_each(?) AS entry
+         WHERE (entry.value ->> 'key') IN (SELECT key FROM drift_reports WHERE app = ?)
+            OR (SELECT count(*) FROM drift_reports WHERE app = ?) + entry.key < ?
          ON CONFLICT (key) DO UPDATE SET ${SEEN_AGAIN}`,
         app,
         JSON.stringify(rows),
+        app,
+        app,
+        cap,
       ).run();
     },
 
-    async recordCspViolations(app, rows) {
+    async recordCspViolations(app, rows, cap) {
       if (rows.length === 0) return;
       await statement(
         db,
@@ -123,11 +134,44 @@ export function reportStore(db: Db): ReportStore {
          SELECT value ->> 'key', ?, value ->> 'directive', value ->> 'host', value ->> 'path',
                 value ->> 'keyword', value ->> 'page', value ->> 'enforced', value ->> 'count',
                 value ->> 'firstSeenAt', value ->> 'seenAt'
-         FROM json_each(?) WHERE true
+         FROM json_each(?) AS entry
+         WHERE (entry.value ->> 'key') IN (SELECT key FROM csp_violations WHERE app = ?)
+            OR (SELECT count(*) FROM csp_violations WHERE app = ?) + entry.key < ?
          ON CONFLICT (key) DO UPDATE SET ${SEEN_AGAIN}`,
         app,
         JSON.stringify(rows),
+        app,
+        app,
+        cap,
       ).run();
+    },
+
+    async pruneReports(before) {
+      let removed = 0;
+      for (const table of [findings, driftReports, cspViolations]) {
+        const gone = await db
+          .delete(table)
+          .where(lt(table.lastSeenAt, before))
+          .returning({ key: table.key })
+          .all();
+        removed += gone.length;
+      }
+      return removed;
+    },
+
+    async deleteFindings(filter) {
+      const gone = await db
+        .delete(findings)
+        .where(
+          and(
+            eq(findings.app, filter.app),
+            filter.source === undefined ? undefined : eq(findings.source, filter.source),
+            filter.decision === undefined ? undefined : eq(findings.decision, filter.decision),
+          ),
+        )
+        .returning({ key: findings.key })
+        .all();
+      return gone.length;
     },
 
     async listFindings(filter = {}) {
@@ -139,6 +183,7 @@ export function reportStore(db: Db): ReportStore {
             filter.app === undefined ? undefined : eq(findings.app, filter.app),
             filter.kind === undefined ? undefined : eq(findings.kind, filter.kind),
             filter.decision === undefined ? undefined : eq(findings.decision, filter.decision),
+            filter.source === undefined ? undefined : eq(findings.source, filter.source),
           ),
         )
         .orderBy(desc(findings.lastSeenAt), findings.key)

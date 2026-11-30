@@ -6,15 +6,13 @@ import {
   canTransition,
   isDueToComeIntoForce,
   missingVariables,
-  parseTemplate,
   policyVariables,
-  templateVariables,
   timestampMs,
   toTimestamp,
 } from "@consentedge/schema";
 import type { PolicyVersion, Timestamp, VariableValues } from "@consentedge/schema";
 import { HttpProblem } from "../http/problem.ts";
-import type { PolicyRow, RightsSectionSetting, Store } from "../store/index.ts";
+import type { PolicyRow, Store } from "../store/index.ts";
 import { enqueueNotification, enqueueWebhook, type WebhookQueue } from "../webhooks/messages.ts";
 import { compareWithInForce, policyOf } from "./observe.ts";
 
@@ -40,19 +38,12 @@ function invalidTransition(from: string, to: string): HttpProblem {
 }
 
 /**
- * The variables a version must be approved with: those its policy uses, in every branch, and
- * those the deployment's rights sections use (protocol §4, §6). Sorted.
+ * The variables a version must be approved with: those its policy uses, in every branch
+ * (protocol §4, §6). Sorted. The deployment's rights sections are not part of a version; their
+ * variables are filled from the deployment's current values when a policy is served.
  */
-export function requiredVariables(
-  row: Pick<PolicyRow, "content">,
-  rights: readonly RightsSectionSetting[],
-): string[] {
-  const names = new Set(policyVariables(policyOf(row)));
-  for (const section of rights) {
-    if (parseTemplate(section.markdown).issues.length > 0) continue;
-    for (const name of templateVariables(section.markdown)) names.add(name);
-  }
-  return [...names].toSorted();
+export function requiredVariables(row: Pick<PolicyRow, "content">): string[] {
+  return [...new Set(policyVariables(policyOf(row)))].toSorted();
 }
 
 /** What an approval names. */
@@ -62,7 +53,6 @@ export interface Approval {
   effectiveAt?: Timestamp | undefined;
   /** The identity of the privacy contact. */
   approvedBy: string;
-  rights: readonly RightsSectionSetting[];
 }
 
 /**
@@ -97,7 +87,7 @@ export async function approvePolicy(
       extensions: { errors: comparison.errors },
     });
   }
-  const required = requiredVariables(row, approval.rights);
+  const required = requiredVariables(row);
   const missing = missingVariables(required, approval.variables);
   if (missing.length > 0) {
     throw new HttpProblem("invalid_request", {
@@ -130,7 +120,11 @@ export async function approvePolicy(
   return after.version;
 }
 
-/** Rejects a pending version (protocol §6). `rejected` is final. */
+/**
+ * Rejects a pending version, or takes back the approval of a version that still waits for its
+ * date (protocol §6). `rejected` is final. A version in force cannot be rejected: it is replaced
+ * by a later one.
+ */
 export async function rejectPolicy(
   context: LifecycleContext,
   app: string,

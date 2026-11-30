@@ -83,7 +83,10 @@ export interface PolicyStore {
       effectiveAt: string;
     },
   ): Promise<boolean>;
-  /** Rejects a pending version (compare and set). False if it was not pending. */
+  /**
+   * Rejects a pending version, or an approved one that is not in force yet (compare and set).
+   * False if it was in neither state.
+   */
   rejectPolicy(app: string, number: number, by: string, at: string): Promise<boolean>;
   /**
    * Brings an approved version into force, in one transaction: it becomes `in_force` (only if it
@@ -116,18 +119,32 @@ export interface ProofStore {
 
 /** What the middleware reports: findings, drift, Content-Security-Policy violations (§12). */
 export interface ReportStore {
-  /** Adds findings, or counts up the ones already known by their key. */
+  /**
+   * Adds findings, or counts up the ones already known by their key. A finding that is new is
+   * stored only while the app has fewer than `cap` findings of its source: beyond that, reports
+   * count up what is known and add nothing.
+   */
   recordFindings(
     app: string,
     findings: readonly Seen<Omit<Finding, "count" | "seenAt">>[],
+    cap: number,
   ): Promise<void>;
-  /** Adds drift reports, or counts up the ones already known. */
+  /** Adds drift reports, or counts up the ones already known; at most `cap` rows per app. */
   recordDrift(
     app: string,
     reports: readonly Seen<Omit<DriftReport, "count" | "seenAt">>[],
+    cap: number,
   ): Promise<void>;
-  /** Adds violations, or counts up the ones already known. */
-  recordCspViolations(app: string, violations: readonly Seen<CspViolation>[]): Promise<void>;
+  /** Adds violations, or counts up the ones already known; at most `cap` rows per app. */
+  recordCspViolations(
+    app: string,
+    violations: readonly Seen<CspViolation>[],
+    cap: number,
+  ): Promise<void>;
+  /** Removes findings, drift reports and violations last seen before `before`. Returns how many. */
+  pruneReports(before: string): Promise<number>;
+  /** Removes the findings of an app, of one source or decision if given. Returns how many. */
+  deleteFindings(filter: { app: string; source?: string; decision?: string }): Promise<number>;
   /** Findings, last seen first. */
   listFindings(filter?: ReportFilter): Promise<FindingRecord[]>;
   /** Drift reports, last seen first. */

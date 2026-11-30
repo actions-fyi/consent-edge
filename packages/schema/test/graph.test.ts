@@ -5,6 +5,7 @@ import {
   compareDeclarations,
   DataGraphSchema,
   declarationsForRequest,
+  normalizeRequestPath,
   detectDrift,
   diffGraph,
   entryKey,
@@ -922,5 +923,45 @@ describe("the route map (§13)", () => {
   test("the answer names the route; a path is not decoded", () => {
     expect(declarationsForRequest(map, "GET", "/shop/a%2Fb")?.route.path).toBe("/shop/:id");
     expect(declarationsForRequest({ routes: [] }, "GET", "/")).toBeUndefined();
+  });
+
+  test("an escaped spelling of a path is the same path", () => {
+    expect(normalizeRequestPath("/api/%74rack?x=%41#f")).toBe("/api/track");
+    expect(normalizeRequestPath("/a%2Fb/c%252e/%c3%a9/é/a b")).toBe(
+      "/a%2Fb/c%252e/%C3%A9/%C3%A9/a%20b",
+    );
+    expect(normalizeRequestPath("/it%27s/%7e/")).toBe("/it's/~/");
+    expect(normalizeRequestPath("/")).toBe("/");
+    // Normalising twice changes nothing.
+    for (const path of ["/a%2Fb/c%252e", "/x%25y", "/%2A/%3Aid"]) {
+      expect(normalizeRequestPath(normalizeRequestPath(path) as string)).toBe(
+        normalizeRequestPath(path),
+      );
+    }
+    for (const broken of ["/a%", "/a%2", "/a%zz", "relative", ""]) {
+      expect(normalizeRequestPath(broken)).toBeUndefined();
+    }
+  });
+
+  test("a route is found under every spelling a router would decode", () => {
+    const routes = [
+      {
+        kind: "api" as const,
+        method: "POST" as const,
+        path: "/api/track",
+        inputs: [],
+        declarations: ["analytics"],
+      },
+    ];
+    for (const path of ["/api/track", "/api/track/", "/api/%74rack", "/%61pi/trac%6B?x=1"]) {
+      expect(declarationsForRequest({ routes }, "POST", path)?.declarations, path).toEqual([
+        "analytics",
+      ]);
+    }
+    // These are other paths for a router as well.
+    for (const path of ["/API/track", "/api//track", "/api/track;x=1", "/api%2Ftrack"]) {
+      expect(declarationsForRequest({ routes }, "POST", path), path).toBeUndefined();
+    }
+    expect(declarationsForRequest({ routes }, "POST", "/api/track%")).toBeUndefined();
   });
 });

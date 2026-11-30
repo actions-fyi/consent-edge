@@ -33,6 +33,13 @@ import {
   policyHashes,
   WEBHOOK_TYPES,
   WebhookSchema,
+  chosenRegionRules,
+  REGION_RULES,
+  resolveJurisdiction,
+  renderVariables,
+  rightsSectionOf,
+  rightsVariablesOf,
+  SiteSettingsSchema,
 } from "../src/index.ts";
 import { at, consented, EXAMPLE_PRIVACY_MD, exampleConsent, examplePolicy, h } from "./fixtures.ts";
 
@@ -63,6 +70,7 @@ const proof = {
   activation: "keyboard",
   landing: null,
   pressedAt: 4200,
+  page: "0123456789abcdef0123456789abcdef",
 };
 
 const state = {
@@ -109,6 +117,7 @@ describe("routes (§11)", () => {
       subjectEvents: "GET /v1/subjects/:subject/events",
       policyObserved: "POST /v1/apps/:app/policy/observed",
       policyInForce: "GET /v1/apps/:app/policy",
+      siteSettings: "GET /v1/apps/:app/settings",
       policyVersions: "GET /v1/apps/:app/policy/versions",
       policyVersion: "GET /v1/apps/:app/policy/versions/:number",
       policyAuthored: "POST /v1/apps/:app/policy/authored",
@@ -394,5 +403,66 @@ describe("the app's endpoints and webhooks (§11)", () => {
       }),
     ).toBe(true);
     expect(v.is(WebhookSchema, { ...envelope, type: "policy.published" })).toBe(false);
+  });
+});
+
+describe("site settings (§11)", () => {
+  const settings = {
+    validity: "P6M",
+    cspMode: "enforce",
+    regionRules: ["europe", "california"],
+    rightsSections: [
+      { jurisdiction: ["US-CA"], locale: "en", markdown: "## California\n\n{{contact.name}}" },
+      { jurisdiction: [], locale: null, markdown: "## Everywhere" },
+    ],
+    rightsVariables: { "contact.name": "Example Ltd" },
+  };
+
+  test("the middleware reads what the administrator set", () => {
+    expect(v.is(SiteSettingsSchema, settings)).toBe(true);
+    expect(v.is(SiteSettingsSchema, { ...settings, regionRules: null })).toBe(true);
+    expect(v.is(SiteSettingsSchema, { ...settings, cspMode: "block" })).toBe(false);
+    expect(v.is(SiteSettingsSchema, { ...settings, validity: "a year" })).toBe(false);
+    expect(buildPath(ROUTES.siteSettings, { app: "example" })).toBe("/v1/apps/example/settings");
+  });
+
+  test("the chosen regional rules keep the shipped order; null is all", () => {
+    expect(chosenRegionRules(null)).toBe(REGION_RULES);
+    const chosen = chosenRegionRules(["california", "europe", "nowhere"]);
+    expect(chosen.map((rule) => rule.id)).toEqual(
+      REGION_RULES.filter((rule) => ["california", "europe"].includes(rule.id)).map(
+        (rule) => rule.id,
+      ),
+    );
+    expect(chosenRegionRules([])).toEqual([]);
+  });
+
+  test("the first rights section that fits the place and the locale is the one shown", () => {
+    const california = resolveJurisdiction({ country: "US", region: "CA" });
+    const germany = resolveJurisdiction({ country: "DE" });
+    const hook = rightsSectionOf(settings.rightsSections, () => "fallback");
+    expect(hook(california, "en-US")).toContain("California");
+    expect(hook(california, "de")).toBe("## Everywhere");
+    expect(hook(germany, "en")).toBe("## Everywhere");
+    expect(rightsSectionOf([], () => "fallback")(germany, "en")).toBe("fallback");
+    expect(rightsSectionOf([])(germany, "en")).toBeNull();
+  });
+
+  test("rights sections are rendered with the deployment's current values", () => {
+    expect(rightsVariablesOf(settings.rightsSections, { "contact.name": "A", other: "x" })).toEqual(
+      {
+        variables: { "contact.name": "A" },
+        missing: [],
+      },
+    );
+    expect(rightsVariablesOf(settings.rightsSections, {})).toEqual({
+      variables: {},
+      missing: ["contact.name"],
+    });
+    // What a version was approved with stays as approved.
+    expect(
+      renderVariables({ "contact.name": "Approved" }, { "contact.name": "A", dpo: "D" }),
+    ).toEqual({ "contact.name": "Approved", dpo: "D" });
+    expect(renderVariables(null, { dpo: "D" })).toEqual({ dpo: "D" });
   });
 });

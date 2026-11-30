@@ -23,6 +23,8 @@ export const ROUTES = {
   policyObserved: { method: "POST", path: "/v1/apps/:app/policy/observed" },
   /** The policy version in force, with its text and the variable values (protocol §6). */
   policyInForce: { method: "GET", path: "/v1/apps/:app/policy" },
+  /** The settings of the app's site, for the middleware (protocol §11, "Site settings"). */
+  siteSettings: { method: "GET", path: "/v1/apps/:app/settings" },
   /** Every policy version of the app, newest first, without texts (protocol §6). */
   policyVersions: { method: "GET", path: "/v1/apps/:app/policy/versions" },
   /** One policy version with its text; `:number` is its number (protocol §6). */

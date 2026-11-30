@@ -160,8 +160,8 @@ export async function dispatchRequest(
 
 /**
  * Applies what the app reports about a request. `completed` records `request_completed` (once),
- * marks the request completed, removes the party's proofs of consent after an erasure of
- * everything, and pokes the app's sync; `failed` and `in_progress` update the
+ * which removes the party's proofs of consent after an erasure of everything (erasure.ts), marks
+ * the request completed, and pokes the app's sync; `failed` and `in_progress` update the
  * status. A completed request never changes again.
  */
 export async function applyStatus(
@@ -202,10 +202,8 @@ export async function applyStatus(
     { status: "completed", completionEvent: event.id, completedAt, updatedAt },
     ["pending", "in_progress", "failed"],
   );
-  // An erasure of everything also removes what core keeps beside the party's records.
-  if (request.kind === "erasure" && request.declaration === null) {
-    await context.store.deleteProofs(request.app, request.subject);
-  }
+  // What a completed erasure removes follows from the stored event (see erasure.ts), whoever
+  // recorded the completion.
   return updated ?? (await context.store.getRequest(request.id)) ?? request;
 }
 

@@ -17,7 +17,7 @@ export type { NodeLocation } from "./builder.ts";
 export type { AnalyzerProblem } from "./interpreter.ts";
 export { ProjectError } from "./project.ts";
 export { BUILD_FILE_NAME, SDK_MODULE, SDK_NAMES } from "./sdk-api.ts";
-export { joinPath, middlewareCovers, routePatterns } from "./entries.ts";
+export { joinPath, middlewareCovers, patternsOverlap, routePatterns } from "./entries.ts";
 export { readExportedLiteral } from "./literal.ts";
 
 /** What {@link analyze} needs. */
@@ -67,6 +67,8 @@ export function analyze(options: AnalyzeOptions): Analysis {
   ]);
   interpreter.runModules();
   const found = findEntries(interpreter, project.root);
+  // Every entry was followed: what calls the SDK and was reached by none is a problem.
+  interpreter.unreached();
   const problems = [...interpreter.problems, ...found.problems];
   if (found.entries.length === 0) {
     problems.push({

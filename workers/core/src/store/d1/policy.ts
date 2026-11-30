@@ -167,7 +167,8 @@ export function policyStore(db: Db): PolicyStore {
       const moved = await db
         .update(policies)
         .set({ state: "rejected", rejectedBy: by, rejectedAt: at })
-        .where(and(one(app, number), eq(policies.state, "pending")))
+        // A pending version, or an approved one that is not in force yet.
+        .where(and(one(app, number), inArray(policies.state, ["pending", "approved"])))
         .returning({ number: policies.number })
         .all();
       return moved.length > 0;

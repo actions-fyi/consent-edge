@@ -20,6 +20,7 @@ import {
   type EntitlementDecision,
   type Jurisdiction,
   type MappedRoute,
+  type RegionRule,
   type RouteAction,
   type RouteMap,
 } from "@consentedge/schema";
@@ -27,13 +28,19 @@ import type { RequestCookie } from "./cookies.ts";
 import type { Party } from "./party.ts";
 import type { PolicyBundle } from "./sources.ts";
 
-/** The visitor's jurisdiction, from Cloudflare's location data of the request (protocol §8). */
-export function jurisdictionOf(request: Request): Jurisdiction {
+/**
+ * The visitor's jurisdiction, from Cloudflare's location data of the request and the regional
+ * rules chosen for the site (protocol §8).
+ */
+export function jurisdictionOf(request: Request, rules: readonly RegionRule[]): Jurisdiction {
   const cf = (request as { cf?: { country?: unknown; regionCode?: unknown } }).cf;
-  return resolveJurisdiction({
-    country: typeof cf?.country === "string" ? cf.country : null,
-    region: typeof cf?.regionCode === "string" ? cf.regionCode : null,
-  });
+  return resolveJurisdiction(
+    {
+      country: typeof cf?.country === "string" ? cf.country : null,
+      region: typeof cf?.regionCode === "string" ? cf.regionCode : null,
+    },
+    rules,
+  );
 }
 
 /**
@@ -77,6 +84,11 @@ export interface Decisions {
   offer: DeclarationId[];
   /** True when the party must be asked at this visit (protocol §8, "Prompting"). */
   ask: boolean;
+  /**
+   * The declarations the signal refuses that this party could switch on itself: what the consent
+   * page would offer without the signal, and the signal refuses. Sorted.
+   */
+  overridable: DeclarationId[];
 }
 
 /**
@@ -88,8 +100,9 @@ export function decide(
   request: Request,
   bundle: PolicyBundle | null,
   party: Party | null,
+  rules: readonly RegionRule[],
 ): Decisions {
-  const jurisdiction = jurisdictionOf(request);
+  const jurisdiction = jurisdictionOf(request, rules);
   const gpc = gpcSignal(request.headers);
   const declarations = bundle?.declarations ?? [];
   const grants = party?.state?.grants ?? {};
@@ -120,6 +133,19 @@ export function decide(
       })
     : undefined;
   const canAsk = prompt !== undefined && stateKnown && prompt.reason !== "not_authorised";
+  // The same question without the signal says what the party could consent to in spite of it.
+  const unrefused =
+    bundle && canAsk && refused.length > 0
+      ? promptDecision({
+          declarations,
+          policyVersion: bundle.version.number,
+          kind: party?.kind ?? "device",
+          state: party?.state ?? null,
+          jurisdiction,
+          refused: [],
+          mayConsent: party?.mayConsent ?? true,
+        }).offer
+      : [];
   return {
     jurisdiction,
     gpc,
@@ -130,6 +156,7 @@ export function decide(
     entitled: decisions.filter((decision) => decision.entitled).map((d) => d.declaration),
     offer: canAsk ? prompt.offer : [],
     ask: canAsk && prompt.needed,
+    overridable: unrefused.filter((id) => refused.includes(id)),
   };
 }
 
@@ -164,7 +191,8 @@ export function decideRoute(
   return {
     route: found?.route,
     reachable,
-    action: routeAction(kind, perRoute, decisions.offer),
+    // Only what the party must be asked for at this visit can interrupt a page.
+    action: routeAction(kind, perRoute, decisions.ask ? decisions.offer : []),
     where: found?.route.path ?? path,
   };
 }

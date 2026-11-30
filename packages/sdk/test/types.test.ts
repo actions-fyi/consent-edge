@@ -50,7 +50,12 @@ export function ids(): void {
   assert<
     Equal<
       DeclarationId,
-      "account" | "catalogue" | "newsletter" | "performance-tracking" | "team-directory"
+      | "account"
+      | "catalogue"
+      | "newsletter"
+      | "performance-tracking"
+      | "reading-habits"
+      | "team-directory"
     >
   >();
   assert<Equal<FeatureId, "digest" | "insights" | "directory">>();

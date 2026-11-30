@@ -415,6 +415,12 @@ Markdown of a section that states the rights people have there, or `null`. It is
 the policy's own parts and before consentedge's own section. The schema package ships no such
 texts.
 
+A deployment's rights sections are a setting, not part of a policy version. So their variables
+are not among the values a version is approved with: a name only a rights section uses is filled
+with the deployment's value as it is now (`rightsVariablesOf`, `renderVariables`); a name the
+version was approved with keeps its approved value. Core does not save a rights section that
+names a variable the deployment has no value for (`invalid_request`, code `missing_variables`).
+
 ### consentedge's own section
 
 consentedge adds one section to every policy it serves: `withConsentedgeSection(policy)` appends
@@ -422,7 +428,7 @@ a required declaration with the reserved ID `consentedge`.
 
 | Member     | Value                                                                                         |
 | ---------- | --------------------------------------------------------------------------------------------- |
-| `revision` | `CONSENTEDGE_SECTION_VERSION`, now `1`. Raised with any change to the text or the declaration |
+| `revision` | `CONSENTEDGE_SECTION_VERSION`, now `2`. Raised with any change to the text or the declaration |
 | `category` | `necessary`; applies everywhere                                                               |
 | `data`     | `consent.party_id`, `consent.records`, `consent.interaction_trace`, `consent.identity_link`   |
 | `cookies`  | `__Host-consentedge*`, `consentedge*`                                                         |
@@ -481,6 +487,7 @@ Core keeps every content of an app's policy it has seen. Nothing is ever discard
 - A version is created when the middleware reports a `PRIVACY.md` (`source: "served"`) or an
   administrator writes one (`source: "authored"`), and the content's root differs from the root
   of the app's latest version. Content that comes back after something else is a new version.
+  A version is also created when a variable value changes ("A change of values" below).
 - Core gives it the next number: 1, 2, 3, … per app.
 - Core compares it with the version in force (§5) and records the tier.
 
@@ -499,16 +506,31 @@ The text is kept beside the version (`PolicyVersionRecord = { version, content }
 
 **Lifecycle**
 
-| From             | To           | When                                                                     |
-| ---------------- | ------------ | ------------------------------------------------------------------------ |
-| `pending`        | `approved`   | The privacy contact approves it, with a value for every variable it uses |
-| `pending`        | `rejected`   | The privacy contact rejects it                                           |
-| `approved`       | `in_force`   | `effectiveAt` has come                                                   |
-| any of the three | `superseded` | A later version takes its place                                          |
+| From             | To           | When                                                                       |
+| ---------------- | ------------ | -------------------------------------------------------------------------- |
+| `pending`        | `approved`   | The privacy contact approves it, with a value for every variable it uses   |
+| `pending`        | `rejected`   | The privacy contact rejects it                                             |
+| `approved`       | `rejected`   | The privacy contact takes the approval back before the version is in force |
+| `approved`       | `in_force`   | `effectiveAt` has come                                                     |
+| any of the three | `superseded` | A later version takes its place                                            |
 
 A version starts as `pending`: observed or authored, and waiting. `rejected` and `superseded`
 are final. Until a new version is in force, the previous one stays in force and the app keeps
 working with existing permissions (§12).
+
+**One source.** The policy of a site is served by its app or authored in core, not both. The
+first version decides. Content of the other source is refused with `conflict`, code
+`policy_source_mismatch`: an authored text never replaces what an app with the SDK serves.
+
+**A change of values.** The values a version was approved with are part of the version. When
+the settings (the deployment's, or the app's own, which override them) give a variable another
+value than the version in force, or the approved version that waits for its date, was approved
+with, core makes a new `pending` version of the same text and source: the same root, the next
+number. The privacy contact approves it with the new values, and it comes into force like any
+version. Until then the version in force is served with the values it was approved with. So a
+contact changes in the dashboard and the app does not redeploy. No such version is made while
+the newest version still waits for a decision: that one will be approved with the values of
+then. The same text observed again afterwards is `known`.
 
 ## 7. Consent records
 
@@ -597,8 +619,13 @@ ConsentProof = { v: 0,
   button: { id, text, rect: { x, y, width, height } },
   activation: "pointer" | "touch" | "keyboard",
   landing: { x, y } | null,      where the click or touch landed; null for the keyboard
-  pressedAt }                    milliseconds since the page was shown
+  pressedAt,                     milliseconds since the page was shown
+  page? }                        the ID of the page token the page was served with (§12)
 ```
+
+`page` ties the act to one page the middleware served. A proof of the surfaces `consent_page`
+and `merge_prompt` names it; a proof of the portal has none. The proof hash covers it, and so
+does the receipt.
 
 Coordinates are page coordinates: CSS pixels from the top left of the document. `button.id` is
 `allow_all`, `only_required`, `allow_selected` (§12) or `confirm` (merge prompt, portal).
@@ -637,6 +664,7 @@ dropped until it fits; presses, releases and key presses are kept.
    button's boundaries**, edges included; so does the pointer down or touch start before it.
 5. `endReached` is true exactly when `policyEnd` is not `null` and
    `maxScrollY + viewport.height ≥ policyEnd`.
+6. `page` is present exactly when the surface is a page of the middleware.
 
 A consent with very little interaction is valid: a keyboard or screen reader user may produce one
 key press. `verifyConsentProof` also checks that the proof's hash is the record's `proof` and
@@ -678,6 +706,27 @@ subject digest (§9) stands beside it for validation.
 given at least the validity ago. The time counts from the consent record, and for a carried
 grant from the visitor's consent (`givenAt`). After expiry the party is asked again (§8).
 
+**Erasure.** An erasure of everything is a `request_erasure` without `declaration`. It is
+completed by a `request_completed` of the same subject that names the same `request`. Whoever
+recorded the two (the app, the middleware, core) does not matter. From then on:
+
+- The party's records at or before the completion no longer count (`erasurePosition`): every
+  grant reads `none` and `answered` is `null`, as if the party had never answered. Core, the
+  middleware and the app compute this from the same records. What the party chooses afterwards
+  counts as usual. The consent version and the digest still cover every record.
+- Core deletes the proofs of consent of the party, and of every visitor a `merged` record of the
+  party links: that proof is the same person's trace. A consent record core already has is not
+  taken again, so a proof does not come back when the same consent is sent once more.
+- The records themselves stay in the hash-chained log: an ID, choices and hashes, no text and no
+  trace. Removing an entry would break the chain.
+
+An erasure with `declaration`, and one that is requested but not completed, change no state.
+
+A `request_export` or `request_erasure` the middleware records (a visitor asks on the site) is a
+request core follows: it is handed to the app like one filed in the privacy portal. Its ID is
+the event's `request`. A request the app records itself is the app's to carry out and to
+complete.
+
 **Consent state.** What core answers and the middleware's cookies carry:
 
 ```
@@ -712,6 +761,13 @@ decides; it records nothing. Only optional declarations whose owner is a person 
   account and the current policy version (`mergeAnswerRecord`) that offers exactly the
   conflicting declarations. Being the latest record, it supersedes both sides. It has its own
   proof.
+- A visitor is linked to one account. A merge of a visitor that a `merged` record of another
+  account already names is refused (`conflict`, code `already_merged`): the second account
+  never made the visitor's choices.
+- A merge is dated like any record: `occurredAt` ahead of now by more than the skew window is
+  refused (`in_the_future`). A merge dated far ahead would outrank every later withdrawal.
+- A withdrawal core records in the privacy portal is dated after every record the party has, so
+  that a consent the middleware dated slightly ahead of core's clock does not outrank it.
 
 ## 8. Entitlements
 
@@ -753,6 +809,9 @@ A **jurisdiction** is where a visitor is, and the regional rule for the place:
    country, the fallback rule; otherwise the default rule.
 
 An unknown location gets the strictest rule and is **treated as the European Union**.
+For Global Privacy Control the strictest reading is the other way round: the visitor may be
+anywhere, so the `gpc` categories of an unknown location are the union of those of all rules.
+The same holds for a country whose rules are regional when the region is unknown.
 
 A declaration's `jurisdiction` limits it to the places it names. An empty list means everywhere.
 
@@ -779,7 +838,18 @@ The signal is the request header `Sec-GPC: 1`. `gpcRefused` lists what it refuse
 - every optional declaration whose category behaves like one of the jurisdiction's `gpc`
   categories (for California and the US privacy states: `measurement`, `marketing`);
 - except a declaration the party allowed while the signal was set (`gpc: true` on the grant).
-  The user may switch on a refused declaration in the privacy portal.
+
+**Switching on a refused declaration.** The signal keeps a declaration out of the automatic
+prompt; it does not take the choice away. The user can switch on a refused declaration
+themselves, in two places:
+
+- On the site, also as an anonymous visitor. The middleware's policy page shows a control for
+  every refused declaration the party could consent to. It opens the consent page with the query
+  parameter `switch=<declaration>`. The page then offers exactly that declaration, unselected,
+  and the choice is a consent record like any other, with its proof; `context.gpc` is `true`, and
+  that is what spares the declaration from the signal afterwards. A choice the page did not
+  offer this way is refused.
+- In the privacy portal, for a signed-in party.
 
 The signal never creates consent. Its removal is not a withdrawal of a recorded refusal.
 
@@ -847,17 +917,18 @@ Nothing authenticates a repository or CI to core: they do not talk.
 
 Every kind of token has its own `typ` header and is rejected as any other kind.
 
-| Token              | `typ`                       | Claims                                                                                                                                                                           |
-| ------------------ | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| App token          | `consentedge-app+jwt`       | `iss` (app slug), `aud` (core's origin), `exp`; optional `iat`, `jti`                                                                                                            |
-| Gate token         | `consentedge-gate+jwt`      | The same claims; `iss` is the slug of the app the middleware stands in front of                                                                                                  |
-| Identity token     | `consentedge-identity+jwt`  | `iss` (app slug), `sub` (the acting person), `sbj` (the party), `auth` (scopes, at least one), `exp`, `jti`; optional `aud`, `iat`                                               |
-| Identity assertion | `consentedge-assertion+jwt` | `iss` (app slug), `sub` (the acting person), `sbj` (the party: a person or an organisation), `auth` (scopes, may be empty), `exp`; optional `aud`, `iat`, `jti`                  |
-| Consent token      | `consentedge-consent+jwt`   | `iss` (site origin), `sub` (the party), `st` (consent state), `jur` (jurisdiction), `ent` (entitled declarations, sorted), `gpc`, `iat`, `exp`; optional `aud` (app slug), `jti` |
-| Visitor cookie     | `consentedge-visitor+jwt`   | `iss` (site origin), `sub` (a device subject), `st` (its consent state), `iat`, `exp`                                                                                            |
-| Party cookie       | `consentedge-party+jwt`     | `iss`, `sub` (a person or organisation), `st`, `iat`, `exp`                                                                                                                      |
-| Consent receipt    | `consentedge-receipt+jws`   | `iss` (site origin), `iat`, `evt` (event ID). No `exp` (§7)                                                                                                                      |
-| Request signature  | `consentedge-request+jwt`   | `iss` (core's origin), `htm`, `htu`, `bh`, `iat`, `exp`, `jti`; optional `aud` (app slug)                                                                                        |
+| Token              | `typ`                       | Claims                                                                                                                                                                                                                                           |
+| ------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| App token          | `consentedge-app+jwt`       | `iss` (app slug), `aud` (core's origin), `exp`; optional `iat`, `jti`                                                                                                                                                                            |
+| Gate token         | `consentedge-gate+jwt`      | The same claims; `iss` is the slug of the app the middleware stands in front of                                                                                                                                                                  |
+| Identity token     | `consentedge-identity+jwt`  | `iss` (app slug), `sub` (the acting person), `sbj` (the party), `auth` (scopes, at least one), `exp`, `jti`; optional `aud`, `iat`                                                                                                               |
+| Identity assertion | `consentedge-assertion+jwt` | `iss` (app slug), `sub` (the acting person), `sbj` (the party: a person or an organisation), `auth` (scopes, may be empty), `aud` (the site's origin), `exp`; optional `iat`, `jti`                                                              |
+| Consent token      | `consentedge-consent+jwt`   | `iss` (site origin), `sub` (the party), `st` (consent state), `jur` (jurisdiction), `ent` (entitled declarations, sorted), `gpc`, `iat`, `exp`; optional `aud` (app slug), `jti`                                                                 |
+| Visitor cookie     | `consentedge-visitor+jwt`   | `iss` (site origin), `sub` (a device subject), `st` (its consent state), `iat`, `exp`                                                                                                                                                            |
+| Party cookie       | `consentedge-party+jwt`     | `iss`, `sub` (a person or organisation), `st`, `iat`, `exp`                                                                                                                                                                                      |
+| Page token         | `consentedge-page+jwt`      | `iss` (site origin), `srf` (`consent_page` or `merge_prompt`), `ver` and `root` (the policy version shown), `off` (the offer, sorted), `at` (served at, in milliseconds), `iat`, `exp`, `jti`; optional `sub` (the party the page was served to) |
+| Consent receipt    | `consentedge-receipt+jws`   | `iss` (site origin), `iat`, `evt` (event ID). No `exp` (§7)                                                                                                                                                                                      |
+| Request signature  | `consentedge-request+jwt`   | `iss` (core's origin), `htm`, `htu`, `bh`, `iat`, `exp`, `jti`; optional `aud` (app slug)                                                                                                                                                        |
 
 Rules:
 
@@ -894,6 +965,7 @@ their schema in `packages/schema/src/api/`; a schema `XSchema` parses to the typ
 | `GET /v1/subjects/{subject}/events`                    | app                 |                         | `SubjectEventsResponse`       |
 | `POST /v1/apps/{app}/policy/observed`                  | middleware          | `PolicyObservedRequest` | `PolicyObservedResponse`      |
 | `GET /v1/apps/{app}/policy`                            | middleware, app     |                         | `PolicyInForceResponse`       |
+| `GET /v1/apps/{app}/settings`                          | middleware, app     |                         | `SiteSettings`                |
 | `GET /v1/apps/{app}/policy/versions`                   | middleware, app     |                         | `PolicyVersionsResponse`      |
 | `GET /v1/apps/{app}/policy/versions/{number}`          | middleware, app     |                         | `PolicyVersionRecord`         |
 | `POST /v1/apps/{app}/policy/authored`                  | administrator       | `PolicyAuthoredRequest` | `PolicyObservedResponse`      |
@@ -925,6 +997,17 @@ IDs. A malformed event refuses the whole batch (`invalid_event`).
 | `unknown_declaration`                                                        | Core does not know the policy version or a declaration named   | no    |
 | `not_the_data_subject`, `actor_required`, `not_optional`, `wrong_party_kind` | §7, who may record what                                        | yes   |
 | `deadline_too_late`                                                          | A request's `deadline` is more than 31 days after `occurredAt` | yes   |
+
+**Site settings.** `GET /v1/apps/{app}/settings` answers what an administrator set for the
+site: `{ validity, cspMode, regionRules, rightsSections, rightsVariables }`. `validity` is the ISO 8601 duration a
+consent lasts (§7), `cspMode` is `report-only` or `enforce` (§12), `regionRules` the IDs of the
+regional rules chosen for the site or `null` for all (§8), and `rightsSections` the deployment's
+rights sections, each `{ jurisdiction, locale, markdown }`, with `rightsVariables`, the current
+values of the variables they use (§4). Core is the one place these are
+kept. The middleware reads them here and caches them like the policy in force; it has no
+variables for them. Until core has answered once it uses the defaults: `P1Y`, `report-only`,
+every rule, no rights section. Core computes consent states with the same validity, so a consent
+expires at the same moment for both.
 
 **`POST /v1/apps/{app}/policy/observed`** takes `{ content, observedAt }`: the `PRIVACY.md` as
 the app served it. The answer is `{ status: "known", version }` when the content is the app's
@@ -1002,6 +1085,16 @@ A webhook is a signed `POST` to `/webhooks` under the app's base URL. The envelo
 
 A lost webhook loses time only.
 
+**The middleware is poked too.** When records of a subject change without the middleware, core
+sends the `sync.poke` body, signed the same way (audience: the app slug), as a `POST` to
+`/.well-known/consentedge/poke` of the app's site. That is the case for what core records
+itself (a consent or a withdrawal in the privacy portal, the events of a request) and for
+events the app submits. The middleware verifies the signature against core's key set and asks
+core for the consent state of each person and organisation named. It keeps that state as
+core's own: it outranks every state the middleware held before, so a withdrawal made in the
+portal counts from the party's next request on the site. A repeated poke changes nothing. Core
+tries again until the middleware answers 2xx. A site without a registered middleware gets none.
+
 ## 12. The middleware
 
 The middleware is a Worker on the site's routes, in front of the app. It serves the consent.
@@ -1036,6 +1129,7 @@ site (the local machine) the cookies are named without `__Host-`.
 | `/.well-known/consentedge/csp-report`     | middleware | Intake of Content-Security-Policy reports                                |
 | `/.well-known/consentedge/report`         | middleware | Intake of the page script's reports                                      |
 | `/.well-known/consentedge/gate.js`        | middleware | The page script                                                          |
+| `/.well-known/consentedge/poke`           | middleware | Where core says that records of subjects changed (§11, "Webhooks")       |
 
 The middleware answers its own paths and never forwards them. The query parameter `return`
 carries the page to go back to after a choice.
@@ -1044,7 +1138,9 @@ carries the page to go back to after a choice.
 
 The app says who the party of a request is with an **identity assertion** (§10): `sbj` is the
 party, `sub` the person acting, `auth` what the person may do for the party. A member who is not
-an authorised representative has an empty `auth`.
+an authorised representative has an empty `auth`. `aud` is the origin of the site. The middleware
+accepts only an assertion whose `aud` is its own site, so an assertion made for another site
+that uses the same app slug and keys is not accepted.
 
 - The app sets `Consentedge-Identity` on responses. The middleware keeps the last assertion in
   its identity cookie.
@@ -1071,7 +1167,23 @@ an authorised representative has an empty `auth`.
 - An erasure request removes the cookie.
 
 The party cookie keeps the signed-in party's state the same way, for one hour; the middleware
-renews it from core after responses.
+renews it from core after responses, at the latest every five minutes, and at once when core
+pokes it (§11, "Webhooks").
+
+**Which state stands.** The middleware also keeps a signed-in party's state in its cache. Of the
+cookie's state and the cached one, the one with the higher consent version stands; with equal
+versions the one written later; and a state core handed over on its own account (after a poke,
+or after core refused a record) outranks everything written before it. A state the middleware
+computed itself stands against an older state of core only for four hours, the time its outbox
+keeps trying.
+
+**No effect without a record.** A consent, a withdrawal, an erasure request and a merge answer
+are handed to the middleware's outbox queue before the response. If the queue does not take the
+record, the middleware answers status 503 and sets nothing: the choice has no effect. If core
+later refuses the record for good (a 4xx status other than 401, 408 and 429, or a final
+rejection of an event), the state the middleware computed from it is dropped: a signed-in party
+gets core's state at once, and a visitor's cookie is removed at its next request, so the visitor
+is asked again. Nothing is processed for long on a consent of which no record exists.
 
 ### The consent header
 
@@ -1092,13 +1204,20 @@ middleware's key set. `iss` is the site's origin, `aud` the app slug.
 The middleware looks the request up in the route map (`declarationsForRequest`, §13), decides
 each declaration (§8) and acts (`routeAction`):
 
-| Situation                                                                                               | API request                                   | Web page                                  |
-| ------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------- |
-| A declaration is not offered by any approved version                                                    | Problem `declaration_not_offered`, status 503 | Forwarded; the page shows a warning       |
-| Consent is missing, and the consent page can ask for it                                                 | Problem `consent_required`, status 403        | The consent page                          |
-| Consent is missing, and nothing can be asked (the signal refuses it, or the party cannot consent to it) | Problem `consent_required`, status 403        | Forwarded; the app leaves the feature out |
-| A declaration is not available in the jurisdiction                                                      | Forwarded; the app leaves the feature out     | The same                                  |
-| Everything is entitled                                                                                  | Forwarded                                     | Forwarded                                 |
+| Situation                                                                 | API request                                   | Web page                                  |
+| ------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------- |
+| A declaration is not offered by any approved version                      | Problem `declaration_not_offered`, status 503 | Forwarded; the page shows a warning       |
+| Consent is missing, and the party must be asked for it at this visit (§8) | Problem `consent_required`, status 403        | The consent page                          |
+| Consent is missing, and the party is not asked at this visit              | Problem `consent_required`, status 403        | Forwarded; the app leaves the feature out |
+| A declaration is not available in the jurisdiction                        | Forwarded; the app leaves the feature out     | The same                                  |
+| Everything is entitled                                                    | Forwarded                                     | Forwarded                                 |
+
+The party is asked at a visit only as "Prompting" (§8) says: it never answered, its consent
+expired, a new policy version is in force, or new declarations are offered. A party that declined
+or withdrew, a declaration the signal refuses, one the party cannot consent to and one whose
+dependency is not entitled are all "not asked": the page is served and the app leaves the feature
+out. No page depends on consent, and nobody is sent to the consent page twice for one policy
+version.
 
 The two problems carry `declarations` (sorted); `consent_required` also carries `consent`, the
 path of the consent page.
@@ -1118,11 +1237,17 @@ nothing was processed. The middleware removes the header and compares (`compareP
 | `processed_unmapped`      | A declaration the route map does not list for the route      |
 | `processed_not_entitled`  | A declaration the party was not entitled to                  |
 | `processed_missing`       | The response has no header                                   |
+| `processed_invalid`       | The header has entries that are not declaration IDs          |
 | `route_unmapped`          | The route map has no entry for the request                   |
+| `route_map_missing`       | The app serves no usable route map                           |
 | `declaration_not_offered` | The route can reach a declaration no approved version offers |
 
 A `DriftReport` is `{ kind, method, path, declarations, policyVersion, count, seenAt }`. `path`
 is the route pattern if the map has the route, otherwise the path without query.
+
+`route_unmapped` is reported only for a successful response that carries the header. A response
+without it did not come from a handler of the app: it is a file of the site or one of the SDK's
+own endpoints (the key set, the endpoints for core), which the route map does not list.
 
 ### The consent page
 
@@ -1139,7 +1264,26 @@ read.
 "Allow all" and "Only required" are equally prominent. `consentChoices` gives what a press
 grants; a selected declaration whose offered dependency is not selected is left out. The page
 records the proof of consent (§7). The middleware makes the consent record, signs the receipt,
-sets the cookie and sends record, proof and receipt to core after the response.
+hands record, proof and receipt to its outbox for core, and sets the cookie.
+
+**The page token.** A choice is taken only from a page the middleware served. With every consent
+page and merge prompt it serves to a navigation (`Sec-Fetch-Mode: navigate` and
+`Sec-Fetch-Dest: document`; a browser that sends neither header is taken at its word) the
+middleware issues a page token (§10) and puts it into the page. A page a script fetched, or a
+frame shows, gets none. The page posts the token back with the choice. The middleware takes the
+choice only if:
+
+1. the token verifies against its own keys and is not older than one hour;
+2. it is for this page, this policy version and root, exactly this offer, and the party of the
+   request (`sub`; absent for a visitor without a cookie);
+3. the press is not dated before the page was served: `now − at + 2 s ≥ pressedAt`
+   (`pagePressedTooEarly`), otherwise `invalid_proof` with the failure `too_early`;
+4. the token was not used before. Its `jti` is remembered until the token runs out.
+
+A token that fails 1, 2 or 4 is answered with `conflict`; the page then shows itself again. The
+`jti` goes into the proof as `page`. The page's script ignores clicks that the browser does not
+mark as trusted. This ties a consent to a page view and makes it single-use. It does not prove a
+person: a script that runs on the site's origin can open the page and read the token.
 
 The middleware also shows the identity merge prompt (§7) and offers a permanent link to the
 privacy portal.
@@ -1149,24 +1293,45 @@ privacy portal.
 Every cookie name must match a cookie pattern of a declaration the party is entitled to.
 `cookieDecision` and `storageDecision` decide a name:
 
-| Decision  | When                                                               | Effect                      |
-| --------- | ------------------------------------------------------------------ | --------------------------- |
-| `own`     | A cookie of the middleware (`__Host-consentedge*`, `consentedge*`) | Kept                        |
-| `allowed` | A pattern of an entitled declaration matches                       | Kept                        |
-| `blocked` | Patterns match, but of no entitled declaration                     | Removed; a finding          |
-| `unknown` | No pattern matches                                                 | Removed; a finding, flagged |
+| Decision  | When                                                     | Effect                      |
+| --------- | -------------------------------------------------------- | --------------------------- |
+| `own`     | One of the middleware's three cookies, by its exact name | Kept                        |
+| `allowed` | A pattern of an entitled declaration matches             | Kept                        |
+| `blocked` | Patterns match, but of no entitled declaration           | Removed; a finding          |
+| `unknown` | No pattern matches                                       | Removed; a finding, flagged |
+
+Only the six exact names of "Names" are the middleware's own (`isOwnCookie`). A name that merely
+starts with `consentedge` is decided by the declarations like any other. The page script's allow
+list holds no pattern for the middleware's cookies: they are `HttpOnly` and no script writes
+them.
 
 Where several patterns match, any entitled declaration allows the name. The decision names the
 declaration with the most specific pattern; ties go to the lower ID.
 
 The middleware applies the decision to `Set-Cookie` headers of the app, to the cookies of
 requests it forwards, and, through the page script, to writes to `document.cookie` and to local
-storage.
+storage. The documents the app serves for the middleware (`PRIVACY.md`, `routes.json`, the
+identity path) are passed on without any `Set-Cookie` and without the contract headers; a
+protocol switch (status 101) is passed on with its headers filtered in the same way.
 
-**Withdrawal** takes effect at once. `withdrawalScope` says what to expire: a cookie or storage
-key goes when a pattern of a withdrawn declaration matches it and no pattern of a declaration
-still entitled does. An erasure request removes everything, the middleware's own cookies
-included.
+**Removing a cookie** is always allowed, whatever the name. `removesCookie` says what a removal
+is: the last `Max-Age` attribute decides, and it removes when it is an integer that is zero or
+negative; without a `Max-Age`, the last `Expires` decides, and it removes when it is a date that
+is not in the future. Anything else sets a cookie and is decided by name. The middleware does
+not pass the app's value on for a name that is not allowed: it writes the removal itself, as
+`name=; Max-Age=0` with the `Path` and `Domain` the app gave.
+
+**Expiry** follows from the entitlements alone. `expiryScope` says what goes: every cookie the
+request carried, and every storage key, whose decision is `blocked`. So one rule covers a
+withdrawal, a decline after a grant, a declaration that lost its dependency, an expired or
+outdated grant, and a declaration the signal refuses. It takes effect on the first response
+after the entitlement is gone; a withdrawal on the middleware's policy page expires the cookies
+on its own response. The page script gets the patterns of every declaration the party is not
+entitled to, and removes matching cookies and storage keys that nothing entitled allows. The
+middleware does not know the `Path` and `Domain` a cookie was set with, so it expires the name
+for the host and each parent domain, and for `/` and each prefix of the requested path. A name
+no declaration covers is not expired: it is removed from the request and flagged. An erasure
+request removes everything, the middleware's own cookies included.
 
 ### Scripts and hosts
 
@@ -1220,6 +1385,19 @@ Finding = { kind: "cookie" | "storage" | "script" | "host",
 `source` is `set_cookie`, `request_cookie`, `document_cookie`, `local_storage`, `html` or `csp`.
 A finding names no party and no cookie value. It carries what a lookup in a catalogue of
 declaration templates needs: kind, name or pattern, host, and where it was seen.
+
+**Unverified reports.** A finding of source `csp`, and every Content-Security-Policy violation,
+is what a browser said. The middleware's report path takes such a report without a session, so
+anybody can invent hosts and pages. Two bounds keep that from doing harm:
+
+- The middleware drops a report that says it comes from another site, and each of its isolates
+  passes on at most 300 violations a minute.
+- Core keeps at most 2000 distinct rows per app of drift reports, of violations, and of findings
+  of each source. Beyond that a report counts up what is known and adds nothing. So invented
+  reports cannot push the middleware's own findings out: those are other sources. Rows that were
+  not seen for 90 days are removed.
+
+An administrator can list findings by source and dismiss all findings of a source at once.
 
 ## 13. Data paths and the route map
 
@@ -1328,7 +1506,14 @@ path has no declarations.
 
 `declarationsForRequest(routeMap, method, path)`:
 
-- The path is taken up to `?` or `#` and is not decoded. One final `/` is ignored.
+- The path is normalised first (`normalizeRequestPath`): it is taken up to `?` or `#`; in every
+  segment a percent escape of a character that route patterns write as literal text (letters,
+  digits and `. _ ~ ! $ & ' ( ) + , ; = @ -`) becomes the character; every other escape stays,
+  with upper-case hex digits, so `%2F` and `%25` are never decoded; any other character is
+  escaped. A path with a `%` that is not followed by two hex digits does not normalise. The
+  middleware refuses it with `invalid_request` and forwards the normalised path, so the map and
+  the app's router read one spelling.
+- One final `/` is ignored.
 - A pattern matches when every segment matches: literal text the equal segment, `:name` any one
   segment, a final `*` the rest of the path, also when nothing is left.
 - `ALL` matches every method. A `HEAD` request matches `GET` entries.
@@ -1445,9 +1630,10 @@ Its ID is `sha256:9e71d8b8da47bc288d1e2c37285ae551dc2bcf1a8853cecaf90b7accd2288c
   "viewport": { "width": 1280, "height": 720 }, "policyEnd": 1200, "endReached": true,
   "button": { "id": "allow_selected", "text": "Allow selected",
               "rect": { "x": 280, "y": 890, "width": 160, "height": 40 } },
-  "activation": "pointer", "landing": { "x": 312, "y": 905 }, "pressedAt": 871 }
+  "activation": "pointer", "landing": { "x": 312, "y": 905 }, "pressedAt": 871,
+  "page": "0123456789abcdef0123456789abcdef" }
 ```
 
 It verifies: the landing point (312, 905) lies within the button (280 to 440, 890 to 930), and
 600 + 720 ≥ 1200. Its hash is
-`sha256:76fd183182ee8128c0bd83ad7c80c44e2de23547eafabc4c19a898e12d61246a`.
+`sha256:39b551eb84b8db27a0651fdee093f95faff21f4f4d0e9faf89aa3f123f3a04b5`.

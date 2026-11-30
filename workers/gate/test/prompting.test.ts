@@ -5,6 +5,7 @@ import { loadKeys } from "../src/keys.ts";
 import { PRIVACY_MD_V2, VARIABLES } from "./support/fixtures.ts";
 import {
   age,
+  forwardedClaims,
   api,
   choose,
   consentsOf,
@@ -69,6 +70,63 @@ test("a visitor with the signal is asked for what is left, once, and the record 
   expect((await view("/stats", { ...options, jar })).status).toBe(200);
 });
 
+test("a visitor can switch on a declaration the signal refuses, on the site, with a proof", async () => {
+  const jar = new Jar();
+  const options = { cf: CALIFORNIA, headers: GPC };
+  await choose(jar, "allow_all", options);
+  await origin({ pages: { "/api/stats": jsonPage({}, "performance-tracking") } });
+  expect((await api("/api/stats", { ...options, jar })).status).toBe(403);
+
+  // The policy page offers the control for what the signal refuses, and for nothing else.
+  const policy = await view("/.well-known/consentedge/policy", { ...options, jar });
+  const controls = [...policy.text.matchAll(/data-switch="([^"]+)"/g)].map((match) => match[1]);
+  expect(controls.toSorted()).toEqual(["heatmaps", "local-offers", "performance-tracking"]);
+  const href = /data-switch="performance-tracking" href="([^"]+)"/.exec(policy.text)?.[1] ?? "";
+  const target = href.replaceAll("&amp;", "&");
+  expect(target).toBe(
+    `${CONSENT}?return=%2F.well-known%2Fconsentedge%2Fpolicy&switch=performance-tracking`,
+  );
+
+  // The consent page then offers exactly that declaration.
+  const page = await view(target, { ...options, jar });
+  expect(pageData(page).echo.offered).toEqual(["performance-tracking"]);
+  expect([...page.text.matchAll(/type="checkbox"/g)]).toHaveLength(1);
+  expect((await choose(jar, "allow_all", { ...options, page: target })).status).toBe(200);
+  const { consents } = await consentsOf(visitorOf(jar), 2);
+  expect(consents[1]).toMatchObject({
+    granted: ["performance-tracking"],
+    // The record says the signal was set: that is what spares the declaration from it.
+    context: { region: "US-CA", gpc: true },
+  });
+  expect(Object.keys(consents[1]?.offered ?? {})).toEqual(["performance-tracking"]);
+  // It is entitled now, with the signal still set. The earlier choice stands.
+  expect((await api("/api/stats", { ...options, jar })).status).toBe(200);
+  expect(await forwardedClaims("/api/stats")).toMatchObject({
+    ent: ["account", "consentedge", "newsletter", "performance-tracking"],
+  });
+  // The automatic prompt still leaves out what the signal refuses.
+  expect((await view("/", { ...options, jar })).status).toBe(200);
+});
+
+test("the switch is only for what the signal refuses for this party", async () => {
+  const jar = new Jar();
+  // Without the signal nothing is refused: the page is the plain consent page.
+  const plain = await view(`${CONSENT}?switch=performance-tracking`, { cf: CALIFORNIA, jar });
+  expect(pageData(plain).echo.offered).toHaveLength(4);
+  // A declaration the visitor cannot consent to is not offered this way either.
+  const options = { cf: CALIFORNIA, headers: GPC };
+  const other = await view(`${CONSENT}?switch=team-reports`, { ...options, jar });
+  expect(pageData(other).echo.offered).toEqual(["newsletter"]);
+  // A post that offers one declaration the page could not have shown is refused.
+  const forged = await choose(jar, "allow_all", {
+    cf: CALIFORNIA,
+    change: (body) => {
+      body["offered"] = ["performance-tracking"];
+    },
+  });
+  expect(forged.status).toBe(409);
+});
+
 test("when the signal goes, what is left changes, and the visitor is asked for it", async () => {
   const jar = new Jar();
   await choose(jar, "allow_all", { cf: CALIFORNIA, headers: GPC });
@@ -127,9 +185,12 @@ test("after the validity has run out the visitor is asked again at the next visi
 
   // The validity is per site: with a longer one the same consent still stands.
   await origin({ pages: { "/api/stats": jsonPage({}, "performance-tracking") } });
-  const longer = { vars: { CONSENT_VALIDITY: "P2Y" } };
-  expect((await view("/", { jar: expired, ...longer })).status).toBe(200);
-  expect((await api("/api/stats", { jar: expired, ...longer })).status).toBe(200);
+  // It is set in core's dashboard, and the middleware reads it from core.
+  await core({ settings: { validity: "P2Y" } });
+  await age();
+  await view("/", { jar: new Jar() });
+  expect((await view("/", { jar: expired })).status).toBe(200);
+  expect((await api("/api/stats", { jar: expired })).status).toBe(200);
 });
 
 test("a grant for another revision of a declaration is asked for again", async () => {

@@ -216,7 +216,7 @@ describe("renderPolicy (§4)", () => {
 
 describe("consentedge's own section (§4)", () => {
   test("is a versioned constant text in English and German, without variables", () => {
-    expect(CONSENTEDGE_SECTION_VERSION).toBe(1);
+    expect(CONSENTEDGE_SECTION_VERSION).toBe(2);
     expect(Object.keys(CONSENTEDGE_SECTION)).toEqual(["en", "de"]);
     for (const text of Object.values(CONSENTEDGE_SECTION)) {
       expect(templateVariables(text)).toEqual([]);

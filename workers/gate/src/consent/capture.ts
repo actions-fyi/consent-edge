@@ -67,8 +67,9 @@ export type ProofResult =
  * Makes the proof of consent from what a page recorded, and verifies it as core will
  * (`verifyProof`). The landing point and the time of the press are those of the last sample:
  * the page ends its recording with the release, touch end or key press that pressed the button.
+ * `page` is the ID of the page token the submission carried (see page-token.ts).
  */
-export function buildProof(capture: Capture, surface: ProofSurface): ProofResult {
+export function buildProof(capture: Capture, surface: ProofSurface, page: string): ProofResult {
   const all: TraceSample[] = capture.samples.map((sample) =>
     sample[0] === "k"
       ? { kind: "k", t: sample[1], key: sample[2] }
@@ -109,6 +110,8 @@ export function buildProof(capture: Capture, surface: ProofSurface): ProofResult
         ? { x: last.x, y: last.y }
         : null,
     pressedAt: last?.t ?? 0,
+    // The page token under which the middleware served the page.
+    page,
   };
   const parsed = v.safeParse(ConsentProofSchema, proof);
   if (!parsed.success) return { ok: false, failures: ["malformed"] };

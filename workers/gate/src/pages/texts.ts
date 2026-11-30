@@ -26,6 +26,8 @@ export interface Texts {
   noChoices: string;
   withdraw: string;
   change: string;
+  /** The control that switches on a declaration Global Privacy Control refuses. */
+  switchOn: string;
   portal: string;
   policyLink: string;
   linksLabel: string;
@@ -71,6 +73,7 @@ export const TEXTS: Readonly<Record<ConsentedgeSectionLanguage, Texts>> = {
     noChoices: "You have not been asked for anything optional on this site.",
     withdraw: "Withdraw",
     change: "Change your choices",
+    switchOn: "Allow in spite of the signal",
     portal: "Privacy portal",
     policyLink: "Privacy policy",
     linksLabel: "Privacy",
@@ -117,6 +120,7 @@ export const TEXTS: Readonly<Record<ConsentedgeSectionLanguage, Texts>> = {
     noChoices: "Sie wurden auf dieser Website nach nichts Optionalem gefragt.",
     withdraw: "Widerrufen",
     change: "Auswahl ändern",
+    switchOn: "Trotz des Signals erlauben",
     portal: "Datenschutz-Portal",
     policyLink: "Datenschutzerklärung",
     linksLabel: "Datenschutz",

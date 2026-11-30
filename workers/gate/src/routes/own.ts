@@ -1,6 +1,6 @@
 /**
  * The middleware's own paths (protocol §12, "Names"). It answers them itself and never forwards
- * them. The three documents the app serves under the same prefix are passed through.
+ * them. The three documents the app serves under the same prefix are passed on without cookies set.
  */
 import { APP_WELL_KNOWN, GATE_WELL_KNOWN, WELL_KNOWN_PREFIX } from "@consentedge/schema";
 import { passThrough } from "../forward.ts";
@@ -9,6 +9,7 @@ import { GATE_JS } from "../pages/assets.generated.ts";
 import type { Runtime } from "../runtime.ts";
 import { consentRoute } from "./consent.ts";
 import { mergeRoute } from "./merge.ts";
+import { pokeRoute } from "./poke.ts";
 import { policyRoute } from "./policy.ts";
 import { cspReportRoute, pageReportRoute } from "./reports.ts";
 
@@ -50,10 +51,12 @@ export async function ownRoute(runtime: Runtime, request: Request): Promise<Resp
       return cspReportRoute(runtime, request);
     case GATE_WELL_KNOWN.report:
       return pageReportRoute(runtime, request);
+    case GATE_WELL_KNOWN.poke:
+      return pokeRoute(runtime, request);
     case APP_WELL_KNOWN.privacy:
     case APP_WELL_KNOWN.routeMap:
     case APP_WELL_KNOWN.identity:
-      return passThrough({ runtime }, request);
+      return passThrough(runtime, request);
     default:
       return refuse("not_found");
   }

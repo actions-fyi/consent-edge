@@ -14,6 +14,7 @@ import {
   recordRefusal,
   signConsentReceipt,
   subjectKind,
+  timestampMs,
   toTimestamp,
 } from "@consentedge/schema";
 import type {
@@ -111,6 +112,7 @@ export async function choicesView(
     jurisdiction: visit.jurisdiction,
     party: { choices: state.grants, refused: refusedBy(visit, inForce, state) },
     rights: settings.rightsSections,
+    deployment: settings.variables,
   });
   if (!rendered.ok) {
     view.missing = rendered.missing;
@@ -226,8 +228,9 @@ export async function grantFromPortal(
 
 /**
  * Records a withdrawal from the portal (protocol §7): one `withdrawn` record of origin `core`.
- * It takes effect at once: the state core answers changes with it, and the app is poked to
- * fetch it. A declaration the policy has dropped can still be withdrawn.
+ * It takes effect at once: the state core answers changes with it, and the app and the
+ * middleware are poked to fetch it. It is dated after every record the party has, so that a
+ * consent the middleware dated slightly ahead does not outrank it. A declaration the policy has dropped can still be withdrawn.
  */
 export async function withdrawFromPortal(
   context: ConsentContext,
@@ -235,6 +238,11 @@ export async function withdrawFromPortal(
   declarations: readonly string[],
 ): Promise<StoredEvent> {
   const { app, claims } = user;
+  // The latest record decides. Core accepts records of the middleware that are dated a little
+  // ahead of its own clock, so "now" may lie before a consent that is already stored. The
+  // withdrawal is dated after everything the party has, or it would not take effect.
+  const known = await context.store.subjectEvents(app.id, claims.sbj);
+  const latest = Math.max(0, ...known.map((event) => timestampMs(event.occurredAt)));
   const input = {
     v: 0,
     type: "withdrawn",
@@ -242,7 +250,7 @@ export async function withdrawFromPortal(
     subject: claims.sbj,
     actor: claims.sub,
     authority: claims.auth,
-    occurredAt: toTimestamp(context.now),
+    occurredAt: toTimestamp(Math.max(context.now, latest + 1)),
     origin: "core",
     declarations: [...declarations].toSorted(),
   } as const;

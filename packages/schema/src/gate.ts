@@ -59,12 +59,24 @@ export const GATE_WELL_KNOWN = {
   cspReport: "/.well-known/consentedge/csp-report",
   /** Where the page script reports blocked cookie and storage writes. */
   report: "/.well-known/consentedge/report",
+  /**
+   * Where core tells the middleware that records of subjects changed: a signed `sync.poke`
+   * webhook, the one the app gets (protocol §11, "Webhooks").
+   */
+  poke: "/.well-known/consentedge/poke",
   /** The page script that intercepts cookie and local-storage writes. */
   script: "/.well-known/consentedge/gate.js",
 } as const;
 
 /** The name of the query parameter that carries the page to return to after a choice. */
 export const RETURN_PARAMETER = "return";
+
+/**
+ * The name of the query parameter of the consent page that names one declaration Global Privacy
+ * Control refuses: the page then offers exactly that declaration, so that the party can switch
+ * it on in spite of the signal (protocol §8, "Global Privacy Control").
+ */
+export const SWITCH_PARAMETER = "switch";
 
 /**
  * The attribute by which an app ties an inline script, or any script tag, to a declaration:
@@ -101,9 +113,12 @@ export const VISITOR_COOKIE_MAX_AGE_SEC = 400 * 24 * 60 * 60;
 /** Lifetime of the party cookie: one hour. The middleware renews it from core after responses. */
 export const PARTY_COOKIE_MAX_AGE_SEC = 60 * 60;
 
-/** True for a cookie the middleware owns: it starts with one of the two visitor cookie names. */
+/**
+ * True for a cookie the middleware owns: exactly one of its three cookies, under either spelling
+ * ({@link OWN_COOKIE_PATTERNS}). A name that only starts like one is not the middleware's.
+ */
 export function isOwnCookie(name: string): boolean {
-  return name.startsWith(VISITOR_COOKIE) || name.startsWith(VISITOR_COOKIE_INSECURE);
+  return (OWN_COOKIE_PATTERNS as readonly string[]).includes(name);
 }
 
 function setCookie(name: string, value: string, maxAge: number, secure: boolean): string {
@@ -255,7 +270,7 @@ export function compareProcessed(
 export type RouteAction =
   /** Forward the request to the app. */
   | { action: "forward" }
-  /** A page that needs consent: serve the consent page. */
+  /** A page that needs consent the party must be asked for now: serve the consent page. */
   | { action: "consent_page"; declarations: DeclarationId[] }
   /** An API request that needs consent: answer `consentRequiredProblem`. */
   | { action: "refuse"; declarations: DeclarationId[] }
@@ -272,17 +287,20 @@ export type RouteAction =
  * 1. If a declaration is not offered by the version in force: an API request fails; a page is
  *    forwarded with a warning.
  * 2. Otherwise, if consent is missing for a declaration (any reason but `not_in_jurisdiction`):
- *    an API request is refused. A page gets the consent page, if the page can ask for one of
- *    the missing declarations: `offer` is what it would offer (`promptDecision`). If it cannot
- *    (the signal refuses them, or the party cannot consent to them), the page is forwarded and
- *    the app leaves the feature out.
+ *    an API request is refused. A page gets the consent page only when the party must be asked
+ *    at this visit for one of the missing declarations: `ask` is what the consent page would
+ *    offer when a prompt is needed (`promptDecision`), and empty when it is not. Otherwise the
+ *    page is forwarded and the app leaves the feature out. That covers a party that declined or
+ *    withdrew, a declaration the signal refuses, one the party cannot consent to, and one whose
+ *    dependency is refused. A party is never sent to the consent page for a policy version it
+ *    has answered, and a page is never conditional on consent.
  * 3. Otherwise the request is forwarded. A declaration that is not available in the party's
  *    jurisdiction does not stop the request: the app leaves the feature out.
  */
 export function routeAction(
   kind: ClientRequestKind,
   decisions: readonly { declaration: DeclarationId; entitled: boolean; reason: string }[],
-  offer?: readonly DeclarationId[],
+  ask: readonly DeclarationId[],
 ): RouteAction {
   const failing = decisions.filter((decision) => !decision.entitled);
   const ids = (reasons: (reason: string) => boolean): DeclarationId[] =>
@@ -297,8 +315,7 @@ export function routeAction(
   const missing = ids((reason) => reason !== "not_in_jurisdiction");
   if (missing.length === 0) return { action: "forward" };
   if (kind === "api") return { action: "refuse", declarations: missing };
-  if (offer !== undefined && !missing.some((id) => offer.includes(id))) {
-    return { action: "forward" };
-  }
-  return { action: "consent_page", declarations: missing };
+  const asked = missing.filter((id) => ask.includes(id));
+  if (asked.length === 0) return { action: "forward" };
+  return { action: "consent_page", declarations: asked };
 }

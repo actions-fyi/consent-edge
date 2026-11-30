@@ -3,6 +3,7 @@
  * listens, the origin of its middleware, the validity of a consent, the mode of the
  * Content-Security-Policy, the regional rules, the template variables and the privacy contact.
  */
+import { proposeChangedValues } from "../policy/values.ts";
 import {
   AppSlugSchema,
   CSP_MODES,
@@ -147,6 +148,20 @@ export function appAdminRoutes(): Hono<CoreEnv> {
       );
     }
     const app = await store.putApp(next, toTimestamp(c.var.deps.now()));
+    // A value an approved version of the app uses has changed: the same text waits for approval
+    // again, with the new values (protocol §6).
+    if (existing && !same(next.variables, existing.variables)) {
+      await proposeChangedValues(
+        {
+          store,
+          queue: c.env.WEBHOOK_QUEUE,
+          now: c.var.deps.now(),
+          origin: c.var.config.origin,
+        },
+        app,
+        settings,
+      );
+    }
     return c.json({ app }, existing ? 200 : 201);
   });
 

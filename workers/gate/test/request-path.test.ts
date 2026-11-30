@@ -12,6 +12,7 @@ import {
   jsonPage,
   origin,
   originSeen,
+  originSeenAll,
   setUp,
   SITE,
   until,
@@ -128,4 +129,37 @@ test("without its configuration the middleware forwards nothing", async () => {
   expect(answer.status).toBe(500);
   expect(answer.json<Problem>().detail).toContain("APP");
   expect(await originSeen()).toEqual([]);
+});
+
+test("an escaped spelling of a path is validated as the path it names, and forwarded as that", async () => {
+  await origin({ pages: { "/api/stats": jsonPage({ views: 1 }, "performance-tracking") } });
+  for (const path of ["/api/%73tats", "/%61pi/stats/"]) {
+    const answer = await api(path);
+    expect(answer.status, path).toBe(403);
+    expect(problemCode(answer.json<Problem>()), path).toBe("consent_required");
+  }
+  expect(await originSeen()).toEqual([]);
+
+  const jar = new Jar();
+  await choose(jar, "allow_all");
+  const allowed = await api("/api/%73tats?x=%41", { jar });
+  expect(allowed.status).toBe(200);
+  // The app receives the one spelling the middleware decided on. The query is not touched.
+  expect((await originSeen()).map((seen) => seen.path)).toContain("/api/stats?x=%41");
+});
+
+test("a path that does not decode is refused and not forwarded", async () => {
+  const answer = await api("/api/stats%");
+  expect(answer.status).toBe(400);
+  expect(problemCode(answer.json<Problem>())).toBe("invalid_request");
+  expect(await originSeen()).toEqual([]);
+});
+
+test("an escaped spelling of one of the middleware's own paths is that path", async () => {
+  const answer = await view("/.well-known/consentedge/%63onsent");
+  expect(answer.status).toBe(200);
+  expect(answer.text).toContain('id="consentedge-data"');
+  expect(await originSeenAll()).not.toContainEqual(
+    expect.objectContaining({ path: expect.stringContaining("onsent") }),
+  );
 });

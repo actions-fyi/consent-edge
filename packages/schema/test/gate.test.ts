@@ -60,6 +60,17 @@ import {
   type ConsentState,
   type Jwks,
   type OfferedDeclaration,
+  cookieDecision,
+  IDENTITY_COOKIE,
+  IDENTITY_COOKIE_INSECURE,
+  PARTY_COOKIE,
+  PARTY_COOKIE_INSECURE,
+  VISITOR_COOKIE_INSECURE,
+  OWN_COOKIE_PATTERNS,
+  PAGE_TOKEN_MAX_AGE_SEC,
+  pagePressedTooEarly,
+  signPageToken,
+  verifyPageToken,
 } from "../src/index.ts";
 import { at, DE, exampleConsent, h, JP, US_CA } from "./fixtures.ts";
 
@@ -140,6 +151,7 @@ describe("names of the middleware contract (§12)", () => {
       merge: "/.well-known/consentedge/merge",
       cspReport: "/.well-known/consentedge/csp-report",
       report: "/.well-known/consentedge/report",
+      poke: "/.well-known/consentedge/poke",
       script: "/.well-known/consentedge/gate.js",
     });
     const all = [...Object.values(APP_WELL_KNOWN), ...Object.values(GATE_WELL_KNOWN)];
@@ -173,11 +185,28 @@ describe("the visitor cookie (§12)", () => {
   });
 
   test("the middleware's own cookies are recognised by name", () => {
-    for (const name of ["__Host-consentedge", "__Host-consentedge-party", "consentedge-identity"]) {
-      expect(isOwnCookie(name)).toBe(true);
-    }
-    for (const name of ["session", "_consentedge", "__Host-other"])
+    const names = [
+      VISITOR_COOKIE,
+      VISITOR_COOKIE_INSECURE,
+      IDENTITY_COOKIE,
+      IDENTITY_COOKIE_INSECURE,
+      PARTY_COOKIE,
+      PARTY_COOKIE_INSECURE,
+    ];
+    expect([...OWN_COOKIE_PATTERNS].toSorted()).toEqual(names.toSorted());
+    for (const name of names) expect(isOwnCookie(name)).toBe(true);
+    // A name that only starts like one of them is decided by the declarations.
+    for (const name of [
+      "session",
+      "_consentedge",
+      "__Host-other",
+      "consentedge_tracker_uid",
+      "consentedgeXYZ",
+      "__Host-consentedge-x",
+    ]) {
       expect(isOwnCookie(name)).toBe(false);
+      expect(cookieDecision(name, [], []).decision).toBe("unknown");
+    }
   });
 
   test("the payload is signed: random ID, consent state, consent version", async () => {
@@ -264,6 +293,7 @@ describe("the visitor cookie (§12)", () => {
 describe("the identity assertion (§12)", () => {
   const claims = {
     iss: "example",
+    aud: ORIGIN,
     sub: "person:example/8841",
     sbj: "person:example/8841",
     auth: ["consent.manage" as const],
@@ -277,6 +307,16 @@ describe("the identity assertion (§12)", () => {
       claims,
     );
     await rejects(verifyIdentityAssertion(token, gateJwks, { now: NOW }), "unknown_key");
+    // The assertion is for one site: the middleware of another does not accept it.
+    expect(await verifyIdentityAssertion(token, appJwks, { now: NOW, audience: ORIGIN })).toEqual(
+      claims,
+    );
+    await rejects(
+      verifyIdentityAssertion(token, appJwks, { now: NOW, audience: "https://other.example" }),
+      "wrong_audience",
+    );
+    const { aud: _aud, ...without } = claims;
+    expect(v.is(IdentityAssertionClaimsSchema, without)).toBe(false);
     const long = await signIdentityAssertion(
       { ...claims, exp: now + 3600 },
       { privateKey: app.privateKey, kid: appKid },
@@ -490,25 +530,25 @@ describe("validation before forwarding (§12)", () => {
   };
 
   test("everything entitled: forward", () => {
-    expect(routeAction("api", decisions(["account"]))).toEqual({ action: "forward" });
-    expect(routeAction("page", decisions(["account", "perf"], DE, true))).toEqual({
+    expect(routeAction("api", decisions(["account"]), [])).toEqual({ action: "forward" });
+    expect(routeAction("page", decisions(["account", "perf"], DE, true), ["perf"])).toEqual({
       action: "forward",
     });
-    expect(routeAction("api", [])).toEqual({ action: "forward" });
+    expect(routeAction("api", [], [])).toEqual({ action: "forward" });
   });
 
-  test("missing consent: an API request is refused, a page gets the consent page", () => {
-    expect(routeAction("api", decisions(["account", "perf"]))).toEqual({
+  test("missing consent: an API request is refused, a page that must ask gets the consent page", () => {
+    expect(routeAction("api", decisions(["account", "perf"]), ["perf"])).toEqual({
       action: "refuse",
       declarations: ["perf"],
     });
-    expect(routeAction("page", decisions(["account", "perf"]))).toEqual({
+    expect(routeAction("page", decisions(["account", "perf"]), ["perf"])).toEqual({
       action: "consent_page",
       declarations: ["perf"],
     });
   });
 
-  test("a page is not interrupted for what the consent page cannot ask", () => {
+  test("a page is not interrupted when nothing is to be asked at this visit", () => {
     const missing = decisions(["account", "perf"]);
     expect(routeAction("page", missing, ["perf"])).toMatchObject({ action: "consent_page" });
     expect(routeAction("page", missing, [])).toEqual({ action: "forward" });
@@ -516,19 +556,30 @@ describe("validation before forwarding (§12)", () => {
     expect(routeAction("api", missing, [])).toEqual({ action: "refuse", declarations: ["perf"] });
   });
 
+  test("a party that declined or withdrew, or lacks a dependency, still gets the page", () => {
+    for (const reason of ["consent_declined", "consent_withdrawn", "dependency_not_entitled"]) {
+      const failing = [{ declaration: "perf", entitled: false, reason }];
+      // It answered this policy version, so nothing is asked: `ask` is empty.
+      expect(routeAction("page", failing, [])).toEqual({ action: "forward" });
+      expect(routeAction("api", failing, [])).toEqual({ action: "refuse", declarations: ["perf"] });
+    }
+  });
+
   test("no approved version offers the permission: an API request fails, a page warns", () => {
-    expect(routeAction("api", decisions(["perf", "new-feature"]))).toEqual({
+    expect(routeAction("api", decisions(["perf", "new-feature"]), [])).toEqual({
       action: "fail",
       declarations: ["new-feature"],
     });
-    expect(routeAction("page", decisions(["new-feature"]))).toEqual({
+    expect(routeAction("page", decisions(["new-feature"]), [])).toEqual({
       action: "warn",
       declarations: ["new-feature"],
     });
   });
 
   test("a feature that is not available in the jurisdiction does not stop the request", () => {
-    expect(routeAction("api", decisions(["account", "perf"], JP))).toEqual({ action: "forward" });
+    expect(routeAction("api", decisions(["account", "perf"], JP), [])).toEqual({
+      action: "forward",
+    });
   });
 
   test("the refusal and the failure are problems an API client can read", () => {
@@ -610,5 +661,61 @@ describe("the consent page (§12)", () => {
     ]);
     expect(consentChoices("allow_selected", offered, ["ads", "perf"])).toEqual(["ads", "perf"]);
     expect(consentChoices("allow_selected", offered, ["ads", "chat"])).toEqual(["chat"]);
+  });
+});
+
+describe("the page token (§12)", () => {
+  const input = {
+    issuer: ORIGIN,
+    surface: "consent_page" as const,
+    version: 3,
+    root: "sha256:" + "a".repeat(64),
+    offered: ["perf", "ads"],
+    now: NOW,
+  };
+
+  test("the middleware signs that it served a page, and for what", async () => {
+    const signer = { privateKey: gate.privateKey, kid: gateKid };
+    const token = await signPageToken(input, signer);
+    expect(decodeJws(token).header.typ).toBe(TOKEN_TYPES.page);
+    const claims = await verifyPageToken(token, gateJwks, { now: NOW, issuer: ORIGIN });
+    expect(claims).toMatchObject({
+      iss: ORIGIN,
+      srf: "consent_page",
+      ver: 3,
+      off: ["ads", "perf"],
+      at: NOW,
+    });
+    expect("sub" in claims).toBe(false);
+    expect(claims.exp - claims.iat).toBe(PAGE_TOKEN_MAX_AGE_SEC);
+    expect(claims.jti).toMatch(/^[0-9a-f]{32}$/);
+    // Every page has its own ID.
+    const other = await verifyPageToken(await signPageToken(input, signer), gateJwks, {
+      now: NOW,
+    });
+    expect(other.jti).not.toBe(claims.jti);
+    const bound = await signPageToken({ ...input, subject: "person:example/8841" }, signer);
+    expect((await verifyPageToken(bound, gateJwks, { now: NOW })).sub).toBe("person:example/8841");
+  });
+
+  test("it is no other token, is not accepted from another signer, and runs out", async () => {
+    const token = await signPageToken(input, { privateKey: gate.privateKey, kid: gateKid });
+    await rejects(verifyPageToken(token, appJwks, { now: NOW }), "unknown_key");
+    await rejects(
+      verifyPageToken(token, gateJwks, {
+        now: new Date(NOW + (PAGE_TOKEN_MAX_AGE_SEC + 120) * 1000),
+      }),
+      "expired",
+    );
+    await rejects(verifyVisitorCookie(token, gateJwks, { now: NOW }), "wrong_type");
+  });
+
+  test("a press cannot lie before the page was served", () => {
+    const served = { at: 1_000_000 };
+    expect(pagePressedTooEarly(served, 5000, 1_005_000)).toBe(false);
+    expect(pagePressedTooEarly(served, 5000, 1_003_000)).toBe(false);
+    expect(pagePressedTooEarly(served, 5000, 1_003_000 - 1)).toBe(true);
+    expect(pagePressedTooEarly(served, 60_000, 1_000_100)).toBe(true);
+    expect(pagePressedTooEarly(served, 0, 1_000_000)).toBe(false);
   });
 });

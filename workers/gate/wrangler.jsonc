@@ -26,18 +26,17 @@
     // "served": the app serves its PRIVACY.md, route map and identity (an app with the SDK).
     // "authored": the policy is written in core's admin dashboard (a site without the SDK).
     "POLICY_SOURCE": "served",
-    // "report-only" or "enforce": how the Content-Security-Policy is sent. A site starts in
-    // report-only and is switched when its declarations are complete.
-    "CSP_MODE": "report-only",
-    // How long a consent lasts before the visitor is asked again (ISO 8601 duration).
-    "CONSENT_VALIDITY": "P1Y",
+    // The validity of a consent, the mode of the Content-Security-Policy, the regional rules and
+    // the rights sections are not variables: an administrator sets them in core's dashboard and
+    // the middleware reads them from core.
     // The privacy portal the permanent link points to. Empty: CORE_URL.
     "PORTAL_URL": "",
     // Retired public keys of the middleware that are still accepted, as a JWKS document. Empty
     // for none. See the README, "Key rotation".
     "RETIRED_PUBLIC_KEYS": "",
     // How long the policy in force, the route map and the app's key set are used before they
-    // are refreshed in the background, in seconds (60 or more: the KV minimum).
+    // are refreshed in the background, in seconds (1 or more). It is also how often the app's
+    // PRIVACY.md is read. A lower value shows a change sooner and asks core and the app more often.
     "CACHE_SECONDS": "60",
   },
   "secrets": {

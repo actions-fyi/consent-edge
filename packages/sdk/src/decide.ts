@@ -111,14 +111,24 @@ async function compute(scope: Scope, id: string): Promise<EntitlementDecision> {
     if (!declaration?.optional) return { declaration: id, entitled: true, reason: "ok" };
     // A withdrawal recorded in the app takes effect at once, also while the middleware's state
     // is older: the app's own record decides if it is later than the consent the token names.
-    const local = computeGrant(await localEvents(scope), { declaration: id, currentRevision: 0 });
-    const since = token.st.grants[id]?.since;
-    if (
-      local.state === "withdrawn" &&
-      local.occurredAt !== undefined &&
-      (since === undefined || local.occurredAt >= since)
-    ) {
-      return { declaration: id, entitled: false, reason: "consent_withdrawn" };
+    // That holds for the declaration and for everything it depends on: without its dependency
+    // a declaration is not entitled either.
+    const events = await localEvents(scope);
+    const reach = [...(inst.reach.get(id) ?? [id])].toSorted();
+    for (const each of [id, ...reach.filter((other) => other !== id)]) {
+      const local = computeGrant(events, { declaration: each, currentRevision: 0 });
+      const since = token.st.grants[each]?.since;
+      if (
+        local.state === "withdrawn" &&
+        local.occurredAt !== undefined &&
+        (since === undefined || local.occurredAt >= since)
+      ) {
+        return {
+          declaration: id,
+          entitled: false,
+          reason: each === id ? "consent_withdrawn" : "dependency_not_entitled",
+        };
+      }
     }
     return { declaration: id, entitled: true, reason: "ok" };
   }
@@ -148,7 +158,7 @@ async function compute(scope: Scope, id: string): Promise<EntitlementDecision> {
  *
  * - For the party the middleware named, the middleware's decision counts: the declaration is
  *   entitled exactly when the consent header lists it, less what the party has withdrawn in the
- *   app since.
+ *   app since: the declaration itself, or one it depends on.
  * - For any other party, and without a consent header, the decision is made from the app's own
  *   records and the policy version in force as last read from core.
  *

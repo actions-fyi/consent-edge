@@ -4,9 +4,12 @@
  * jurisdiction, and consentedge's own section at the end.
  */
 import {
-  REGION_RULES,
+  chosenRegionRules,
   renderPolicy,
+  renderVariables,
   resolveJurisdiction,
+  rightsSectionOf,
+  rightsVariablesOf,
   withConsentedgeSection,
 } from "@consentedge/schema";
 import type {
@@ -18,13 +21,10 @@ import type {
 } from "@consentedge/schema";
 import type { AppRecord, PolicyRow, RightsSectionSetting } from "../store/index.ts";
 import { policyOf } from "./observe.ts";
-import { rightsHook } from "./settings.ts";
 
 /** The regional rules chosen for a site, in the order consentedge ships them (protocol §8). */
 export function regionRulesOf(app: Pick<AppRecord, "regionRules">): readonly RegionRule[] {
-  if (app.regionRules === null) return REGION_RULES;
-  const chosen = new Set(app.regionRules);
-  return REGION_RULES.filter((rule) => chosen.has(rule.id));
+  return chosenRegionRules(app.regionRules);
 }
 
 /** The jurisdiction of a visitor of the app's site, by the site's regional rules. */
@@ -41,6 +41,11 @@ export interface ServeOptions {
   /** The party's choices; without it no choice is stated. */
   party?: RenderPartyState | undefined;
   rights: readonly RightsSectionSetting[];
+  /**
+   * The deployment's current variable values. The rights sections are not part of a version, so
+   * the names only they use are filled from here (protocol §4).
+   */
+  deployment: Readonly<Record<string, string>>;
   /** Values to render with instead of the approved ones: for a preview before approval. */
   variables?: Readonly<Record<string, string>> | undefined;
 }
@@ -48,13 +53,17 @@ export interface ServeOptions {
 /**
  * Renders a stored version as it is served: `renderPolicy` over the policy with consentedge's
  * own section, with the rights hook of the deployment. A version that was never approved has no
- * values; it renders only with `options.variables`.
+ * values; it renders only with `options.variables`. Variables only the rights sections use are
+ * filled from the deployment's current values.
  */
 export function servePolicy(row: PolicyRow, options: ServeOptions): RenderResult {
   return renderPolicy(withConsentedgeSection(policyOf(row)), {
-    variables: options.variables ?? row.version.variables ?? {},
+    variables: renderVariables(
+      options.variables ?? row.version.variables,
+      rightsVariablesOf(options.rights, options.deployment).variables,
+    ),
     jurisdiction: options.jurisdiction,
     party: options.party,
-    rights: rightsHook(options.rights),
+    rights: rightsSectionOf(options.rights),
   });
 }

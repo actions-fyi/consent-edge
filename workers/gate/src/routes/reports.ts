@@ -14,7 +14,7 @@ import {
 import * as v from "valibot";
 import { readBody } from "../http.ts";
 import { enqueue } from "../outbox.ts";
-import { flushReports, noteFinding } from "../reports.ts";
+import { flushReports, noteFinding, takeCspBudget } from "../reports.ts";
 import type { Runtime } from "../runtime.ts";
 import { fromThisSite, openSession } from "../session.ts";
 
@@ -32,6 +32,12 @@ function accepted(): Response {
  */
 export async function cspReportRoute(runtime: Runtime, request: Request): Promise<Response> {
   if (request.method !== "POST") return accepted();
+  // A browser sends a report for a page of this site from this site. A request that says it
+  // comes from elsewhere is not one.
+  const site = request.headers.get("sec-fetch-site");
+  if (site !== null && site !== "same-origin") return accepted();
+  const origin = request.headers.get("origin");
+  if (origin !== null && origin !== runtime.config.siteOrigin) return accepted();
   const text = await readBody(request, MAX_CSP_REPORT_LENGTH);
   if (text === undefined) return accepted();
   let body: unknown;
@@ -40,7 +46,9 @@ export async function cspReportRoute(runtime: Runtime, request: Request): Promis
   } catch {
     return accepted();
   }
-  const reports = parseCspReport(body).slice(0, MAX_VIOLATIONS);
+  // Reports name no party and carry no proof, so anybody can send them. Each isolate passes on
+  // a bounded number a minute; core bounds what it keeps (protocol §12, "Report intake").
+  const reports = takeCspBudget(parseCspReport(body).slice(0, MAX_VIOLATIONS), runtime.now);
   if (reports.length > 0) {
     runtime.waitUntil(
       enqueue(runtime.env, [{ kind: "csp", reports, receivedAt: toTimestamp(runtime.now) }]),

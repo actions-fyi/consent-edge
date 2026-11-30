@@ -43,6 +43,7 @@ import {
   type Jwks,
   type PolicyVersion,
   type ProblemCode,
+  type SiteSettings,
   type StoredEvent,
 } from "@consentedge/schema";
 import * as v from "valibot";
@@ -77,6 +78,12 @@ interface State {
   fail: number;
   /** The validity the double computes states with, in milliseconds. */
   validityMs: number;
+  /** The site settings the double answers. */
+  settings: SiteSettings;
+  /** Answer this many `POST` requests whose path ends with `path` with `status`: a final refusal. */
+  refuse: { path: string; status: number; times: number } | null;
+  /** The key set the double publishes as core's, for requests it signs. */
+  jwks: unknown;
 }
 
 function fresh(): State {
@@ -93,6 +100,15 @@ function fresh(): State {
     requests: [],
     fail: 0,
     validityMs: 365 * 24 * 60 * 60 * 1000,
+    settings: {
+      validity: "P1Y",
+      cspMode: "report-only",
+      regionRules: null,
+      rightsSections: [],
+      rightsVariables: {},
+    },
+    refuse: null,
+    jwks: { keys: [] },
   };
 }
 
@@ -199,8 +215,14 @@ async function control(request: Request): Promise<Response> {
     fail?: number;
     events?: EventRecord[];
     validityMs?: number;
+    settings?: Partial<SiteSettings>;
+    refuse?: State["refuse"];
+    jwks?: unknown;
   };
   if (body.reset) state = fresh();
+  if (body.refuse !== undefined) state.refuse = body.refuse;
+  if (body.jwks !== undefined) state.jwks = body.jwks;
+  if (body.settings) state.settings = { ...state.settings, ...body.settings };
   if (body.policy === null) state.policy = null;
   else if (body.policy) {
     state.policy = await versionOf(
@@ -238,6 +260,15 @@ async function api(request: Request, env: DoubleEnv, url: URL): Promise<Response
   if (scoped && decodeURIComponent(scoped[1] ?? "") !== app) return refuse("forbidden");
   const rest = scoped?.[2] ?? "";
   const body: unknown = request.method === "POST" ? await request.json() : undefined;
+  if (
+    request.method === "POST" &&
+    state.refuse &&
+    state.refuse.times > 0 &&
+    path.endsWith(state.refuse.path)
+  ) {
+    state.refuse.times -= 1;
+    return new Response("refused", { status: state.refuse.status });
+  }
 
   if (request.method === "POST" && path === "/v1/events") {
     const parsed = v.safeParse(EventsBatchRequestSchema, body);
@@ -256,6 +287,7 @@ async function api(request: Request, env: DoubleEnv, url: URL): Promise<Response
     }
     return answer({ results });
   }
+  if (request.method === "GET" && rest === "settings") return answer(state.settings);
   if (request.method === "GET" && rest === "policy") {
     if (!state.policy) return refuse("not_found");
     return answer({ ...state.policy, pending: state.pending });
@@ -353,6 +385,7 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/__control") return control(request);
     if (url.pathname === "/__state") return answer(state);
+    if (url.pathname === "/.well-known/jwks.json") return answer(state.jwks);
     if (!url.pathname.startsWith("/v1/")) return refuse("not_found");
     const response = await api(request, env, url);
     state.requests.push({ method: request.method, path: url.pathname, status: response.status });

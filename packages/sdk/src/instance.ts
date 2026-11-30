@@ -107,6 +107,18 @@ function reachOf(declarations: ReadonlyMap<string, BuildDeclaration>): Map<strin
   return reach;
 }
 
+/**
+ * The declarations whose data a withdrawal or erasure of `declaration` covers: the declaration
+ * itself and every declaration that depends on it, directly or through others. Data of a
+ * dependent declaration may be derived from the withdrawn one (a write admits labels within the
+ * reach), and the dependent declaration is no longer entitled. Sorted.
+ */
+export function dependentsOf(inst: Pick<Instance, "reach">, declaration: string): string[] {
+  const ids = new Set([declaration]);
+  for (const [id, reach] of inst.reach) if (reach.has(declaration)) ids.add(id);
+  return [...ids].toSorted();
+}
+
 function checkBuild(options: Options): Map<string, BuildDeclaration> {
   const { build } = options;
   if (!isAppSlug(build.app)) throw new ConfigurationError("build.app must be an app slug");
@@ -129,6 +141,9 @@ function checkBuild(options: Options): Map<string, BuildDeclaration> {
         throw new ConfigurationError(`Feature ${feature} names a declaration the build lacks`);
       }
     }
+  }
+  if (options.identity !== undefined && !declarations.has(options.identity)) {
+    throw new ConfigurationError("identity names a declaration the build lacks");
   }
   return declarations;
 }

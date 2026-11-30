@@ -60,7 +60,7 @@ export type PolicyVersion = v.InferOutput<typeof PolicyVersionSchema>;
 
 const TRANSITIONS: Readonly<Record<PolicyVersionState, readonly PolicyVersionState[]>> = {
   pending: ["approved", "rejected", "superseded"],
-  approved: ["in_force", "superseded"],
+  approved: ["in_force", "rejected", "superseded"],
   in_force: ["superseded"],
   rejected: [],
   superseded: [],
@@ -68,7 +68,8 @@ const TRANSITIONS: Readonly<Record<PolicyVersionState, readonly PolicyVersionSta
 
 /**
  * True when a policy version may move from one lifecycle state to another (protocol §6):
- * `pending` → `approved` → `in_force`; `pending` → `rejected`; and `superseded` from any of the
+ * `pending` → `approved` → `in_force`; `pending` → `rejected`; `approved` → `rejected` while
+ * the version waits for its date (the approval is taken back); and `superseded` from any of the
  * first three, when a later version takes its place. `rejected` and `superseded` are final.
  */
 export function canTransition(from: PolicyVersionState, to: PolicyVersionState): boolean {

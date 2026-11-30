@@ -89,12 +89,15 @@ export const UNKNOWN_COUNTRY_CODES = ["XX", "T1"] as const;
  *
  * 1. The country is trimmed and upper-cased. If it is missing, not two letters, or one of
  *    {@link UNKNOWN_COUNTRY_CODES}, the location is unknown: `country` and `region` are `null`
- *    and the rule is the first with `fallback`, the strictest.
+ *    and the rule is the first with `fallback`, the strictest. For Global Privacy Control the
+ *    strictest reading is the other way round: the visitor may be in any place, so `gpc` is the
+ *    union of the `gpc` categories of all rules, in list order.
  * 2. The region is trimmed and upper-cased; a leading `<country>-` is accepted. A region that is
  *    not 1 to 3 letters or digits is ignored.
  * 3. The rule is the first in list order that names the region; otherwise the first that names
  *    the country; otherwise, when the region is unknown and some rule names a region of the
- *    country, the fallback rule; otherwise the first with `default`; otherwise none.
+ *    country, the fallback rule, with the union of `gpc` as for an unknown location; otherwise
+ *    the first with `default`; otherwise none.
  */
 export function resolveJurisdiction(
   location: VisitorLocation,
@@ -106,10 +109,15 @@ export function resolveJurisdiction(
     region: string | null,
     rule: RegionRule | undefined,
   ): Jurisdiction => ({ country, region, rule: rule?.id ?? null, gpc: [...(rule?.gpc ?? [])] });
+  // Where the place is not known, the signal refuses what it refuses anywhere.
+  const anywhere = (country: string | null): Jurisdiction => ({
+    ...result(country, null, fallback),
+    gpc: [...new Set(rules.flatMap((rule) => rule.gpc))],
+  });
 
   const country = (location.country ?? "").trim().toUpperCase();
   if (!COUNTRY.test(country) || (UNKNOWN_COUNTRY_CODES as readonly string[]).includes(country)) {
-    return result(null, null, fallback);
+    return anywhere(null);
   }
   let code = (location.region ?? "").trim().toUpperCase();
   if (code.startsWith(`${country}-`)) code = code.slice(3);
@@ -125,7 +133,7 @@ export function resolveJurisdiction(
     region === null &&
     rules.some((rule) => rule.regions.some((entry) => entry.startsWith(`${country}-`)))
   ) {
-    return result(country, null, fallback);
+    return anywhere(country);
   }
   return result(
     country,

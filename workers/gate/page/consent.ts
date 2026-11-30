@@ -241,7 +241,9 @@ const needs = (box: HTMLInputElement): string[] =>
   };
 
   for (const button of buttons) {
-    button.addEventListener("click", () => {
+    button.addEventListener("click", (event) => {
+      // Only a press of the user counts. A click a script made up is ignored.
+      if (!event.isTrusted) return;
       void submit(button);
     });
   }

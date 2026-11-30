@@ -121,6 +121,56 @@ export async function routeMap(graph: DataGraph): Promise<RouteMap> {
   return { v: PROTOCOL_VERSION, app: canonical.app, graph: await hashGraph(graph), routes };
 }
 
+/** The characters a path segment keeps as they are: the alphabet of a route pattern's literal text. */
+const SEGMENT_LITERAL = /^[A-Za-z0-9._~!$&'()+,;=@-]$/;
+
+function escapeByte(byte: number): string {
+  return `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+}
+
+/**
+ * The one spelling of a request path (protocol §13): what the middleware matches against the
+ * route map and what it forwards to the app, so that both sides read the same path.
+ *
+ * - The path is taken up to `?` or `#` and must start with `/`.
+ * - In every segment a percent escape of a character that route patterns write as literal text
+ *   (letters, digits and `. _ ~ ! $ & ' ( ) + , ; = @ -`) is replaced by the character. Every other
+ *   escape stays an escape, with upper-case hex digits. So `%2F` and `%25` never become `/` or
+ *   `%`, and a segment is never split or decoded twice.
+ * - A character outside that alphabet that is not escaped is escaped.
+ *
+ * Returns `undefined` for a path that does not decode: a `%` that is not followed by two hex
+ * digits. The middleware refuses such a request.
+ */
+export function normalizeRequestPath(path: string): string | undefined {
+  const cut = path.search(/[?#]/);
+  const plain = cut === -1 ? path : path.slice(0, cut);
+  if (!plain.startsWith("/")) return undefined;
+  const encoder = new TextEncoder();
+  const out: string[] = [];
+  for (const segment of plain.slice(1).split("/")) {
+    let text = "";
+    for (let index = 0; index < segment.length;) {
+      const char = segment[index] as string;
+      if (char === "%") {
+        const hex = segment.slice(index + 1, index + 3);
+        if (!/^[0-9A-Fa-f]{2}$/.test(hex)) return undefined;
+        const decoded = String.fromCharCode(Number.parseInt(hex, 16));
+        text += SEGMENT_LITERAL.test(decoded) ? decoded : `%${hex.toUpperCase()}`;
+        index += 3;
+        continue;
+      }
+      const point = String.fromCodePoint(segment.codePointAt(index) as number);
+      text += SEGMENT_LITERAL.test(point)
+        ? point
+        : [...encoder.encode(point)].map(escapeByte).join("");
+      index += point.length;
+    }
+    out.push(text);
+  }
+  return `/${out.join("/")}`;
+}
+
 function segments(path: string): string[] {
   const clean = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
   return clean === "/" ? [] : clean.slice(1).split("/");
@@ -144,8 +194,8 @@ function score(pattern: string, path: string[]): number[] | undefined {
 /**
  * Finds the route of a request (protocol §13) and the declarations it can reach.
  *
- * - The path is taken up to `?` or `#` and is not decoded. One final `/` is ignored, except for
- *   the root.
+ * - The path is normalised first ({@link normalizeRequestPath}), so an escaped spelling of a
+ *   path matches as the plain one does. One final `/` is ignored, except for the root.
  * - A pattern matches when every segment matches: literal text the equal segment, `:name` any
  *   one segment, a final `*` the rest of the path, also when nothing is left.
  * - The method is compared in upper case. An entry with the method `ALL` matches every method. A
@@ -154,7 +204,8 @@ function score(pattern: string, path: string[]): number[] | undefined {
  *   parameter before the wildcard; then the exact method before `GET` for `HEAD` before `ALL`;
  *   then the lower pattern in code-unit order.
  *
- * Returns `undefined` when no route matches: the map does not know the request.
+ * Returns `undefined` when no route matches: the map does not know the request. A path that does
+ * not normalise matches nothing; the middleware refuses it before it looks here.
  */
 export function declarationsForRequest(
   map: Pick<RouteMap, "routes">,
@@ -162,8 +213,9 @@ export function declarationsForRequest(
   path: string,
 ): { route: MappedRoute; declarations: DeclarationId[] } | undefined {
   const wanted = method.toUpperCase();
-  const cut = path.search(/[?#]/);
-  const parts = segments(cut === -1 ? path : path.slice(0, cut));
+  const normal = normalizeRequestPath(path);
+  if (normal === undefined) return undefined;
+  const parts = segments(normal);
   let best: { route: MappedRoute; scores: number[]; method: number } | undefined;
   for (const route of map.routes) {
     const methodScore =

@@ -3,7 +3,12 @@
  * current choices grouped by category, and the controls to withdraw, to change the choices and
  * to request erasure.
  */
-import { CHOICE_LABELS, GATE_WELL_KNOWN, type PolicyView } from "@consentedge/schema";
+import {
+  CHOICE_LABELS,
+  GATE_WELL_KNOWN,
+  SWITCH_PARAMETER,
+  type PolicyView,
+} from "@consentedge/schema";
 import { consentPath, type Session } from "../session.ts";
 import { pageResponse } from "./layout.ts";
 import { escapeHtml } from "./markdown.ts";
@@ -12,7 +17,10 @@ import { choiceText, declarationTitle, policyHtml } from "./policy-view.ts";
 function choicesPanel(session: Session, view: PolicyView): string {
   const { texts, language } = session;
   const party = session.identity.party;
-  const canChange = party !== null && party.state !== null && party.mayConsent;
+  // A visitor without a cookie can choose too: the choice makes the cookie.
+  const canChange = party === null || (party.state !== null && party.mayConsent);
+  const mayWithdraw = party !== null && canChange;
+  const { overridable } = session.decisions;
   const groups = view.categories
     .map((category) => {
       const optional = category.declarations.filter((declaration) => declaration.optional);
@@ -20,10 +28,16 @@ function choicesPanel(session: Session, view: PolicyView): string {
       const rows = optional
         .map((declaration) => {
           const withdraw =
-            canChange && declaration.choice === "granted"
+            mayWithdraw && declaration.choice === "granted"
               ? `<form method="post" action="${GATE_WELL_KNOWN.policy}"><input type="hidden" name="action" value="withdraw"><input type="hidden" name="declaration" value="${escapeHtml(declaration.id)}"><button class="small" type="submit">${escapeHtml(texts.withdraw)}</button></form>`
               : "";
-          return `<li data-declaration="${escapeHtml(declaration.id)}" data-choice="${escapeHtml(declaration.choice ?? "none")}"><span class="name">${escapeHtml(declarationTitle(declaration))}</span><span class="state">${escapeHtml(CHOICE_LABELS[language].label)}: ${escapeHtml(choiceText(declaration, language))}</span>${withdraw}</li>`;
+          // What the signal refuses, the party can still switch on itself: on a consent page
+          // that offers exactly this declaration.
+          const switchOn =
+            canChange && declaration.gpcRefused && overridable.includes(declaration.id)
+              ? `<a class="small" data-switch="${escapeHtml(declaration.id)}" href="${escapeHtml(`${consentPath(GATE_WELL_KNOWN.policy)}&${SWITCH_PARAMETER}=${encodeURIComponent(declaration.id)}`)}">${escapeHtml(texts.switchOn)}</a>`
+              : "";
+          return `<li data-declaration="${escapeHtml(declaration.id)}" data-choice="${escapeHtml(declaration.choice ?? "none")}"><span class="name">${escapeHtml(declarationTitle(declaration))}</span><span class="state">${escapeHtml(CHOICE_LABELS[language].label)}: ${escapeHtml(choiceText(declaration, language))}</span>${withdraw}${switchOn}</li>`;
         })
         .join("\n");
       return `<h3 class="group">${escapeHtml(category.label)}</h3>\n<ul class="choices">\n${rows}\n</ul>`;

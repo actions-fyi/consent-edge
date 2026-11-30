@@ -344,6 +344,7 @@ describe("policy versions (§6)", () => {
       "pending>rejected",
       "pending>superseded",
       "approved>in_force",
+      "approved>rejected",
       "approved>superseded",
       "in_force>superseded",
     ]);

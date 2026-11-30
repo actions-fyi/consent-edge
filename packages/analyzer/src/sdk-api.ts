@@ -49,6 +49,7 @@ export const SDK_CALLS = [
   "outbound",
   "asParty",
   "withConsentedge",
+  "currentParty",
 ] as const;
 
 /** Calls that are no data paths: their arguments are looked at, their result is plain. */
@@ -59,7 +60,6 @@ export const SDK_PLAIN = [
   "userConsentToFeature",
   "withdraw",
   "identify",
-  "currentParty",
   "portalUrl",
   "maintain",
   "log",

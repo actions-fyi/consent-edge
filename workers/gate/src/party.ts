@@ -21,6 +21,8 @@ import {
   verifyIdentityAssertion,
   verifyPartyCookie,
   verifyVisitorCookie,
+  VISITOR_COOKIE_MAX_AGE_SEC,
+  visitorClearCookie,
   visitorSetCookie,
   type AuthorityScope,
   type ConsentState,
@@ -83,14 +85,37 @@ export interface Identity {
 }
 
 function expiry(runtime: Runtime): { now: number; validityMs: number } {
-  return { now: runtime.now, validityMs: runtime.config.validityMs };
+  return { now: runtime.now, validityMs: runtime.site.validityMs };
 }
 
 function stateKey(runtime: Runtime, subject: SubjectId): string {
   return cacheKey(runtime, `state:${subject}`);
 }
 
-const StoredStateSchema = v.object({ state: ConsentStateSchema, at: v.number() });
+const StoredStateSchema = v.object({
+  state: ConsentStateSchema,
+  at: v.number(),
+  /**
+   * True for a state core handed over on its own account: after a change the middleware did not
+   * record (a poke), or because core refused a record of the middleware for good. It outranks
+   * everything the middleware held before `at`, whatever the consent versions say.
+   */
+  core: v.exactOptional(v.boolean()),
+});
+
+/**
+ * How long a state the middleware computed itself may stand against an older one of core: the
+ * time the outbox keeps trying to deliver the record. After that the record is lost or refused,
+ * and core's state is the party's.
+ */
+export const LOCAL_STATE_MAX_MS = 4 * 60 * 60 * 1000;
+
+/** How long a refused record of a visitor is remembered: as long as the visitor cookie lasts. */
+const UNRECORDED_SECONDS = VISITOR_COOKIE_MAX_AGE_SEC;
+
+function unrecordedKey(runtime: Runtime, subject: SubjectId): string {
+  return cacheKey(runtime, `unrecorded:${subject}`);
+}
 
 /**
  * A consent state for a cookie: grants that read `none` are left out, because a declaration
@@ -123,11 +148,18 @@ export async function partyCookie(runtime: Runtime, state: ConsentState): Promis
   return partySetCookie(token, { secure: runtime.config.secure });
 }
 
-/** Keeps a signed-in party's state for the requests that follow, as known at `runtime.now`. */
-export async function storePartyState(runtime: Runtime, state: ConsentState): Promise<void> {
+/**
+ * Keeps a signed-in party's state for the requests that follow, as known at `runtime.now`.
+ * `core: true` marks a state core handed over on its own account (see `StoredStateSchema`).
+ */
+export async function storePartyState(
+  runtime: Runtime,
+  state: ConsentState,
+  options: { core?: boolean } = {},
+): Promise<void> {
   await runtime.env.CACHE.put(
     stateKey(runtime, state.subject),
-    JSON.stringify({ state, at: runtime.now }),
+    JSON.stringify({ state, at: runtime.now, ...(options.core ? { core: true } : {}) }),
     { expirationTtl: 30 * 24 * 60 * 60 },
   );
 }
@@ -146,9 +178,16 @@ async function storedPartyState(
 /**
  * Fetches a signed-in party's state from core and keeps it (protocol §12: "the middleware
  * renews it from core after responses"). A state the middleware holds that is ahead of core's,
- * because core has not received the party's latest record yet, is kept.
+ * because core has not received the party's latest record yet, is kept, but only for
+ * {@link LOCAL_STATE_MAX_MS}: a state nobody recorded does not outrank core's for good.
+ * `authoritative` takes core's state whatever the middleware holds: core says the party's
+ * records changed, or it refused the record the held state rests on.
  */
-export async function renewPartyState(runtime: Runtime, subject: SubjectId): Promise<void> {
+export async function renewPartyState(
+  runtime: Runtime,
+  subject: SubjectId,
+  options: { authoritative?: boolean } = {},
+): Promise<void> {
   const response = await callCore(
     runtime,
     "GET",
@@ -157,9 +196,54 @@ export async function renewPartyState(runtime: Runtime, subject: SubjectId): Pro
   if (!response.ok) throw new CoreError(response.status);
   const state = v.parse(ConsentStateSchema, await response.json());
   if (state.subject !== subject) return;
+  if (options.authoritative) {
+    await storePartyState(runtime, state, { core: true });
+    return;
+  }
   const held = await storedPartyState(runtime, subject);
-  if (held && held.state.consentVersion > state.consentVersion) return;
-  await storePartyState(runtime, state);
+  if (
+    held &&
+    held.core !== true &&
+    held.state.consentVersion > state.consentVersion &&
+    runtime.now - held.at < LOCAL_STATE_MAX_MS
+  ) {
+    return;
+  }
+  await storePartyState(runtime, state, held?.core === true ? { core: true } : {});
+}
+
+/**
+ * Remembers that core refused a record of a subject for good (protocol §12, "The outbox"). The
+ * state the middleware computed from that record is not the party's: no record, proof or
+ * receipt of it exists. A signed-in party gets core's state at once. A visitor's state lives in
+ * its cookie, so the refusal is kept here and the cookie is dropped at the visitor's next
+ * request; the visitor is then asked again.
+ */
+export async function dropUnrecorded(runtime: Runtime, subject: SubjectId): Promise<void> {
+  if (subjectKind(subject) === "device") {
+    await runtime.env.CACHE.put(
+      unrecordedKey(runtime, subject),
+      JSON.stringify({ at: runtime.now }),
+      {
+        expirationTtl: UNRECORDED_SECONDS,
+      },
+    );
+    return;
+  }
+  await renewPartyState(runtime, subject, { authoritative: true });
+}
+
+/** True when a visitor cookie issued at `issuedAt` rests on a record core refused for good. */
+async function unrecorded(
+  runtime: Runtime,
+  subject: SubjectId,
+  issuedAt: number,
+): Promise<boolean> {
+  const parsed = v.safeParse(
+    v.object({ at: v.number() }),
+    await runtime.env.CACHE.get(unrecordedKey(runtime, subject), "json"),
+  );
+  return parsed.success && issuedAt <= parsed.output.at;
 }
 
 async function readVisitor(
@@ -174,6 +258,11 @@ async function readVisitor(
       issuer: runtime.config.siteOrigin,
       now: runtime.now,
     });
+    if (await unrecorded(runtime, claims.sub, claims.iat * 1000)) {
+      // Core refused the record this state rests on. The visitor starts again and is asked.
+      setCookies.push(visitorClearCookie({ secure: runtime.config.secure }));
+      return null;
+    }
     // Signed with a retired key: signed again with the current one on the same response.
     if (kid !== runtime.keys.kid) setCookies.push(await visitorCookie(runtime, claims.st));
     return { subject: claims.sub, state: refreshConsentState(claims.st, expiry(runtime)) };
@@ -190,6 +279,8 @@ async function verifyAssertion(
   try {
     return await verifyIdentityAssertion(token, await appKeys(runtime), {
       issuer: runtime.config.app,
+      // An assertion made for another site that uses the same app slug and keys is not for here.
+      audience: runtime.config.siteOrigin,
       now: runtime.now,
     });
   } catch (error) {
@@ -252,10 +343,21 @@ async function partyState(
       // Ignored: the state is read from the cache below.
     }
   }
-  if (fromCookie && runtime.now - fromCookie.at < PARTY_REFRESH_MS) {
+  // What the middleware itself recorded for the party is in the cache at once: a choice made in
+  // another browser, or by another member of the organisation, counts from the next request.
+  const stored = await storedPartyState(runtime, subject);
+  // The cookie's state stands unless the cache holds a later one: a higher consent version, the
+  // same version written after the cookie was (a withdrawal core told of), or a state core
+  // handed over on its own account after the cookie was written.
+  const cookieIsNewest =
+    fromCookie !== undefined &&
+    (!stored ||
+      (stored.core === true || stored.state.consentVersion === fromCookie.state.consentVersion
+        ? stored.at <= fromCookie.at
+        : stored.state.consentVersion < fromCookie.state.consentVersion));
+  if (fromCookie && cookieIsNewest && runtime.now - fromCookie.at < PARTY_REFRESH_MS) {
     return refreshConsentState(fromCookie.state, expiry(runtime));
   }
-  const stored = await storedPartyState(runtime, subject);
   const storedIsFresh = stored !== undefined && runtime.now - stored.at < PARTY_REFRESH_MS;
   if (!storedIsFresh) {
     runtime.waitUntil(
@@ -264,10 +366,7 @@ async function partyState(
       }),
     );
   }
-  const newest =
-    stored && (!fromCookie || stored.state.consentVersion >= fromCookie.state.consentVersion)
-      ? stored.state
-      : fromCookie?.state;
+  const newest = stored && !cookieIsNewest ? stored.state : (fromCookie?.state ?? stored?.state);
   if (!newest) return null;
   // The cookie is written again only with a state that was just read from core, so that an old
   // state is never made to look fresh.

@@ -1,7 +1,9 @@
 /**
  * The consumer of the outbox: delivers to core in batches (protocol §11). Findings, drift
  * reports and Content-Security-Policy reports of one batch are merged before they are sent.
- * A message core cannot take now is retried; one core refuses for good is dropped and logged.
+ * A message core cannot take now is retried. One core refuses for good is dropped and logged;
+ * if it was a record of a choice, the state the middleware computed from it is dropped as well
+ * (`dropUnrecorded`), so that nothing is processed on a consent of which no record exists.
  */
 import {
   buildPath,
@@ -23,7 +25,7 @@ import { callCore } from "./core-client.ts";
 import { errorCode, log } from "./log.ts";
 import { storeMergeOutcome } from "./merge-state.ts";
 import type { OutboxMessage } from "./outbox.ts";
-import { storePartyState } from "./party.ts";
+import { dropUnrecorded, storePartyState } from "./party.ts";
 import type { Runtime } from "./runtime.ts";
 
 type Outcome = "done" | "retry" | "dropped";
@@ -103,6 +105,20 @@ export function mergeDrift(reports: readonly DriftReport[]): DriftReport[] {
   return [...merged.values()];
 }
 
+/**
+ * Drops the state the middleware computed from records core refused for good. A failure here is
+ * logged: the refusal itself stands, and the party's state is renewed from core in time anyway.
+ */
+async function unrecord(runtime: Runtime, subjects: readonly string[]): Promise<void> {
+  for (const subject of new Set(subjects)) {
+    try {
+      await dropUnrecorded(runtime, subject);
+    } catch (error) {
+      log("unrecorded_not_dropped", { code: errorCode(error) });
+    }
+  }
+}
+
 async function deliverConsent(
   runtime: Runtime,
   message: Extract<OutboxMessage, { kind: "consent" }>,
@@ -111,6 +127,7 @@ async function deliverConsent(
   const response = await post(runtime, path, message.request);
   if (typeof response === "string") return response;
   const outcome = outcomeOf(response.status);
+  if (outcome === "dropped") await unrecord(runtime, [message.request.event.subject]);
   if (outcome !== "done") return outcome;
   const parsed = v.safeParse(ConsentResponseSchema, await response.json());
   // Core's state of a signed-in party replaces the one the middleware computed for itself.
@@ -127,12 +144,24 @@ async function deliverEvents(
   const response = await post(runtime, buildPath(ROUTES.events), { events: message.events });
   if (typeof response === "string") return response;
   const outcome = outcomeOf(response.status);
+  if (outcome === "dropped") {
+    await unrecord(
+      runtime,
+      message.events.map((event) => event.subject),
+    );
+  }
   if (outcome !== "done") return outcome;
   const parsed = v.safeParse(EventsBatchResponseSchema, await response.json());
   if (!parsed.success) return "done";
-  const rejected = parsed.output.results.filter((result) => result.status === "rejected");
-  if (rejected.some((result) => isTransientRejection(result.reason))) return "retry";
-  for (const result of rejected) log("event_rejected", { code: result.reason });
+  const rejected = parsed.output.results.flatMap((result, index) =>
+    result.status === "rejected" ? [{ reason: result.reason, event: message.events[index] }] : [],
+  );
+  if (rejected.some(({ reason }) => isTransientRejection(reason))) return "retry";
+  for (const { reason } of rejected) log("event_rejected", { code: reason });
+  await unrecord(
+    runtime,
+    rejected.flatMap(({ event }) => (event ? [event.subject] : [])),
+  );
   return rejected.length > 0 ? "dropped" : "done";
 }
 
@@ -144,6 +173,10 @@ async function deliverMerge(
   const response = await post(runtime, path, message.request);
   if (typeof response === "string") return response;
   const outcome = outcomeOf(response.status);
+  // A refused merge answer is a consent of the account that was not recorded.
+  if (outcome === "dropped" && message.request.answer) {
+    await unrecord(runtime, [message.request.account]);
+  }
   if (outcome !== "done") return outcome;
   const parsed = v.safeParse(MergeResponseSchema, await response.json());
   if (!parsed.success) return "dropped";

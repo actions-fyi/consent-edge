@@ -3,9 +3,9 @@
  * sections (protocol §4, §6; glossary: Privacy contact).
  */
 import {
-  JurisdictionSelectorSchema,
-  LocaleSchema,
   parseTemplate,
+  RightsSectionSettingSchema,
+  rightsVariablesOf,
   toTimestamp,
   VariableValuesSchema,
 } from "@consentedge/schema";
@@ -14,7 +14,9 @@ import * as v from "valibot";
 import { forbidden } from "../auth/refusal.ts";
 import type { AdminCaller, CoreEnv } from "../env.ts";
 import { jsonBody, parseInput } from "../http/validate.ts";
-import { isContact, loadSettings } from "../policy/settings.ts";
+import { HttpProblem } from "../http/problem.ts";
+import { isContact, loadSettings, sameContact } from "../policy/settings.ts";
+import { proposeChangedValues } from "../policy/values.ts";
 import type { Store } from "../store/index.ts";
 import type { SetupCheck, SetupStatus } from "./types.ts";
 
@@ -29,16 +31,13 @@ export const VariablesSchema = v.pipe(
   v.check((value) => Object.keys(value).length <= 200, "At most 200 variables"),
 );
 
-const RightsSectionSchema = v.strictObject({
-  jurisdiction: v.pipe(v.array(JurisdictionSelectorSchema), v.maxLength(100)),
-  locale: v.nullable(LocaleSchema),
-  markdown: v.pipe(
-    v.string(),
-    v.minLength(1),
-    v.maxLength(20_000),
-    v.check((text) => parseTemplate(text).issues.length === 0, "Malformed template tag"),
+const RightsSectionSchema = v.pipe(
+  RightsSectionSettingSchema,
+  v.check(
+    (section) => parseTemplate(section.markdown).issues.length === 0,
+    "Malformed template tag",
   ),
-});
+);
 
 /**
  * Valibot schema for the body of `PUT /admin/api/setup`. The privacy contact is required: the
@@ -104,7 +103,7 @@ export function setupRoutes(): Hono<CoreEnv> {
     // privacy contact, or approval would be worth no more than admin access.
     if (
       current.privacyContact !== null &&
-      current.privacyContact.toLowerCase() !== input.privacyContact.toLowerCase() &&
+      !sameContact(current.privacyContact, input.privacyContact) &&
       !contact
     ) {
       throw forbidden(
@@ -123,11 +122,34 @@ export function setupRoutes(): Hono<CoreEnv> {
         "Only the privacy contact changes template variables and rights sections.",
       );
     }
+    // A rights section is rendered with the deployment's values as they are (protocol §4). One
+    // that names a variable without a value could not be rendered anywhere, so it is not saved.
+    const { missing } = rightsVariablesOf(
+      input.rightsSections ?? current.rightsSections,
+      input.variables ?? current.variables,
+    );
+    if (missing.length > 0) {
+      throw new HttpProblem("invalid_request", {
+        detail: "Every variable a rights section uses needs a value in the deployment's variables.",
+        extensions: { code: "missing_variables", missing },
+      });
+    }
     const now = toTimestamp(c.var.deps.now());
     await store.putSetting("privacy_contact", input.privacyContact, now);
     if (input.variables !== undefined) await store.putSetting("variables", input.variables, now);
     if (input.rightsSections !== undefined) {
       await store.putSetting("rights_sections", input.rightsSections, now);
+    }
+    // A value an approved version uses has changed: the same text waits for approval again.
+    if (input.variables !== undefined && !same(input.variables, current.variables)) {
+      const settings = await loadSettings(store);
+      const context = {
+        store,
+        queue: c.env.WEBHOOK_QUEUE,
+        now: c.var.deps.now(),
+        origin: c.var.config.origin,
+      };
+      for (const app of await store.listApps()) await proposeChangedValues(context, app, settings);
     }
     return c.json(await setupStatus(store, c.env, admin));
   });

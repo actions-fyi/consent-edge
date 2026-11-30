@@ -29,12 +29,16 @@ export interface ConsentPageData {
   changed: string;
 }
 
-/** Builds the consent page for a session that has a policy and something to offer. */
+/**
+ * Builds the consent page for a session that has a policy and something to offer. `token` is
+ * the page token the page posts back with the choice.
+ */
 export function consentPage(
   session: Session,
   view: PolicyView,
   offer: readonly DeclarationId[],
   returnTo: string,
+  token: string,
 ): Response {
   const { texts, language } = session;
   const version = session.bundle?.version;
@@ -70,7 +74,12 @@ ${buttons}
     post: GATE_WELL_KNOWN.consent,
     policy: true,
     return: returnTo,
-    echo: { version: version?.number ?? 0, root: version?.root ?? "", offered: [...offer] },
+    echo: {
+      version: version?.number ?? 0,
+      root: version?.root ?? "",
+      offered: [...offer],
+      token,
+    },
     failed: texts.failed,
     changed: texts.changed,
   };

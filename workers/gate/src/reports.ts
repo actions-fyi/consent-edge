@@ -28,10 +28,29 @@ interface Tracked<T> {
 const findings = new Map<string, Tracked<Omit<Finding, "count" | "seenAt">>>();
 const drift = new Map<string, Tracked<Omit<DriftReport, "count" | "seenAt">>>();
 
+/** Most Content-Security-Policy violations an isolate passes on to core in one minute. */
+export const CSP_BUDGET_PER_MINUTE = 300;
+
+let cspWindow = { start: 0, taken: 0 };
+
+/**
+ * The violations of a report that fit the isolate's budget of this minute; the rest is dropped.
+ * Browsers report without a session and without proof, so the intake is bounded here, and what
+ * core keeps is bounded there.
+ */
+export function takeCspBudget<T>(violations: readonly T[], now: number): T[] {
+  if (now - cspWindow.start >= REPORT_INTERVAL_MS) cspWindow = { start: now, taken: 0 };
+  const room = Math.max(0, CSP_BUDGET_PER_MINUTE - cspWindow.taken);
+  const taken = violations.slice(0, room);
+  cspWindow.taken += taken.length;
+  return taken;
+}
+
 /** Forgets the counts the isolate holds. For tests. */
 export function resetReports(): void {
   findings.clear();
   drift.clear();
+  cspWindow = { start: 0, taken: 0 };
 }
 
 function track<T>(map: Map<string, Tracked<T>>, key: string, item: T): void {

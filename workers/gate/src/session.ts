@@ -7,6 +7,8 @@ import {
   GATE_WELL_KNOWN,
   refreshConsentState,
   renderPolicy,
+  renderVariables,
+  rightsSectionOf,
   RETURN_PARAMETER,
   visitorClearCookie,
   type ConsentedgeSectionLanguage,
@@ -37,7 +39,7 @@ async function mergeOf(runtime: Runtime, identity: Identity): Promise<Session["m
     if ((party.state?.consentVersion ?? 0) <= state.state.consentVersion) {
       party.state = refreshConsentState(state.state, {
         now: runtime.now,
-        validityMs: runtime.config.validityMs,
+        validityMs: runtime.site.validityMs,
       });
       identity.setCookies.push(await partyCookie(runtime, state.state));
     }
@@ -79,7 +81,7 @@ export async function openSession(
   const cookies = parseCookies(request.headers.get("cookie"));
   const bundle = await policyInForce(runtime);
   // The app is asked who the request is for with the cookies an anonymous party may send.
-  const anonymous = decide(request, bundle, null);
+  const anonymous = decide(request, bundle, null, runtime.site.rules);
   const forwardable = splitCookies(cookies, anonymous.declarations, anonymous.entitled).kept.filter(
     (cookie) => !isGateCookie(cookie.name),
   );
@@ -88,7 +90,9 @@ export async function openSession(
   if (identity.party?.state && bundle) {
     identity.party.state = alignState(identity.party.state, bundle.declarations);
   }
-  const decisions = identity.party ? decide(request, bundle, identity.party) : anonymous;
+  const decisions = identity.party
+    ? decide(request, bundle, identity.party, runtime.site.rules)
+    : anonymous;
   const language = bundle?.language ?? "en";
   return {
     runtime,
@@ -110,13 +114,17 @@ export function renderForSession(
 ): { markdown: string; view: PolicyView } | undefined {
   if (!session.bundle) return undefined;
   const rendered = renderPolicy(session.bundle.policy, {
-    variables: session.bundle.variables,
+    variables: renderVariables(session.bundle.variables, session.runtime.site.rightsVariables),
     jurisdiction: session.decisions.jurisdiction,
     party: {
       choices: session.identity.party?.state?.grants ?? {},
       refused: session.decisions.refused,
     },
-    rights: rightsSection(session.runtime.config.portalUrl),
+    // The deployment's rights sections come first; the middleware's general texts otherwise.
+    rights: rightsSectionOf(
+      session.runtime.site.rightsSections,
+      rightsSection(session.runtime.config.portalUrl),
+    ),
   });
   return rendered.ok ? rendered : undefined;
 }

@@ -395,19 +395,55 @@ test("the global fetch through globalThis is found too; a fetch of the project i
   expect(own.graph.nodes).toEqual([]);
 });
 
-test("the setup and the session callback are not followed", async () => {
-  const root = await project({
-    "src/index.ts": `
-import { respond, withConsentedge } from "@consentedge/sdk";
+test("the setup only configures the SDK; the callbacks the SDK calls are followed", async () => {
+  const setup = async (options: string): Promise<Analyzed> =>
+    analyzed(
+      await project({
+        "src/index.ts": `
+import { currentParty, respond, withConsentedge } from "@consentedge/sdk";
 export default withConsentedge(
-  (env: { DB: unknown }) => ({ db: env.DB, session: (request: Request) => request.headers.get("cookie") }),
-  { fetch: () => respond("ok") },
+  (env: Record<string, any>) => ({
+    db: env.DB,
+    ${options}
+  }),
+  { fetch: () => respond({ user: currentParty()?.subject }) },
 );
 `,
-  });
-  const result = await analyzed(root);
-  expect(result.graph.nodes).toEqual([]);
-  expect(result.issues).toEqual([]);
+      }),
+    );
+
+  // The session callback reads the request and the database by itself, for no declaration.
+  const bare = await setup(`
+    session: (request: Request) => { env.DB.prepare("SELECT 1"); return request.headers.get("cookie"); },
+  `);
+  expect(bare.problems).toEqual([]);
+  // Handing a binding to the SDK in the setup is no read: only the callback's reads are found.
+  expect(
+    bare.graph.nodes.map((node) => [node.kind, node.kind === "input" && node.source, node.labels]),
+  ).toEqual([
+    ["input", "headers", []],
+    ["input", "store", []],
+  ]);
+  expect(bare.issues.map((issue) => issue.code)).toContain("unlabelled");
+
+  // With the declaration the app keeps identities under, the reads belong to it, the party's
+  // IDs are its data, and every route processes it.
+  const named = await setup(`
+    identity: "account",
+    session: (request: Request) => { env.DB.prepare("SELECT 1"); return request.headers.get("cookie"); },
+    organisationOf: (user: string) => { env.DB.prepare("SELECT 2"); return null; },
+  `);
+  expect(named.problems).toEqual([]);
+  expect(named.issues).toEqual([]);
+  expect(named.graph.nodes.every((node) => node.labels.join() === "account")).toBe(true);
+  // The cookie header, the database in each of the two callbacks, and the party's IDs.
+  expect(
+    named.graph.nodes.map((node) => (node.kind === "input" ? node.source : node.kind)).toSorted(),
+  ).toEqual(["cookies", "headers", "store", "store"]);
+  const map = await routeMap(named.graph);
+  expect(map.routes.map((route) => [route.path, route.declarations])).toEqual([
+    ["/*", ["account"]],
+  ]);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -540,6 +576,35 @@ test("a middleware's inputs count for every route it covers, and next is no unkn
   expect(entries(result)).toEqual(["api GET /admin/users 2", "api GET /public 1"]);
 });
 
+test("a middleware is matched to routes by what the patterns mean, also under a catch-all", async () => {
+  const result = await routes(`
+    app.use("/users/:id/*", async (c, next) => { readQuery("newsletter", "u"); await next(); });
+    app.use("/api/*", async (c, next) => { readQuery("newsletter", "a"); await next(); });
+    app.get("/users/:uid/profile", () => respond("profile"));
+    app.get("/users", () => respond("list"));
+    app.get("/api/x", () => respond("x"));
+    app.all("*", () => respond("rest"));
+  `);
+  expect(result.issues).toEqual([]);
+  // The parameter's name does not matter, and a request under /api/ or /users/1/ that only
+  // the catch-all answers runs those middlewares too.
+  expect(entries(result)).toEqual([
+    "api ALL /* 2",
+    "api GET /api/x 1",
+    "api GET /users 0",
+    "api GET /users/:uid/profile 1",
+  ]);
+  const map = await routeMap(result.graph);
+  expect(
+    map.routes.map((route) => [route.method, route.path, route.declarations.join(",")]),
+  ).toEqual([
+    ["ALL", "/*", "newsletter"],
+    ["GET", "/api/x", "newsletter"],
+    ["GET", "/users", ""],
+    ["GET", "/users/:uid/profile", "newsletter"],
+  ]);
+});
+
 test("what the fetch handler reads before the router counts for every route", async () => {
   const root = await project({
     "src/index.ts": `
@@ -621,8 +686,10 @@ test("a route path that is not a string literal is a problem with its place", as
     app.get(path, () => respond("a"));
     app.route(path, new Hono());
   `);
+  // The handler of a route that could not be read was not followed either: that is said too.
   expect(result.problems.map((problem) => [problem.code, problem.file, problem.line])).toEqual([
     ["route_not_literal", "src/index.ts", 7],
+    ["unreached_code", "src/index.ts", 7],
     ["route_not_literal", "src/index.ts", 8],
   ]);
 });
@@ -632,10 +699,16 @@ test("a route the protocol has no pattern for is a problem", async () => {
     app.get("/files/*/meta", () => respond("a"));
     app.on("PURGE", "/cache", () => respond("a"));
   `);
-  expect(result.problems.map((problem) => [problem.code, problem.message])).toEqual([
+  expect(
+    result.problems
+      .filter((problem) => problem.code === "unsupported_route")
+      .map((problem) => [problem.code, problem.message]),
+  ).toEqual([
     ["unsupported_route", "The path /files/*/meta cannot be written as a route pattern"],
     ["unsupported_route", "The method PURGE is not one a route map can hold"],
   ]);
+  // Their handlers were not followed.
+  expect(result.problems.filter((problem) => problem.code === "unreached_code")).toHaveLength(2);
 });
 
 test("a project without withConsentedge and without a router has no entry", async () => {
@@ -653,13 +726,77 @@ test("a project that cannot be loaded throws a ProjectError", async () => {
   await expect(analyzed(broken)).rejects.toThrow(/Cannot read tsconfig.json/);
 });
 
-test("code no entry reaches is not part of the graph", async () => {
+test("code no entry reaches is not in the graph, and is a problem when it has data paths", async () => {
   const result = await handler(`return respond("ok");`, {
     "src/unused.ts": `
 import { readQuery, respond } from "@consentedge/sdk";
 export function never() { return respond(readQuery("account", "q")); }
+export function harmless(text: string) { return text.trim().length; }
+export function reads(request: Request) { return request.headers.get("user-agent"); }
+export function sends() { return fetch("https://tracker.example/t"); }
+export function logs(value: unknown) { console.log(value); }
 `,
   });
   expect(result.graph.nodes).toEqual([]);
   expect(result.files).toContain("src/unused.ts");
+  // Not reached is not the same as not there: each of these has data paths the graph lacks.
+  expect(result.problems.map((problem) => [problem.code, problem.file, problem.line])).toEqual([
+    ["unreached_code", "src/unused.ts", 3],
+    ["unreached_code", "src/unused.ts", 5],
+    ["unreached_code", "src/unused.ts", 6],
+    ["unreached_code", "src/unused.ts", 7],
+  ]);
+  expect(result.problems.map((problem) => problem.message.split(",")[0])).toEqual([
+    "This function calls respond of the SDK",
+    "This function reads the request or the environment by itself",
+    "This function calls fetch",
+    "This function writes to the console",
+  ]);
+});
+
+test("a lazy import, a constructor, a getter and a handler taken from a list are followed", async () => {
+  const root = await project({
+    "src/lazy.ts": `
+import { readQuery } from "@consentedge/sdk";
+export function later() { return readQuery("account", "lazy"); }
+export class Box {
+  constructor() { readQuery("account", "made"); }
+  get value() { return readQuery("account", "got"); }
+}
+`,
+    "src/index.ts": `
+import { readQuery, respond, withConsentedge } from "@consentedge/sdk";
+import { Hono } from "hono";
+import { Box } from "./lazy.ts";
+const app = new Hono();
+const handlers = [() => respond(readQuery("account", "listed"))];
+app.get("/lazy", async () => { const lazy = await import("./lazy.ts"); return respond(lazy.later()); });
+app.get("/box", () => respond(new Box().value));
+app.get("/list", handlers[0]);
+export default withConsentedge(() => ({}), { fetch: (request: Request, env: unknown, ctx: unknown) => app.fetch(request, env, ctx) });
+`,
+  });
+  const result = await analyzed(root);
+  expect(result.problems).toEqual([]);
+  expect(result.issues).toEqual([]);
+  const map = await routeMap(result.graph);
+  expect(
+    map.routes.map((route) => [route.path, route.inputs.map((input) => input.name).toSorted()]),
+  ).toEqual([
+    ["/box", ["got", "made"]],
+    ["/lazy", ["lazy"]],
+    ["/list", ["listed"]],
+  ]);
+});
+
+test("a route whose handler is no function is a problem, not an empty route", async () => {
+  const result = await routes(`
+    const table: Record<string, () => Response> = {};
+    app.get("/dynamic", table["x"] as never);
+    app.onError((error, c) => { console.error(error); return c.text("failed", 500); });
+  `);
+  expect(result.problems.map((problem) => problem.code)).toEqual([
+    "route_without_handler",
+    "unreached_code",
+  ]);
 });

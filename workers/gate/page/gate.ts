@@ -4,18 +4,19 @@
  *
  * - refuses writes to `document.cookie` (and `cookieStore`) and to local storage whose name no
  *   declaration the party is entitled to allows, and reports the names;
- * - removes the cookies and local-storage keys that a withdrawal covers.
+ * - removes the cookies and local-storage keys of declarations the party is not entitled to.
  *
  * It decides nothing itself: the patterns come from the middleware, and the middleware turns a
  * reported name into a finding. It sends names only, never values.
  */
 import { globAny } from "./glob.ts";
+import { removes } from "./removal.ts";
 
 /** The configuration the middleware puts on the script tag (`data-consentedge`). */
 export interface PageConfig {
   /** Allowed name patterns: cookies, then local-storage keys. */
   a: [string[], string[]];
-  /** Patterns of withdrawn declarations: what matches one, and nothing allowed, is removed. */
+  /** Patterns of declarations not entitled: what matches one, and nothing allowed, is removed. */
   x: [string[], string[]];
   /** Where reports go. */
   r: string;
@@ -27,12 +28,6 @@ const cookieName = (text: string): string => {
   const pair = text.split(";")[0] ?? "";
   const at = pair.indexOf("=");
   return (at === -1 ? "" : pair.slice(0, at)).trim();
-};
-
-const removes = (text: string): boolean => {
-  if (/;\s*max-age\s*=\s*(0|-)/i.test(text)) return true;
-  const expires = /;\s*expires\s*=\s*([^;]+)/i.exec(text)?.[1];
-  return expires !== undefined && Date.parse(expires) <= Date.now();
 };
 
 (() => {
@@ -92,7 +87,7 @@ const removes = (text: string): boolean => {
         const value = String(text);
         const name = cookieName(value);
         // Removing a cookie is always allowed.
-        if (cookieAllowed(name) || removes(value)) writeCookie(value);
+        if (cookieAllowed(name) || removes(value, Date.now())) writeCookie(value);
         else report("c", name);
       },
     });
@@ -147,7 +142,7 @@ const removes = (text: string): boolean => {
       // Where the property cannot be replaced, setItem is still intercepted.
     }
 
-    // What a withdrawal covers is removed (protocol §12, "Withdrawal").
+    // What the party is not entitled to is removed (protocol §12, "Expiry").
     try {
       for (const key of Object.keys(target)) {
         if (globAny(expireStorage, key) && !storageAllowed(key)) target.removeItem(key);

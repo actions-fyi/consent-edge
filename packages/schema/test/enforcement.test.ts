@@ -3,6 +3,8 @@ import { describe, expect, test } from "vitest";
 import {
   computeCsp,
   cookieDecision,
+  expiryScope,
+  removesCookie,
   cspFinding,
   CspViolationSchema,
   DriftReportSchema,
@@ -13,7 +15,6 @@ import {
   parseCspReport,
   scriptDecision,
   storageDecision,
-  withdrawalScope,
   type EnforcedDeclaration,
   type Finding,
 } from "../src/index.ts";
@@ -191,12 +192,11 @@ describe("script and host decisions (§12)", () => {
   });
 });
 
-describe("withdrawal (§12)", () => {
-  test("expires what the withdrawn declaration covers, and nothing a consented one still allows", () => {
-    const scope = withdrawalScope({
+describe("expiry (§12)", () => {
+  test("expires what only declarations the party is not entitled to cover", () => {
+    const scope = expiryScope({
       declarations: DECLARATIONS,
-      withdrawn: ["ads"],
-      entitled: ["account", "perf", "ads"],
+      entitled: ["account", "perf"],
       cookies: [
         "session",
         "_perf_1",
@@ -204,21 +204,24 @@ describe("withdrawal (§12)", () => {
         "_adroll",
         "_ga",
         "__Host-consentedge",
+        "consentedge_tracker",
         "_adroll",
       ],
       storage: ["ad.id", "perf.ads", "perf.last", "app.theme", "other"],
     });
     expect(scope).toEqual({
+      // `_ga` and `consentedge_tracker` are covered by nothing: flagged, not expired here.
       cookies: ["_adroll"],
       storage: ["ad.id"],
       patterns: { cookies: ["_ad*", "_perf_ads"], storage: ["ad.*", "perf.ads"] },
     });
   });
 
-  test("withdrawing everything optional leaves only what required declarations cover", () => {
-    const scope = withdrawalScope({
+  test("it does not matter why the party is not entitled", () => {
+    // Declined after a grant, a lost dependency, expired, outdated, refused by the signal: the
+    // input is the same, the entitlements.
+    const scope = expiryScope({
       declarations: DECLARATIONS,
-      withdrawn: ["ads", "perf"],
       entitled: ["account"],
       cookies: ["session", "csrf_1", "_perf_1", "_perf_ads", "_adroll"],
       storage: ["app.theme", "perf.last", "perf.ads"],
@@ -228,13 +231,43 @@ describe("withdrawal (§12)", () => {
   });
 
   test("without names it still gives the patterns for the page script", () => {
-    expect(
-      withdrawalScope({ declarations: DECLARATIONS, withdrawn: ["perf"], entitled: [] }),
-    ).toEqual({
+    expect(expiryScope({ declarations: DECLARATIONS, entitled: ["account", "ads"] })).toEqual({
       cookies: [],
       storage: [],
       patterns: { cookies: ["_perf_*"], storage: ["perf.*"] },
     });
+  });
+});
+
+describe("removing a cookie (§12)", () => {
+  const NOW = Date.parse("2026-11-30T12:00:00Z");
+  test("the last Max-Age decides, then the last Expires", () => {
+    for (const value of [
+      "id=; Max-Age=0",
+      "id=x; max-age = -1; Path=/",
+      "id=x; Max-Age=3600; Max-Age=0",
+      "id=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+      "id=x; Expires=Thu, 01 Jan 2099 00:00:00 GMT; Max-Age=0",
+    ]) {
+      expect(removesCookie(value, NOW), value).toBe(true);
+    }
+  });
+
+  test("a value that sets a cookie is not a removal, however it is dressed", () => {
+    for (const value of [
+      "id=abc",
+      "id=abc; Max-Age=0999999",
+      "id=abc; Max-Age=0; Max-Age=31536000",
+      "id=abc; Max-Age=0x",
+      "id=abc; Max-Age=-",
+      "id=abc; Max-Age=0.5",
+      "id=abc; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=60",
+      "id=abc; Expires=Thu, 01 Jan 2099 00:00:00 GMT",
+      "id=abc; Expires=never",
+      "id=max-age=0",
+    ]) {
+      expect(removesCookie(value, NOW), value).toBe(false);
+    }
   });
 });
 

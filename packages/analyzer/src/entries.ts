@@ -6,8 +6,10 @@ import { RoutePathSchema, ROUTE_METHODS, type RouteMethod } from "@consentedge/s
 import * as v from "valibot";
 import type { PendingEntry, PendingHandlerEntry, PendingRequestEntry } from "./builder.ts";
 import {
+  MAINTENANCE_OPTIONS,
   mergeEffects,
   noEffects,
+  REQUEST_OPTIONS,
   type AnalyzerProblem,
   type Effects,
   type Interpreter,
@@ -53,12 +55,42 @@ export function routePatterns(path: string): string[] | undefined {
   return patterns.every((pattern) => v.is(RoutePathSchema, pattern)) ? patterns : undefined;
 }
 
-/** Whether a middleware registered for `pattern` runs for the route `path`. */
+/** The segments of a router path: `:` for a parameter of any name, `*` for a wildcard. */
+function patternSegments(path: string): string[] {
+  const clean = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+  if (clean === "/" || clean === "") return [];
+  return clean
+    .slice(1)
+    .split("/")
+    .map((segment) => (segment.startsWith(":") ? ":" : segment));
+}
+
+/**
+ * Whether two router paths can match the same request path: compared by what the patterns mean,
+ * segment by segment. A parameter matches any one segment, whatever its name; a final `*`
+ * matches the rest of the path, also when nothing is left; literal text matches itself.
+ */
+export function patternsOverlap(a: string, b: string): boolean {
+  const left = patternSegments(a);
+  const right = patternSegments(b);
+  for (let index = 0; ; index++) {
+    const one = left[index];
+    const other = right[index];
+    if (one === "*" && index === left.length - 1) return true;
+    if (other === "*" && index === right.length - 1) return true;
+    if (one === undefined || other === undefined) return one === other;
+    if (one !== ":" && other !== ":" && one !== other) return false;
+  }
+}
+
+/**
+ * Whether a middleware registered for `pattern` can run for a request the route `path` answers.
+ * That is the case when the two patterns overlap, not only when the middleware's pattern
+ * contains the route's: a catch-all route answers requests under `/api/` too, and a middleware
+ * for `/api/*` runs for those.
+ */
 export function middlewareCovers(pattern: string, path: string): boolean {
-  if (pattern === "/*" || pattern === path) return true;
-  if (!pattern.endsWith("/*")) return false;
-  const base = pattern.slice(0, -2);
-  return path === base || path.startsWith(`${base}/`);
+  return patternsOverlap(pattern, path);
 }
 
 interface Flat {
@@ -100,6 +132,27 @@ export function findEntries(
   const always = noEffects();
   let fetches = 0;
   for (const wrapped of interpreter.wrapped) {
+    // What the app gives the SDK to call is code of the app. The SDK calls the session callback
+    // on every request, and the others while it answers one: they count for every route.
+    for (const name of REQUEST_OPTIONS) {
+      const option = wrapped.options.get(name);
+      if (!option) continue;
+      const args = name === "session" ? [raw("request"), raw("env")] : [];
+      mergeEffects(
+        always,
+        interpreter.run(
+          option,
+          args,
+          EMPTY,
+          name === "onError" ? {} : { identity: wrapped.identity },
+        ),
+      );
+    }
+    for (const name of MAINTENANCE_OPTIONS) {
+      const option = wrapped.options.get(name);
+      // The SDK's maintenance calls these, on the scheduled event.
+      if (option) addHandler("scheduled", placeOf(root, wrapped.site), interpreter.run(option, []));
+    }
     if (wrapped.fetch) {
       fetches++;
       mergeEffects(always, interpreter.run(wrapped.fetch, [raw("request"), raw("env"), EMPTY]));
@@ -149,6 +202,17 @@ export function findEntries(
             : `The path ${path} cannot be written as a route pattern`,
         });
         continue;
+      }
+      if (route.handlers.every((handler) => handler.fns.length === 0 && !handler.external)) {
+        const file = route.site.getSourceFile();
+        const position = file.getLineAndCharacterOfPosition(route.site.getStart());
+        problems.push({
+          code: "route_without_handler",
+          file: relativeFile(root, file),
+          line: position.line + 1,
+          column: position.character + 1,
+          message: `The handler of ${path} is no function the analysis can follow, so what the route does is not in the graph`,
+        });
       }
       const found = follow(route);
       mergeEffects(found, always);

@@ -5,7 +5,14 @@
 import * as v from "valibot";
 import { durationSeconds } from "./duration.ts";
 import { isConsentEvent, type StoredEvent } from "./events.ts";
-import { computeGrant, GrantStateSchema, isExpired, type GrantExpiry } from "./grant.ts";
+import {
+  comparePositions,
+  computeGrant,
+  erasurePosition,
+  GrantStateSchema,
+  isExpired,
+  type GrantExpiry,
+} from "./grant.ts";
 import { HashSchema } from "./hash.ts";
 import {
   DeclarationIdSchema,
@@ -131,9 +138,17 @@ export async function computeConsentState(input: ConsentStateInput): Promise<Con
       ...(grant.gpc === true ? { gpc: true as const } : {}),
     };
   }
+  // What was erased was never answered: only a consent after the erasure counts.
+  const erased = erasurePosition(events);
   let latest: Extract<StoredEvent, { type: "consent" }> | undefined;
   for (const event of events) {
     if (event.type !== "consent") continue;
+    if (
+      erased &&
+      comparePositions({ ms: Date.parse(event.occurredAt), id: event.id }, erased) <= 0
+    ) {
+      continue;
+    }
     if (
       !latest ||
       event.occurredAt > latest.occurredAt ||

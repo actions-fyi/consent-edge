@@ -37,6 +37,7 @@ export const TOKEN_TYPES = {
   consent: "consentedge-consent+jwt",
   visitor: "consentedge-visitor+jwt",
   party: "consentedge-party+jwt",
+  page: "consentedge-page+jwt",
   receipt: "consentedge-receipt+jws",
   request: "consentedge-request+jwt",
 } as const;
@@ -105,7 +106,8 @@ export type IdentityTokenClaims = v.InferOutput<typeof IdentityTokenClaimsSchema
 export const IdentityAssertionClaimsSchema = v.pipe(
   v.object({
     iss: AppSlugSchema,
-    aud: v.exactOptional(v.string()),
+    /** The origin of the site the assertion is for. The middleware accepts no other. */
+    aud: v.string(),
     sub: PersonSubjectSchema,
     sbj: v.union([PersonSubjectSchema, OrganisationSubjectSchema]),
     auth: v.pipe(
@@ -509,4 +511,97 @@ export async function verifyConsentReceipt(
     throw new AuthError("request_mismatch", "The receipt is for another record");
   }
   return claims;
+}
+
+/** How long a page token is good for, in seconds: the longest a consent page may stay open. */
+export const PAGE_TOKEN_MAX_AGE_SEC = 60 * 60;
+
+/** How far the clocks of two instances of the middleware may differ, in milliseconds. */
+export const PAGE_TOKEN_SKEW_MS = 2000;
+
+/**
+ * Valibot schema for the claims of a page token (protocol §12, "The consent page"): the
+ * middleware's evidence that it served a page that asks for consent. `srf` is the page
+ * (`consent_page` or `merge_prompt`), `ver` and `root` the policy version it showed, `off` the
+ * declarations it offered (sorted), `at` the time it was served in milliseconds, `jti` the ID
+ * the proof of consent names, and `sub` the party the page was served to, if it had one.
+ */
+export const PageTokenClaimsSchema = v.object({
+  iss: v.string(),
+  sub: v.exactOptional(SubjectSchema),
+  srf: v.picklist(["consent_page", "merge_prompt"]),
+  ver: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+  root: v.string(),
+  off: DeclarationIdListSchema,
+  at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+  iat: numericDate,
+  exp: numericDate,
+  jti: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{16,64}$/)),
+});
+/** Claims of a page token. */
+export type PageTokenClaims = v.InferOutput<typeof PageTokenClaimsSchema>;
+
+/** What a page token is made for. */
+export interface PageTokenInput {
+  /** The site's origin. */
+  issuer: string;
+  /** The party the page is served to; absent for a visitor without a cookie. */
+  subject?: string | undefined;
+  surface: PageTokenClaims["srf"];
+  version: number;
+  root: string;
+  offered: readonly string[];
+  /** The time the page is served, in milliseconds. */
+  now: number;
+}
+
+/**
+ * Signs a page token (protocol §12): a random `jti`, valid for
+ * {@link PAGE_TOKEN_MAX_AGE_SEC}. The middleware makes one for every consent page and merge
+ * prompt it serves to a navigation.
+ */
+export async function signPageToken(input: PageTokenInput, signer: TokenSigner): Promise<string> {
+  const iat = Math.floor(input.now / 1000);
+  const random = crypto.getRandomValues(new Uint8Array(16));
+  const claims = parseClaimsWith(PageTokenClaimsSchema, {
+    iss: input.issuer,
+    ...(input.subject === undefined ? {} : { sub: input.subject }),
+    srf: input.surface,
+    ver: input.version,
+    root: input.root,
+    off: input.offered.toSorted(),
+    at: Math.floor(input.now),
+    iat,
+    exp: iat + PAGE_TOKEN_MAX_AGE_SEC,
+    jti: [...random].map((byte) => byte.toString(16).padStart(2, "0")).join(""),
+  });
+  return signJwt(claims, signer.privateKey, { kid: signer.kid, typ: TOKEN_TYPES.page });
+}
+
+/**
+ * Verifies a page token against the middleware's own keys (protocol §12): signature, type, `exp`
+ * and the claims. `options.issuer` should be the site's origin. That the token is used once,
+ * and that the press did not happen before the page was served, is the caller's to check
+ * ({@link pagePressedTooEarly}).
+ */
+export async function verifyPageToken(
+  token: string,
+  keys: JwksSource,
+  options: JwtCheckOptions = {},
+): Promise<PageTokenClaims> {
+  const { claims } = await verifyWithJwks(token, keys, { ...options, typ: TOKEN_TYPES.page });
+  return parseClaimsWith(PageTokenClaimsSchema, claims);
+}
+
+/**
+ * True when a button cannot have been pressed `pressedAt` milliseconds after the page was shown,
+ * because the page was served less than that ago (protocol §12). {@link PAGE_TOKEN_SKEW_MS} is
+ * allowed for the clocks.
+ */
+export function pagePressedTooEarly(
+  claims: Pick<PageTokenClaims, "at">,
+  pressedAt: number,
+  now: number,
+): boolean {
+  return now - claims.at + PAGE_TOKEN_SKEW_MS < pressedAt;
 }

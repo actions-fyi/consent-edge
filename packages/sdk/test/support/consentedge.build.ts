@@ -80,6 +80,24 @@ export const build = {
       block: "sha256:a5ea24ac2c4013a6df3f8c425b26dcfe6054c85a546353746eb204e72e57cc0d",
     },
     {
+      id: "reading-habits",
+      revision: 1,
+      optional: true,
+      owner: "person",
+      category: "experience",
+      jurisdiction: ["EU", "US-CA"],
+      dependsOn: ["performance-tracking"],
+      data: {
+        "usage.habits": ["store", "use"],
+      },
+      recipients: [],
+      hosts: [],
+      scripts: [],
+      cookies: [],
+      storage: [],
+      block: "sha256:cc945d4b46c537d4045f9be0d6522c905c564991d811dcc562c87a31a9205fce",
+    },
+    {
       id: "team-directory",
       revision: 1,
       optional: true,
@@ -99,7 +117,7 @@ export const build = {
     },
   ],
   privacy:
-    "<!-- consentedge:policy\napp: example\nlocale: en\n-->\n\n# Privacy policy\n\nExample Ltd runs this site. Questions go to {{contact.name}}.\n\n<!-- consentedge:declaration\nid: account\noptional: false\nowner: person\ndata: account.email = collect, store, use\ndata: account.locale = collect, store, use\nretention: P2Y\ncookies: session\n-->\n\n## Your account\n\nWe keep your email address to sign you in.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: catalogue\noptional: false\nowner: public\ndata: newsletter.edition = store, use\nhosts: editions.example\n-->\n\n## Our catalogue\n\nWe publish editions of our newsletter.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: newsletter\noptional: true\nowner: person\ncategory: marketing\ndepends-on: account, catalogue\ndata: newsletter.draft = store, use, share\nrecipients: example-mailer\nhosts: mailer.example\nretention: P90D\n-->\n\n## Newsletter\n\nWe send you our newsletter.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: performance-tracking\noptional: true\nowner: person\ncategory: measurement\njurisdiction: EU, US-CA\ndepends-on: account\ndata: usage.page_views = collect, use\nhosts: *.analytics.example\nretention: P30D\ncookies: _perf_*\n-->\n\n## Performance measurement\n\nWe measure which pages are used.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: team-directory\noptional: true\nowner: organisation\ncategory: functionality\ndata: team.members = store, use\n-->\n\n## Team directory\n\nWe list the members of your organisation to each other.\n\n<!-- /consentedge:declaration -->\n",
+    "<!-- consentedge:policy\napp: example\nlocale: en\n-->\n\n# Privacy policy\n\nExample Ltd runs this site. Questions go to {{contact.name}}.\n\n<!-- consentedge:declaration\nid: account\noptional: false\nowner: person\ndata: account.email = collect, store, use\ndata: account.locale = collect, store, use\nretention: P2Y\ncookies: session\n-->\n\n## Your account\n\nWe keep your email address to sign you in.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: catalogue\noptional: false\nowner: public\ndata: newsletter.edition = store, use\nhosts: editions.example\n-->\n\n## Our catalogue\n\nWe publish editions of our newsletter.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: newsletter\noptional: true\nowner: person\ncategory: marketing\ndepends-on: account, catalogue\ndata: newsletter.draft = store, use, share\nrecipients: example-mailer\nhosts: mailer.example\nretention: P90D\n-->\n\n## Newsletter\n\nWe send you our newsletter.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: performance-tracking\noptional: true\nowner: person\ncategory: measurement\njurisdiction: EU, US-CA\ndepends-on: account\ndata: usage.page_views = collect, use\nhosts: *.analytics.example\nretention: P30D\ncookies: _perf_*\n-->\n\n## Performance measurement\n\nWe measure which pages are used.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: reading-habits\noptional: true\nowner: person\ncategory: experience\njurisdiction: EU, US-CA\ndepends-on: performance-tracking\ndata: usage.habits = store, use\n-->\n\n## Reading habits\n\nWe work out from the page statistics what you read most, to order the newsletter for you.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: team-directory\noptional: true\nowner: organisation\ncategory: functionality\ndata: team.members = store, use\n-->\n\n## Team directory\n\nWe list the members of your organisation to each other.\n\n<!-- /consentedge:declaration -->\n",
   routes: {
     v: 0,
     app: "example",

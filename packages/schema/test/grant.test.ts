@@ -21,6 +21,7 @@ import {
   type GrantState,
   type OfferedDeclaration,
   type StoredEvent,
+  erasurePosition,
 } from "../src/index.ts";
 import {
   at,
@@ -198,6 +199,103 @@ describe("computeGrant (§7, State)", () => {
         subject: "person:example/8841",
       }).state,
     ).toBe("granted");
+  });
+});
+
+describe("erasure (§7)", () => {
+  const SUBJECT = "person:example/8841";
+  const request = (
+    type: "request_erasure" | "request_completed",
+    id: string,
+    seconds: number,
+    more: Record<string, unknown> = {},
+  ): StoredEvent =>
+    ({
+      id: h(id),
+      v: 0,
+      type,
+      app: "example",
+      subject: SUBJECT,
+      occurredAt: at(seconds),
+      origin: "app",
+      request: "r1",
+      ...(type === "request_erasure" ? { deadline: at(seconds + 1000) } : {}),
+      ...more,
+    }) as StoredEvent;
+
+  test("a completed erasure of everything ends every grant: the party never answered", async () => {
+    const before = [consented(["newsletter"], 0, { declined: ["ads"] }), withdrew(["perf"], 1)];
+    const erased = [
+      ...before,
+      request("request_erasure", "1", 5),
+      request("request_completed", "2", 9),
+    ];
+    expect(grant(before).state).toBe("granted");
+    expect(grant(erased)).toEqual({ state: "none" });
+    expect(grant(erased, 1, "ads")).toEqual({ state: "none" });
+    expect(grant(erased, 1, "perf")).toEqual({ state: "none" });
+    expect(erasurePosition(erased)).toEqual({ ms: Date.parse(at(9)), id: h("2") });
+    // The order of the input does not matter.
+    expect(grant(erased.toReversed())).toEqual({ state: "none" });
+
+    const declarations = await snapshots(
+      policyOf(["id: newsletter\noptional: true\nowner: person\ncategory: marketing"]),
+    );
+    const state = await computeConsentState({
+      subject: SUBJECT,
+      events: erased,
+      version: { number: 1, declarations },
+    });
+    expect(state.grants).toEqual({ newsletter: { state: "none" } });
+    expect(state.answered).toBeNull();
+    // The records are still counted: the consent version never goes back.
+    expect(state.consentVersion).toBe(2);
+  });
+
+  test("what the party chooses after the erasure counts again", () => {
+    const again = consented(["newsletter"], 20);
+    const events = [
+      consented(["newsletter"], 0),
+      request("request_erasure", "1", 5),
+      request("request_completed", "2", 9),
+      again,
+    ];
+    expect(grant(events)).toMatchObject({ state: "granted", event: again.id });
+  });
+
+  test("only a completed erasure of everything, of this party, does that", () => {
+    const record = consented(["newsletter"], 0);
+    // Requested, not completed.
+    expect(grant([record, request("request_erasure", "1", 5)]).state).toBe("granted");
+    // The erasure of one declaration's data is not a withdrawal.
+    expect(
+      grant([
+        record,
+        request("request_erasure", "1", 5, { declaration: "newsletter" }),
+        request("request_completed", "2", 9),
+      ]).state,
+    ).toBe("granted");
+    // A completion that names another request, or an export.
+    expect(
+      grant([
+        record,
+        request("request_erasure", "1", 5),
+        request("request_completed", "2", 9, { request: "other" }),
+      ]).state,
+    ).toBe("granted");
+    // Another party's erasure.
+    const other = { subject: "person:example/1" };
+    expect(
+      computeGrant(
+        [
+          record,
+          request("request_erasure", "1", 5, other),
+          request("request_completed", "2", 9, other),
+        ],
+        { declaration: "newsletter", currentRevision: 1, subject: SUBJECT },
+      ).state,
+    ).toBe("granted");
+    expect(erasurePosition([record])).toBeUndefined();
   });
 });
 

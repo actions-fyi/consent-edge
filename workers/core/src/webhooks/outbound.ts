@@ -1,6 +1,6 @@
 /**
- * Signed requests from core to an app (protocol §10: the request is signed by core, and the
- * app verifies it against core's key set).
+ * Signed requests from core to an app or to the middleware of its site (protocol §10: the
+ * request is signed by core, and the receiver verifies it against core's key set).
  */
 import {
   PROTOCOL_HEADER,
@@ -28,28 +28,25 @@ export function appUrl(app: AppRecord, path: string): string | null {
 }
 
 /**
- * Sends a signed request to an app's endpoint and returns the response. The signature binds
- * method, URL and body and names the app as audience. Returns null when the app declared no base
- * URL. Network failures throw.
+ * Sends a request core signed (protocol §10) to a URL and returns the response. The signature
+ * binds method, URL and body and names the app slug as audience. Network failures throw.
  */
-export async function callApp(
+export async function sendSigned(
   context: OutboundContext,
-  app: AppRecord,
-  route: Pick<Route, "method">,
-  path: string,
+  audience: string,
+  method: string,
+  url: string,
   body?: unknown,
-): Promise<Response | null> {
-  const url = appUrl(app, path);
-  if (url === null) return null;
+): Promise<Response> {
   const text = body === undefined ? undefined : JSON.stringify(body);
   const key = await signingKey(context.env);
   const signature = await signRequest(
-    { method: route.method, url, body: text },
+    { method, url, body: text },
     {
       privateKey: key.privateKey,
       kid: key.kid,
       issuer: context.origin,
-      audience: app.id,
+      audience,
       now: context.deps.now(),
     },
   );
@@ -60,10 +57,22 @@ export async function callApp(
   };
   if (text !== undefined) headers["content-type"] = "application/json";
   return context.deps.send(
-    new Request(url, {
-      method: route.method,
-      headers,
-      ...(text === undefined ? {} : { body: text }),
-    }),
+    new Request(url, { method, headers, ...(text === undefined ? {} : { body: text }) }),
   );
+}
+
+/**
+ * Sends a signed request to an app's endpoint and returns the response. Returns null when the
+ * app declared no base URL. Network failures throw.
+ */
+export async function callApp(
+  context: OutboundContext,
+  app: AppRecord,
+  route: Pick<Route, "method">,
+  path: string,
+  body?: unknown,
+): Promise<Response | null> {
+  const url = appUrl(app, path);
+  if (url === null) return null;
+  return sendSigned(context, app.id, route.method, url, body);
 }

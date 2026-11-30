@@ -10,14 +10,15 @@ import {
   cookieDecision,
   GATE_WELL_KNOWN,
   IDENTITY_HEADER,
+  expiryScope,
   NOT_OFFERED_WARNING,
-  OWN_COOKIE_PATTERNS,
   parseProcessed,
   PROCESSED_HEADER,
-  withdrawalScope,
+  removesCookie,
+  RESERVED_DECLARATION_ID,
   type DeclarationId,
 } from "@consentedge/schema";
-import { expireCookie, isGateCookie, parseSetCookie } from "./cookies.ts";
+import { expireCookie, isGateCookie, parseSetCookie, removalCookie } from "./cookies.ts";
 import type { RouteDecision } from "./decide.ts";
 import { rewriteHtml, type PageScriptConfig } from "./html.ts";
 import { newNonce } from "./pages/layout.ts";
@@ -26,27 +27,22 @@ import { identityFromResponse } from "./party.ts";
 import { flushReports, noteDrift, noteFinding } from "./reports.ts";
 import type { Session } from "./session.ts";
 
-function withdrawnDeclarations(session: Session): DeclarationId[] {
-  const grants = session.identity.party?.state?.grants ?? {};
-  return Object.entries(grants)
-    .filter(([, grant]) => grant.state === "withdrawn")
-    .map(([id]) => id);
-}
-
 const unique = (values: string[]): string[] => [...new Set(values)].toSorted();
 
-/** The configuration of the page script for a session (see page/gate.ts). */
+/**
+ * The configuration of the page script for a session (see page/gate.ts). The middleware's own
+ * cookies are in no list: no script writes them.
+ */
 export function pageScriptConfig(session: Session, where: string): PageScriptConfig {
   const { declarations, entitled } = session.decisions;
-  const allowed = declarations.filter((declaration) => entitled.includes(declaration.id));
-  const scope = withdrawalScope({
-    declarations,
-    withdrawn: withdrawnDeclarations(session),
-    entitled,
-  });
+  const allowed = declarations.filter(
+    (declaration) =>
+      entitled.includes(declaration.id) && declaration.id !== RESERVED_DECLARATION_ID,
+  );
+  const scope = expiryScope({ declarations, entitled });
   return {
     a: [
-      unique([...OWN_COOKIE_PATTERNS, ...allowed.flatMap((declaration) => declaration.cookies)]),
+      unique(allowed.flatMap((declaration) => declaration.cookies)),
       unique(allowed.flatMap((declaration) => declaration.storage)),
     ],
     x: [scope.patterns.cookies, scope.patterns.storage],
@@ -55,21 +51,42 @@ export function pageScriptConfig(session: Session, where: string): PageScriptCon
   };
 }
 
-/** The `Set-Cookie` values that expire the request's cookies a withdrawal covers. */
-export function withdrawalCookies(session: Session): string[] {
-  const withdrawn = withdrawnDeclarations(session);
-  if (withdrawn.length === 0) return [];
-  const scope = withdrawalScope({
+/**
+ * The `Set-Cookie` values that expire the request's cookies the party is not entitled to
+ * (protocol §12, "Expiry"). `entitled` defaults to the session's; a path that has just changed
+ * the party's state passes the entitlements that follow from the new state.
+ */
+export function expiryCookies(
+  session: Session,
+  entitled: readonly DeclarationId[] = session.decisions.entitled,
+): string[] {
+  const scope = expiryScope({
     declarations: session.decisions.declarations,
-    withdrawn,
-    entitled: session.decisions.entitled,
+    entitled,
     cookies: session.cookies.map((cookie) => cookie.name),
   });
-  return scope.cookies.map(expireCookie);
+  const where = { host: session.url.hostname, path: session.url.pathname };
+  return scope.cookies.flatMap((name) => expireCookie(name, where));
 }
 
-function removesCookie(setCookie: string): boolean {
-  return /;\s*max-age\s*=\s*(0|-)/i.test(setCookie);
+/**
+ * The response headers of the app as they may leave: without the contract headers, and with
+ * `Set-Cookie` decided name by name. Returns what the two contract headers said.
+ */
+function filterHeaders(
+  session: Session,
+  origin: Response,
+  where: string,
+): { headers: Headers; identity: string | null; processed: string | null } {
+  const headers = new Headers(origin.headers);
+  const identity = headers.get(IDENTITY_HEADER);
+  const processed = headers.get(PROCESSED_HEADER);
+  // The contract headers never reach the browser.
+  headers.delete(IDENTITY_HEADER);
+  headers.delete(PROCESSED_HEADER);
+  headers.delete(CONSENT_HEADER);
+  filterSetCookie(session, origin, headers, where);
+  return { headers, identity, processed };
 }
 
 function filterSetCookie(
@@ -85,10 +102,16 @@ function filterSetCookie(
     // The middleware's three cookies are its own to set.
     if (!parts || isGateCookie(parts.name)) continue;
     const decision = cookieDecision(parts.name, declarations, entitled);
-    if (decision.decision === "own" || decision.decision === "allowed" || removesCookie(value)) {
+    if (decision.decision === "allowed") {
       headers.append("set-cookie", value);
       continue;
     }
+    // Removing a cookie is always allowed. The middleware writes the removal itself.
+    if (removesCookie(value, session.runtime.now)) {
+      headers.append("set-cookie", removalCookie(parts, session.runtime.config.secure));
+      continue;
+    }
+    if (decision.decision !== "blocked" && decision.decision !== "unknown") continue;
     noteFinding({
       kind: "cookie",
       decision: decision.decision,
@@ -101,12 +124,6 @@ function filterSetCookie(
   }
 }
 
-function isDocument(contentType: string): boolean {
-  return /^(text\/html|application\/xhtml\+xml|application\/([a-z.+-]+\+)?json)\b/i.test(
-    contentType.trim(),
-  );
-}
-
 function verifyProcessed(
   session: Session,
   route: RouteDecision,
@@ -117,14 +134,29 @@ function verifyProcessed(
   const method = session.request.method.toUpperCase();
   const policyVersion = session.bundle?.version.number ?? null;
   const base = { method, path: route.where, policyVersion };
+  const processed = parseProcessed(processedHeader);
+  if (processed && processed.invalid > 0) {
+    noteDrift({ ...base, kind: "processed_invalid", declarations: processed.declarations });
+  }
   if (!route.route) {
-    // The map lists endpoints and pages, not every file of the site.
-    if (origin.ok && isDocument(origin.headers.get("content-type") ?? "")) {
-      noteDrift({ ...base, kind: "route_unmapped", declarations: [] });
+    // The map lists what the app's handlers answer. An answer without the header did not come
+    // from one of them: it is a file of the site, or one of the SDK's own endpoints.
+    if (!processed) return;
+    if (origin.ok) {
+      noteDrift({ ...base, kind: "route_unmapped", declarations: processed.declarations });
+    }
+    // Nothing was validated before forwarding, so what was processed is held against the
+    // party's entitlements here.
+    const { notEntitled } = compareProcessed(
+      processed.declarations,
+      processed.declarations,
+      session.decisions.entitled,
+    );
+    if (notEntitled.length > 0) {
+      noteDrift({ ...base, kind: "processed_not_entitled", declarations: notEntitled });
     }
     return;
   }
-  const processed = parseProcessed(processedHeader);
   if (!processed) {
     if (origin.status !== 304) {
       noteDrift({ ...base, kind: "processed_missing", declarations: route.reachable });
@@ -174,21 +206,18 @@ export async function finishResponse(
   extraCookies: readonly string[],
 ): Promise<Response> {
   const { runtime, decisions } = session;
-  // A protocol switch is passed on as it is.
-  if (origin.status === 101) return origin;
-
-  const headers = new Headers(origin.headers);
-  const identityHeader = headers.get(IDENTITY_HEADER);
-  const processedHeader = headers.get(PROCESSED_HEADER);
-  // The contract headers never reach the browser.
-  headers.delete(IDENTITY_HEADER);
-  headers.delete(PROCESSED_HEADER);
-  headers.delete(CONSENT_HEADER);
-
-  filterSetCookie(session, origin, headers, route.where);
+  const filtered = filterHeaders(session, origin, route.where);
+  const { headers } = filtered;
+  const identityHeader = filtered.identity;
+  const processedHeader = filtered.processed;
+  // A protocol switch is passed on with its headers filtered like any other response.
+  if (origin.status === 101) {
+    runtime.waitUntil(flushReports(runtime.env, runtime.now));
+    return new Response(null, { status: 101, headers, webSocket: origin.webSocket });
+  }
   const cookies = [
     ...extraCookies,
-    ...withdrawalCookies(session),
+    ...expiryCookies(session),
     ...(await identityFromResponse(runtime, identityHeader, session.identity)),
   ];
   for (const cookie of cookies) headers.append("set-cookie", cookie);
@@ -223,7 +252,7 @@ export async function finishResponse(
   const csp = computeCsp({
     declarations: decisions.declarations,
     entitled: decisions.entitled,
-    mode: runtime.config.cspMode,
+    mode: runtime.site.cspMode,
     reportUri: GATE_WELL_KNOWN.cspReport,
     nonce,
   });

@@ -92,6 +92,7 @@ test("an assertion the app did not sign is ignored", async () => {
   const forged = await signIdentityAssertion(
     {
       iss: APP,
+      aud: "https://site.test",
       sub: `person:${APP}/admin`,
       sbj: `person:${APP}/admin`,
       auth: ["consent.manage"],
@@ -203,4 +204,36 @@ test("a site without the SDK asks the app nothing", async () => {
   expect(seen.map((request) => request.path)).toEqual(["/api/items/1"]);
   await until(async () => (await coreState()).requests.length > 0, "the policy request");
   expect((await coreState()).observed).toEqual([]);
+});
+
+test("a choice made in one browser counts in the party's other browser at once", async () => {
+  // The same person is signed in in two browsers. The second holds a fresh party cookie.
+  const first = new Jar();
+  const second = new Jar();
+  await signIn(second, "u6");
+  await until(async () => {
+    await api("/api/items/1", { jar: second });
+    return second.cookies.has("__Host-consentedge-party");
+  }, "the party cookie of the second browser");
+  expect((await api("/api/stats", { jar: second })).status).toBe(403);
+
+  await signIn(first, "u6");
+  expect((await choose(first, "allow_all")).status).toBe(200);
+
+  // The middleware kept what it recorded. The cookie of the second browser is older: it loses.
+  expect((await api("/api/stats", { jar: second })).status).toBe(200);
+});
+
+test("an assertion made for another site is not accepted", async () => {
+  // The same app slug and keys behind another hostname: staging and production, for example.
+  await origin({ audience: "https://staging.site.test" });
+  const jar = new Jar();
+  await signIn(jar, "aud1");
+  await api("/api/items/1", { jar });
+  expect(await forwardedClaims("/api/items/1")).toBeUndefined();
+  // The same session is accepted once the assertion names this site.
+  await origin({ audience: "https://site.test" });
+  jar.cookies.delete("__Host-consentedge-identity");
+  await api("/api/items/1", { jar });
+  expect(await forwardedClaims("/api/items/1")).toMatchObject({ sub: `person:${APP}/aud1` });
 });

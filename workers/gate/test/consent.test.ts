@@ -19,6 +19,7 @@ import {
   consentsOf,
   core,
   coreState,
+  html,
   Jar,
   jsonPage,
   origin,
@@ -207,9 +208,13 @@ test('"Only required" grants nothing, is remembered, and is not asked again', as
   expect((await view("/", { jar })).status).toBe(200);
   // An API request for a declined declaration is still refused.
   expect((await api("/api/stats", { jar })).status).toBe(403);
-  // A page whose route needs the declined declaration asks for it.
+  // A page whose route needs the declined declaration is served all the same: the visitor
+  // answered this policy version and is not asked again, and no page depends on consent.
+  await origin({ pages: { "/stats": html("<h1>Stats</h1>", "") } });
   const page = await view("/stats", { jar });
-  expect(page.headers.get("location")).toBe(`${CONSENT}?return=%2Fstats`);
+  expect(page.status).toBe(200);
+  expect(page.text).toContain("<h1>Stats</h1>");
+  expect(page.headers.get("location")).toBeNull();
 });
 
 test('"Allow selected" grants the ticked boxes, without one whose dependency is not ticked', async () => {
@@ -283,7 +288,8 @@ test("a keyboard press with a single key sample is a valid consent", async () =>
     change: (body) => {
       body["capture"] = {
         ...clickCapture("only_required", "Only required"),
-        samples: [["k", 2400, "e"]],
+        // The press is dated a moment after the page was served, as it happened.
+        samples: [["k", 1200, "e"]],
         activation: "keyboard",
       };
     },
@@ -327,4 +333,81 @@ test("the page to return to is a path of this site, never another site", async (
     },
   });
   expect(chosen.json<{ redirect: string }>().redirect).toBe("/");
+});
+
+test("a choice is taken only with the token of a page the middleware served, and once", async () => {
+  const jar = new Jar();
+  let sent: Record<string, unknown> = {};
+  const first = await choose(jar, "allow_all", {
+    change: (body) => {
+      sent = body;
+    },
+  });
+  expect(first.status).toBe(200);
+  const { state, consents } = await recorded(jar);
+  // The proof names the page token, so the receipt covers it.
+  const proof = state.proofs[consents[0]?.id ?? ""]?.proof as { page?: string } | undefined;
+  expect(proof?.page).toMatch(/^[0-9a-f]{32}$/);
+
+  const post = (body: Record<string, unknown>, from: Jar) =>
+    call(CONSENT, {
+      jar: from,
+      method: "POST",
+      headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" },
+      body: JSON.stringify(body),
+    });
+  // The same submission again, for the same visitor or for another: the token is used.
+  for (const other of [jar, new Jar()]) {
+    const replay = await post(sent, other);
+    expect(replay.status).toBe(409);
+    expect(replay.setCookies.some((cookie) => /^__Host-consentedge=[^;]/.test(cookie))).toBe(false);
+  }
+  // Without a token, or with one that is made up, nothing is recorded.
+  expect((await post({ ...sent, token: "" }, new Jar())).status).toBe(409);
+  expect((await post({ ...sent, token: "a.b.c" }, new Jar())).status).toBe(409);
+  const { token: _token, ...without } = sent;
+  expect((await post(without, new Jar())).status).toBe(400);
+  expect((await coreState()).events.filter((event) => event.type === "consent")).toHaveLength(1);
+});
+
+test("a page that a script fetched, or a frame shows, gets no token", async () => {
+  for (const headers of [
+    { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
+    { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" },
+  ]) {
+    const page = await call(`${CONSENT}?return=%2F`, {
+      headers: { accept: "text/html", ...headers },
+    });
+    expect(page.status).toBe(200);
+    expect(pageData(page).echo.token).toBe("");
+  }
+  // A navigation gets one, and a browser that sends neither header is taken at its word.
+  expect(pageData(await view(`${CONSENT}?return=%2F`)).echo.token).not.toBe("");
+  const plain = await call(`${CONSENT}?return=%2F`, { headers: { accept: "text/html" } });
+  expect(pageData(plain).echo.token).not.toBe("");
+});
+
+test("a token is for the page it was made for: its offer, and a press after it was served", async () => {
+  // A press dated a minute after the page was shown, posted at once.
+  const early = await choose(new Jar(), "allow_all", {
+    change: (body) => {
+      const capture = body["capture"] as { samples: [string, number, number, number][] };
+      capture.samples = capture.samples.map(
+        ([kind, t, x, y]) => [kind, t + 60_000, x, y] as [string, number, number, number],
+      );
+    },
+  });
+  expect(early.status).toBe(422);
+  expect(early.json<{ failures: string[] }>().failures).toEqual(["too_early"]);
+  expect(early.setCookies).toEqual([]);
+
+  // The token of the plain page does not carry a choice for another offer.
+  const other = await choose(new Jar(), "allow_all", {
+    cf: { country: "US", regionCode: "CA" },
+    headers: { "sec-gpc": "1" },
+    change: (body) => {
+      body["offered"] = ["performance-tracking"];
+    },
+  });
+  expect(other.status).toBe(409);
 });

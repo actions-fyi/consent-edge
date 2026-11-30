@@ -71,6 +71,14 @@ export interface Options {
    */
   session: (request: Request) => SessionIdentity | null | Promise<SessionIdentity | null>;
   /**
+   * The declaration the app keeps a party's identity under: the session and the opaque IDs it
+   * leads to, usually a required declaration such as `account`. The session callback reads
+   * what it needs for that declaration, and a request that uses the party's IDs
+   * (`currentParty()`) processes it. The analyzer labels both with it, so the IDs are not data
+   * without a declaration. Without it, what the session callback reads is unlabelled.
+   */
+  identity?: string;
+  /**
    * The organisation a person is a member of, or `null`. Used by the consent query for an opaque
    * user ID: a declaration about an organisation's data is checked against that organisation.
    */

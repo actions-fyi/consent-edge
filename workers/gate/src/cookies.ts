@@ -5,6 +5,7 @@
 import {
   IDENTITY_COOKIE,
   IDENTITY_COOKIE_INSECURE,
+  isOwnCookie,
   MAX_TOKEN_LIFETIME_SEC,
   normalizeHost,
   PARTY_COOKIE,
@@ -65,7 +66,7 @@ export function ownCookieNames(secure: boolean): OwnCookieNames {
 
 /** True for one of the middleware's three cookies, under either spelling. */
 export function isGateCookie(name: string): boolean {
-  return [true, false].some((secure) => Object.values(ownCookieNames(secure)).includes(name));
+  return isOwnCookie(name);
 }
 
 function attributes(maxAge: number, secure: boolean): string {
@@ -86,33 +87,80 @@ export function identityClearCookie(secure: boolean): string {
   return `${ownCookieNames(secure).identity}=; ${attributes(0, secure)}`;
 }
 
-/**
- * The `Set-Cookie` value that expires a cookie of the app by name. The middleware does not know
- * the path or domain it was set with; it expires the cookie for the whole host.
- */
-export function expireCookie(name: string): string {
-  return `${name}=; Path=/; Max-Age=0`;
+/** The host and each of its parent domains that has a dot; none for an IP address or a bare name. */
+function domainsOf(host: string): string[] {
+  if (/^[0-9.]+$/.test(host) || host.includes(":")) return [];
+  const labels = host.split(".");
+  const domains: string[] = [];
+  for (let index = 0; index < labels.length - 1; index += 1) {
+    domains.push(labels.slice(index).join("."));
+  }
+  return domains;
 }
 
-/** What the middleware reads of a `Set-Cookie` header: the name, and the `Domain` if it has one. */
+/** `/` and each prefix of a path that ends before a `/`: the paths a cookie may default to. */
+function pathsOf(path: string): string[] {
+  const segments = path.split("/");
+  const paths = ["/"];
+  for (let index = 2; index < segments.length; index += 1) {
+    paths.push(segments.slice(0, index).join("/"));
+  }
+  return [...new Set(paths)].filter((value) => /^\/[\x21-\x3A\x3C-\x7E]*$/.test(value));
+}
+
+/**
+ * The `Set-Cookie` values that expire a cookie of the app by name (protocol §12, "Expiry"). The
+ * middleware does not know the `Path` and `Domain` the cookie was set with, and a cookie with
+ * another path or domain is another cookie. So it expires the name for the host and for each
+ * parent domain, and for `/` and each prefix of the requested path. A browser ignores the ones
+ * that name a cookie it does not hold.
+ */
+export function expireCookie(name: string, where: { host: string; path: string }): string[] {
+  const values: string[] = [];
+  for (const domain of ["", ...domainsOf(where.host).map((value) => `; Domain=${value}`)]) {
+    for (const path of pathsOf(where.path))
+      values.push(`${name}=; Path=${path}${domain}; Max-Age=0`);
+  }
+  return values;
+}
+
+/** What the middleware reads of a `Set-Cookie` header. */
 export interface SetCookieParts {
   name: string;
   /** The host of the `Domain` attribute, normalised; absent without one. */
   domain?: string;
+  /** The last `Path` attribute, when it is a path; absent without one. */
+  path?: string;
 }
 
-/** Reads the name and domain of a `Set-Cookie` header value; `undefined` if it has no name. */
+/** Reads the name, domain and path of a `Set-Cookie` header value; `undefined` if it has no name. */
 export function parseSetCookie(value: string): SetCookieParts | undefined {
   const [pair = "", ...rest] = value.split(";");
   const at = pair.indexOf("=");
   if (at <= 0) return undefined;
   const name = pair.slice(0, at).trim();
   if (name === "") return undefined;
+  const parts: SetCookieParts = { name };
   for (const attribute of rest) {
     const [key = "", raw = ""] = attribute.split("=");
-    if (key.trim().toLowerCase() !== "domain") continue;
-    const domain = normalizeHost(raw.trim().replace(/^\./, ""));
-    if (domain !== undefined) return { name, domain };
+    const text = raw.trim();
+    if (key.trim().toLowerCase() === "domain") {
+      const domain = normalizeHost(text.replace(/^\./, ""));
+      if (domain !== undefined) parts.domain = domain;
+    }
+    if (key.trim().toLowerCase() === "path" && /^\/[\x21-\x3A\x3C-\x7E]*$/.test(text)) {
+      parts.path = text;
+    }
   }
-  return { name };
+  return parts;
+}
+
+/**
+ * The removal of a cookie as the middleware writes it itself (protocol §12, "Removing a
+ * cookie"): nothing of the app's value is passed on but the name, the `Path` and the `Domain`.
+ */
+export function removalCookie(parts: SetCookieParts, secure: boolean): string {
+  return `${parts.name}=; Max-Age=0${parts.path === undefined ? "" : `; Path=${parts.path}`}${
+    parts.domain === undefined ? "" : `; Domain=${parts.domain}`
+  }${secure ? "; Secure" : ""}`;
 }

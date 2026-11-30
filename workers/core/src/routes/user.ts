@@ -236,6 +236,7 @@ export function userRoutes(): Hono<CoreEnv> {
     const rendered = servePolicy(row, {
       jurisdiction: visit.jurisdiction,
       rights: settings.rightsSections,
+      deployment: settings.variables,
     });
     if (!rendered.ok) {
       throw new HttpProblem("conflict", {

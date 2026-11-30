@@ -2,6 +2,7 @@
  * The records the store hands out and takes in. Plain data: nothing here depends on the database
  * library, so the rest of core, and any other storage adapter, can use these types.
  */
+import type { RightsSectionSetting } from "@consentedge/schema";
 import type {
   AddedCategory,
   ChangeError,
@@ -174,6 +175,8 @@ export interface ReportFilter {
   /** Findings only: the kind and the decision. */
   kind?: string;
   decision?: string;
+  /** Findings only: where it was seen, e.g. `csp` for what browsers reported. */
+  source?: string;
   /** Most rows to return, newest first. Default 200, at most 1000. */
   limit?: number;
 }
@@ -220,15 +223,7 @@ export interface RequestFilter {
   limit?: number;
 }
 
-/** A rights section of the deployment: where it applies and what it says (protocol §4). */
-export interface RightsSectionSetting {
-  /** Jurisdiction selectors (`EU`, `DE`, `US-CA`); empty means everywhere. */
-  jurisdiction: string[];
-  /** The locale the text is written in; null fits every policy locale. */
-  locale: string | null;
-  /** The Markdown of the section. It may use template variables. */
-  markdown: string;
-}
+export type { RightsSectionSetting };
 
 /** Deployment settings and their value types. */
 export interface DeploymentSettings {

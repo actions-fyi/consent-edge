@@ -167,10 +167,11 @@ test("“Only required” grants nothing, and the visitor is not asked again", a
     "data-choice",
     "declined",
   );
-  // A page that cannot be served without a declined declaration offers the choice again
+  // A page whose route needs a declined declaration is served all the same, without the
+  // feature: nobody is asked twice for one policy version, and no page depends on consent
   // (protocol §12, "Validation before forwarding").
   await page.goto("/stats");
-  await expect(page).toHaveURL(ON_CONSENT_PAGE);
+  await expect(page).toHaveURL(`${SITE_ORIGIN}/stats`);
 });
 
 test("“Allow selected” with the keyboard grants the ticked boxes", async ({ page, context }) => {

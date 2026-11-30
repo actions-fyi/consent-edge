@@ -3,8 +3,28 @@
  * declaration its data belongs to, so the SDK knows what to delete without a callback.
  */
 import { computeGrant } from "@consentedge/schema";
-import type { Instance } from "./instance.ts";
+import { dependentsOf, type Instance } from "./instance.ts";
 import { subjectEvents } from "./state/events.ts";
+
+/**
+ * Erases what a withdrawal or an erasure of one declaration covers, for one subject: the data of
+ * the declaration and of every declaration that depends on it (`dependentsOf`), in every store.
+ * A store of a dependent declaration may hold values derived from the withdrawn one: a write
+ * admits them, and a D1 column keeps no label per row. The dependent declaration is no longer
+ * entitled either, so its data for the subject has no basis left.
+ */
+export async function eraseDeclaration(
+  inst: Instance,
+  subject: string,
+  declaration: string,
+): Promise<void> {
+  const covered = dependentsOf(inst, declaration);
+  for (const store of inst.stores) {
+    for (const id of covered) {
+      if (store.declarations.includes(id)) await store.erase(inst, subject, id);
+    }
+  }
+}
 
 /** What one run of {@link processDeletions} did. */
 export interface DeletionRun {
@@ -21,8 +41,8 @@ export interface DeletionRun {
  * withdrawn declaration is erased for the subject in every store. An order whose declaration the
  * party has allowed again since is dropped. A failed order stays pending and is tried again.
  *
- * Only the withdrawn declaration's own data goes. Data of a declaration that depends on it stays:
- * that declaration is no longer entitled, but it was not withdrawn.
+ * The data of every declaration that depends on the withdrawn one goes as well
+ * ({@link eraseDeclaration}).
  */
 export async function processDeletions(inst: Instance): Promise<DeletionRun> {
   await inst.ready();
@@ -57,11 +77,7 @@ export async function processDeletions(inst: Instance): Promise<DeletionRun> {
         run.superseded++;
         continue;
       }
-      for (const store of inst.stores) {
-        if (store.declarations.includes(order.declaration)) {
-          await store.erase(inst, order.subject, order.declaration);
-        }
-      }
+      await eraseDeclaration(inst, order.subject, order.declaration);
       await finish("done");
       run.done++;
     } catch (error) {

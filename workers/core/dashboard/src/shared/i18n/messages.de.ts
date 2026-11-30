@@ -319,6 +319,10 @@ export const de: Catalogue = {
     "Sie tritt sofort in Kraft und lässt sich danach nicht zurückziehen. Ein Fehler wird durch eine neue Fassung berichtigt.",
   "policy.approve_text":
     "Sie tritt am {when} in Kraft und lässt sich danach nicht zurückziehen. Ein Fehler wird durch eine neue Fassung berichtigt.",
+  "policy.take_back": "Freigabe zurücknehmen",
+  "policy.take_back_title": "Freigegeben, noch nicht in Kraft",
+  "policy.take_back_text":
+    "Diese Fassung ist freigegeben und wartet auf ihr Datum. Die Datenschutz-Kontaktperson kann die Freigabe zurücknehmen. Die Fassung ist dann abgelehnt und tritt nie in Kraft.",
   "policy.reject_title": "Diese Fassung ablehnen?",
   "policy.reject_text":
     "Sie tritt nie in Kraft. Die Fassung davor bleibt. Ein neuer Inhalt wird zu einer neuen Fassung.",
@@ -521,6 +525,8 @@ export const de: Catalogue = {
   "drift.kind.declaration_not_offered":
     "Braucht eine Deklaration, die keine freigegebene Fassung anbietet",
   "drift.kind.processed_missing": "Antwort sagte nicht, was sie verarbeitet hat",
+  "drift.kind.processed_invalid": "Antwort nannte etwas, das keine Deklaration ist",
+  "drift.kind.route_map_missing": "Die App liefert keine brauchbare Routenkarte",
   "findings.csp_text":
     "Was Browser gemeldet haben. Ein Verstoß, der einen Host nennt, ist auch ein Fund im ersten Reiter.",
   "findings.csp_none": "Keine Verstöße gemeldet.",
@@ -583,6 +589,8 @@ export const de: Catalogue = {
   "proof.failure.landing_outside_button": "Der Druck traf außerhalb der Schaltfläche",
   "proof.failure.press_outside_button": "Der Druck begann außerhalb der Schaltfläche",
   "proof.failure.end_reached_mismatch": "Der Lesenachweis folgt nicht aus der Aufzeichnung",
+  "proof.failure.page_mismatch":
+    "Eine Seite der Website ohne ihr Seiten-Token, oder eine Portalseite mit einem",
   "proof.failure.hash_mismatch": "Der Eintrag nennt einen anderen Nachweis",
   "proof.failure.button_mismatch":
     "Die Auswahl ist nicht das, was die gedrückte Schaltfläche bedeutet",

@@ -239,6 +239,10 @@ export const DRIFT_KINDS = [
   "declaration_not_offered",
   /** The response has no header of processed declarations. */
   "processed_missing",
+  /** The header of processed declarations has entries that are not declaration IDs. */
+  "processed_invalid",
+  /** The app serves no usable route map, so no request is validated before it is forwarded. */
+  "route_map_missing",
 ] as const;
 /** One of {@link DRIFT_KINDS}. */
 export type DriftKind = (typeof DRIFT_KINDS)[number];

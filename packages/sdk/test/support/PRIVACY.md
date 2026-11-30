@@ -75,6 +75,22 @@ We measure which pages are used.
 <!-- /consentedge:declaration -->
 
 <!-- consentedge:declaration
+id: reading-habits
+optional: true
+owner: person
+category: experience
+jurisdiction: EU, US-CA
+depends-on: performance-tracking
+data: usage.habits = store, use
+-->
+
+## Reading habits
+
+We work out from the page statistics what you read most, to order the newsletter for you.
+
+<!-- /consentedge:declaration -->
+
+<!-- consentedge:declaration
 id: team-directory
 optional: true
 owner: organisation

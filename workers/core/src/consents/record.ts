@@ -22,7 +22,7 @@ import type {
 } from "@consentedge/schema";
 import { HttpProblem } from "../http/problem.ts";
 import type { AppRecord, PolicyRow, Store } from "../store/index.ts";
-import { enqueueWebhook, type WebhookQueue } from "../webhooks/messages.ts";
+import { enqueueGatePoke, enqueueWebhook, type WebhookQueue } from "../webhooks/messages.ts";
 import { partyState } from "./state.ts";
 
 /** What recording a consent needs from its surroundings. */
@@ -146,6 +146,10 @@ export async function storeConsent(
 ): Promise<{ event: StoredEvent; status: "stored" | "duplicate" }> {
   const id = await eventId(submission.event);
   const stored = { ...submission.event, id } as StoredEvent;
+  // A record core already has is not stored again, and neither is its proof: a proof that an
+  // erasure removed does not come back because the same consent is sent once more.
+  const known = await context.store.subjectEvents(app.id, stored.subject);
+  if (known.some((event) => event.id === id)) return { event: stored, status: "duplicate" };
   const receivedAt = toTimestamp(context.now);
   await context.store.putProof({
     app: app.id,
@@ -173,6 +177,22 @@ export async function pokeApp(
 }
 
 /**
+ * Tells the middleware of the app's site that a subject's records changed without it. A poke
+ * that cannot be enqueued is dropped: the middleware finds the records at its next renewal.
+ */
+export async function pokeGate(
+  context: Pick<ConsentContext, "queue" | "origin">,
+  app: string,
+  subjects: string[],
+): Promise<void> {
+  try {
+    await enqueueGatePoke(context.queue, app, subjects, context.origin);
+  } catch {
+    // See above.
+  }
+}
+
+/**
  * Records a consent: checks the record, verifies receipt and proof, stores both and answers the
  * party's consent state with it (protocol §11, `POST /v1/apps/{app}/consents`). Idempotent by
  * the record's ID.
@@ -186,7 +206,11 @@ export async function recordConsent(
   await checkConsentRecord(context, app, submission.event, check.origin);
   await verifyEvidence(submission, check);
   const { event, status } = await storeConsent(context, app, submission);
-  if (status === "stored") await pokeApp(context, app.id, [event.subject]);
+  if (status === "stored") {
+    await pokeApp(context, app.id, [event.subject]);
+    // A consent given in the portal: the middleware did not record it and is told as well.
+    if (check.origin === "core") await pokeGate(context, app.id, [event.subject]);
+  }
   const { state } = await partyState(context.store, app, event.subject, context.now);
   return { id: event.id, status, state };
 }
