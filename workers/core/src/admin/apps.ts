@@ -1,20 +1,29 @@
 /**
- * Apps and the purposes the deployment enables (architecture: `apps`; protocol §8: "the
- * deployment has the purpose enabled").
+ * Sites and apps in the admin API (architecture: `apps`): where an app publishes its keys and
+ * listens, the origin of its middleware, the validity of a consent, the mode of the
+ * Content-Security-Policy, the regional rules, the template variables and the privacy contact.
  */
-import { AppSlugSchema, parsePurpose, PurposeIdSchema, toTimestamp } from "@consentedge/schema";
-import type { CiTrustRule } from "@consentedge/schema";
+import {
+  AppSlugSchema,
+  CSP_MODES,
+  DEFAULT_CONSENT_VALIDITY,
+  DurationSchema,
+  durationSeconds,
+  isDuration,
+  REGION_RULES,
+  REGION_SOURCE,
+  toTimestamp,
+} from "@consentedge/schema";
 import { Hono } from "hono";
 import * as v from "valibot";
+import { gateOrigin } from "../auth/app-token.ts";
 import { isAcceptableJwksUrl } from "../auth/jwks-cache.ts";
+import { forbidden } from "../auth/refusal.ts";
 import type { CoreEnv } from "../env.ts";
 import { HttpProblem } from "../http/problem.ts";
 import { jsonBody, parseInput } from "../http/validate.ts";
-import type { Store } from "../store/index.ts";
-import { enqueueWebhook } from "../webhooks/messages.ts";
-import type { PurposeView } from "./types.ts";
-
-export type { PurposeView } from "./types.ts";
+import { isContact, loadSettings, privacyContactOf } from "../policy/settings.ts";
+import { ContactSchema, VariablesSchema } from "./setup.ts";
 
 const acceptableUrl = v.pipe(
   v.string(),
@@ -22,108 +31,123 @@ const acceptableUrl = v.pipe(
   v.check(isAcceptableJwksUrl, "Expected an https URL"),
 );
 
+const ruleIds = new Set(REGION_RULES.map((rule) => rule.id));
+
 /**
- * Valibot schema for the body of `PUT /admin/api/apps/:app`: where the app publishes its keys,
- * the base URL of the endpoints it implements, and who may submit its manifests from CI.
+ * Valibot schema for the body of `PUT /admin/api/apps/:app`. Members left out get their
+ * defaults: no base URL, no middleware, a validity of one year, report-only, every regional
+ * rule consentedge ships, no variables of its own, the deployment's privacy contact.
  */
 export const AppSchema = v.strictObject({
+  /** Where the app publishes its keys (protocol §10). */
   jwksUrl: acceptableUrl,
+  /** Base URL of the endpoints the app implements (protocol §11). */
   baseUrl: v.exactOptional(v.nullable(acceptableUrl)),
-  ciTrust: v.exactOptional(
-    v.pipe(
-      v.array(
-        v.strictObject({
-          repository: v.pipe(v.string(), v.regex(/^[^/\s]+\/[^/\s]+$/, "Expected owner/name")),
-          ref: v.pipe(
-            v.string(),
-            v.regex(/^refs\/\S+$/, "Expected a full ref, e.g. refs/heads/main"),
-          ),
-          environment: v.exactOptional(v.pipe(v.string(), v.minLength(1), v.maxLength(255))),
-          // GitHub's numeric IDs: a name can be registered again by someone else, an ID cannot.
-          repositoryId: v.exactOptional(
-            v.pipe(v.string(), v.regex(/^\d{1,20}$/, "Expected an ID")),
-          ),
-          ownerId: v.exactOptional(v.pipe(v.string(), v.regex(/^\d{1,20}$/, "Expected an ID"))),
-        }),
+  /** The origin of the site the middleware stands on, e.g. `https://www.example` (§12). */
+  gateOrigin: v.exactOptional(
+    v.nullable(
+      v.pipe(
+        v.string(),
+        v.maxLength(300),
+        v.check((value) => gateOrigin(value) !== null, "Expected an https origin without a path"),
       ),
-      v.maxLength(20),
     ),
   ),
+  /** How long a consent lasts: an ISO 8601 duration of at least one day (protocol §7). */
+  validity: v.exactOptional(
+    v.pipe(
+      DurationSchema,
+      v.check(
+        (value) => isDuration(value) && durationSeconds(value) >= 86_400,
+        "Expected at least one day",
+      ),
+    ),
+  ),
+  cspMode: v.exactOptional(v.picklist(CSP_MODES)),
+  /** The IDs of the regional rules chosen for the site; null for all (protocol §8). */
+  regionRules: v.exactOptional(
+    v.nullable(
+      v.pipe(
+        v.array(
+          v.pipe(
+            v.string(),
+            v.check((id) => ruleIds.has(id), "Not a regional rule"),
+          ),
+        ),
+        v.maxLength(REGION_RULES.length),
+        v.check((ids) => new Set(ids).size === ids.length, "Must be distinct"),
+      ),
+    ),
+  ),
+  variables: v.exactOptional(VariablesSchema),
+  privacyContact: v.exactOptional(v.nullable(ContactSchema)),
 });
 
-type TrustRuleInput = NonNullable<v.InferOutput<typeof AppSchema>["ciTrust"]>[number];
-
-/** A validated trust rule without members that are `undefined`. */
-function toTrustRule(rule: TrustRuleInput): CiTrustRule {
-  const trust: CiTrustRule = { repository: rule.repository, ref: rule.ref };
-  if (rule.environment !== undefined) trust.environment = rule.environment;
-  if (rule.repositoryId !== undefined) trust.repositoryId = rule.repositoryId;
-  if (rule.ownerId !== undefined) trust.ownerId = rule.ownerId;
-  return trust;
+function same(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
-const PurposeSettingSchema = v.strictObject({ purpose: PurposeIdSchema, enabled: v.boolean() });
-
-/** The purposes of the published manifests of the given apps, with their settings. */
-export async function purposeViews(store: Store, apps: readonly string[]): Promise<PurposeView[]> {
-  const views: PurposeView[] = [];
-  for (const app of apps) {
-    const record = await store.getPublishedManifest(app);
-    if (!record) continue;
-    const settings = new Map(
-      (await store.purposeSettings(record.manifest.purposes.map((p) => p.id))).map((s) => [
-        s.purpose,
-        s,
-      ]),
-    );
-    for (const purpose of record.manifest.purposes) {
-      const setting = settings.get(purpose.id);
-      views.push({
-        app,
-        purpose: purpose.id,
-        instrument: purpose.instrument,
-        class: purpose.class,
-        owner: purpose.owner,
-        optional: purpose.optional,
-        revision: purpose.revision,
-        enabled: setting?.enabled ?? false,
-        updatedAt: setting?.updatedAt ?? null,
-      });
-    }
-  }
-  return views;
-}
-
-/** Apps (list, read, create or replace, remove) and purpose settings. */
+/** Sites and apps (list, read, create or replace, remove) and the regional rules to choose from. */
 export function appAdminRoutes(): Hono<CoreEnv> {
   const routes = new Hono<CoreEnv>();
 
   routes.get("/apps", async (c) => c.json({ apps: await c.var.store.listApps() }));
 
   routes.get("/apps/:app", async (c) => {
-    const app = await c.var.store.getApp(c.req.param("app"));
+    const { store } = c.var;
+    const app = await store.getApp(c.req.param("app"));
     if (!app) throw new HttpProblem("not_found", { detail: "No such app." });
-    const manifest = await c.var.store.getPublishedManifest(app.id);
+    const [inForce, latest, settings] = await Promise.all([
+      store.policyInForce(app.id),
+      store.latestPolicy(app.id),
+      loadSettings(store),
+    ]);
     return c.json({
       app,
-      manifest: manifest ? { hash: manifest.hash, publishedAt: manifest.publishedAt } : null,
+      /** The contact who decides on the app's versions: the app's own or the deployment's. */
+      privacyContact: privacyContactOf(settings, app),
+      policy: {
+        inForce: inForce?.version.number ?? null,
+        pending: latest?.version.state === "pending" ? latest.version.number : null,
+        latest: latest?.version.number ?? null,
+      },
     });
   });
 
   routes.put("/apps/:app", async (c) => {
     const id = parseInput(AppSlugSchema, c.req.param("app"), "app slug");
     const input = parseInput(AppSchema, await jsonBody(c), "app");
-    const existed = (await c.var.store.getApp(id)) !== null;
-    const app = await c.var.store.putApp(
-      {
-        id,
-        jwksUrl: input.jwksUrl,
-        baseUrl: input.baseUrl ?? null,
-        ciTrust: (input.ciTrust ?? []).map(toTrustRule),
-      },
-      toTimestamp(c.var.deps.now()),
-    );
-    return c.json({ app }, existed ? 200 : 201);
+    const { store, admin } = c.var;
+    const existing = await store.getApp(id);
+    const next = {
+      id,
+      jwksUrl: input.jwksUrl,
+      baseUrl: input.baseUrl ?? null,
+      gateOrigin:
+        input.gateOrigin === undefined || input.gateOrigin === null
+          ? null
+          : gateOrigin(input.gateOrigin),
+      validity: input.validity ?? DEFAULT_CONSENT_VALIDITY,
+      cspMode: input.cspMode ?? "report-only",
+      regionRules: input.regionRules ?? null,
+      variables: input.variables ?? {},
+      privacyContact: input.privacyContact ?? null,
+    };
+    // What decides who approves, and what approved versions say, is the privacy contact's to
+    // change once one is named: the contact of the app, and its variable values.
+    const settings = await loadSettings(store);
+    const contact = privacyContactOf(settings, existing);
+    const changesApproval =
+      !same(next.privacyContact, existing?.privacyContact ?? null) ||
+      !same(next.variables, existing?.variables ?? {});
+    if (contact !== null && changesApproval && !isContact(contact, admin)) {
+      throw forbidden(
+        "not_privacy_contact",
+        "Only the privacy contact changes an app's privacy contact and template variables.",
+      );
+    }
+    const app = await store.putApp(next, toTimestamp(c.var.deps.now()));
+    return c.json({ app }, existing ? 200 : 201);
   });
 
   // An app with records keeps its registration: whoever registered the slug again, with another
@@ -142,36 +166,9 @@ export function appAdminRoutes(): Hono<CoreEnv> {
     return c.body(null, 204);
   });
 
-  routes.get("/purposes", async (c) => {
-    const app = c.req.query("app");
-    const apps = app === undefined ? (await c.var.store.listApps()).map((a) => a.id) : [app];
-    return c.json({ purposes: await purposeViews(c.var.store, apps) });
-  });
-
-  routes.put("/purposes", async (c) => {
-    const input = parseInput(PurposeSettingSchema, await jsonBody(c), "purpose setting");
-    const now = toTimestamp(c.var.deps.now());
-    await c.var.store.setPurposeEnabled(input.purpose, input.enabled, now);
-    // The app decides from its own copy of the deployment's switches: tell it to fetch them
-    // now, so that a purpose switched off stops there too. A poke that is lost is caught up by
-    // the app's next scheduled sync.
-    const owner = parsePurpose(input.purpose);
-    const apps =
-      owner && !owner.catalogue ? [owner.app] : (await c.var.store.listApps()).map((app) => app.id);
-    for (const app of apps) {
-      try {
-        await enqueueWebhook(
-          c.env.WEBHOOK_QUEUE,
-          app,
-          { type: "sync.poke", subjects: [] },
-          c.var.config.origin,
-        );
-      } catch {
-        // The setting is stored; the app's scheduled sync brings it.
-      }
-    }
-    return c.json({ purpose: input.purpose, enabled: input.enabled, updatedAt: now });
-  });
+  // The regional rules a site chooses from, with their review data (protocol §8), and where
+  // they were generated from.
+  routes.get("/region-rules", (c) => c.json({ source: REGION_SOURCE, rules: REGION_RULES }));
 
   return routes;
 }

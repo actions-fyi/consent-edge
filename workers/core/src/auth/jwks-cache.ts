@@ -1,5 +1,5 @@
 /**
- * Loading app key sets with caching (protocol §9: "Core is configured with the app's JWKS URL").
+ * Loading app key sets with caching (protocol §10: "Core is configured with the app's JWKS URL").
  *
  * Two layers: a map in the isolate, and KV for other isolates. KV holds public keys only and is a
  * cache: losing it costs one request to the app.

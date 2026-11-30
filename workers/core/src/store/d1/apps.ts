@@ -1,7 +1,7 @@
 /**
  * Apps in D1 (architecture: `apps`).
  */
-import type { CiTrustRule } from "@consentedge/schema";
+import type { CspMode } from "@consentedge/schema";
 import { asc, eq, sql } from "drizzle-orm";
 import { apps } from "../schema.ts";
 import type { AppStore } from "../store.ts";
@@ -13,7 +13,12 @@ function toRecord(row: typeof apps.$inferSelect): AppRecord {
     id: row.id,
     jwksUrl: row.jwksUrl,
     baseUrl: row.baseUrl,
-    ciTrust: JSON.parse(row.ciTrust) as CiTrustRule[],
+    gateOrigin: row.gateOrigin,
+    validity: row.validity,
+    cspMode: row.cspMode as CspMode,
+    regionRules: row.regionRules === null ? null : (JSON.parse(row.regionRules) as string[]),
+    variables: JSON.parse(row.variables) as Record<string, string>,
+    privacyContact: row.privacyContact,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -36,7 +41,15 @@ export function appStore(db: Db): AppStore {
       const values = {
         jwksUrl: app.jwksUrl,
         baseUrl: app.baseUrl ?? null,
-        ciTrust: JSON.stringify(app.ciTrust ?? []),
+        gateOrigin: app.gateOrigin ?? null,
+        validity: app.validity ?? "P1Y",
+        cspMode: app.cspMode ?? "report-only",
+        regionRules:
+          app.regionRules === undefined || app.regionRules === null
+            ? null
+            : JSON.stringify(app.regionRules),
+        variables: JSON.stringify(app.variables ?? {}),
+        privacyContact: app.privacyContact ?? null,
         updatedAt: now,
       };
       const row = await db
@@ -57,7 +70,7 @@ export function appStore(db: Db): AppStore {
       const row = await db.get<{ found: number }>(sql`
         SELECT EXISTS (SELECT 1 FROM events WHERE app = ${id})
             OR EXISTS (SELECT 1 FROM requests WHERE app = ${id})
-            OR EXISTS (SELECT 1 FROM manifests WHERE app = ${id}) AS found`);
+            OR EXISTS (SELECT 1 FROM policies WHERE app = ${id}) AS found`);
       return row?.found === 1;
     },
   };

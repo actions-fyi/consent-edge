@@ -1,82 +1,86 @@
 /**
- * What the user API answers, as plain data: the shapes the user dashboard reads. Nothing here
+ * What the user API answers, as plain data: the shapes the privacy portal reads. Nothing here
  * touches a binding.
  */
-import type { Hash, Prompt, PurposeDecision } from "@consentedge/schema";
+import type {
+  CategoryView,
+  ConsentState,
+  DeclarationView,
+  Jurisdiction,
+  PolicyVersionState,
+  PolicyView,
+  Tier,
+} from "@consentedge/schema";
 
-/** The locale and region a user asked for; both optional. */
-export interface Variant {
-  locale?: string | undefined;
-  region?: string | undefined;
-}
+export type { RequestView } from "../requests/types.ts";
 
-/** A section as a user reads it. */
-export interface SectionView {
-  hash: Hash;
-  text: string;
-}
-
-/** Why a session may not decide on a purpose; null when it may. */
-export type ChoiceRefusal =
-  | "not_consent"
-  | "missing_authority"
-  | "device_subject"
-  | "not_the_data_subject"
-  | "organisation_required"
-  | null;
-
-/** Why a session may not object to a purpose; null when it may. */
-export type ObjectionRefusal =
-  | "not_objectable"
-  | "missing_authority"
-  | "device_subject"
-  | "not_the_data_subject"
-  | "organisation_required"
-  | "already_objected"
-  | null;
-
-/** One purpose as the user dashboard shows it. */
-export interface ChoiceView {
-  purpose: string;
-  instrument: string;
-  class: string;
-  owner: string;
-  optional: boolean;
-  revision: number;
-  /** Whether the deployment has the purpose enabled. */
-  enabled: boolean;
-  /** The entitlement decision for the session's subject. */
-  entitled: boolean;
-  reason: PurposeDecision["reason"];
-  /** Whose condition failed when the purpose is not entitled; null otherwise. */
-  party: "subject" | "organisation" | null;
-  /** The document the purpose's instrument rests on (`terms` for a contract); null if none. */
-  document: string | null;
-  /** The subject's grant: its state, the revision it was given for, and when. Null if none. */
-  grant: { state: string; revision: number; occurredAt: string } | null;
-  /** Whether this session may grant or withdraw, and if not, why. */
-  canChange: boolean;
-  refusal: ChoiceRefusal;
-  /**
-   * Whether this session may object to the purpose (`legitimate_interest` and `source_terms`
-   * only), and if not, why.
-   */
-  canObject: boolean;
-  objectionRefusal: ObjectionRefusal;
-  /** What the purpose does: data items with operations, recipients, retention. */
-  data: Record<string, string[]>;
-  recipients: string[];
-  retention: string | null;
-  /** The purpose's published text; null if no version in force contains it. */
-  section: SectionView | null;
-}
-
-/** The response of `GET /user/api/choices`. */
-export interface ChoicesView {
+/** What `POST /user/api/session` and `GET /user/api/session` answer. */
+export interface SessionView {
+  app: string;
+  /** The person acting, and the party the session is for. */
+  actor: string;
   subject: string;
-  org?: string;
-  manifest: string | null;
-  purposes: ChoiceView[];
-  prompts: Prompt[];
-  evaluatedAt: string;
+  authority: string[];
+  expiresAt: string;
+  /** The session token; only when the session is opened. */
+  token?: string;
+}
+
+/** One declaration as the portal lists it. */
+export interface ChoiceDeclaration extends DeclarationView {
+  /**
+   * False for required declarations and for declarations the party's kind cannot consent to.
+   * Whether the session may change anything at all is `ChoicesView.mayConsent`.
+   */
+  canChoose: boolean;
+}
+
+/** What `GET /user/api/choices` answers. */
+export interface ChoicesView {
+  app: string;
+  /** The party the choices are for, and the person acting. */
+  subject: string;
+  actor: string;
+  /** Whether the session may grant and withdraw for the party. */
+  mayConsent: boolean;
+  jurisdiction: Jurisdiction;
+  /** Whether the request carried the Global Privacy Control signal. */
+  gpc: boolean;
+  /** The version in force; null when none is. */
+  policy: { number: number; locale: string; effectiveAt: string | null } | null;
+  state: ConsentState;
+  /**
+   * The declarations that apply in the jurisdiction, grouped by category, each with the Markdown
+   * of its block, the party's `choice` and `gpcRefused`. A declaration the signal refuses can
+   * still be granted here.
+   */
+  categories: (Omit<CategoryView, "declarations"> & { declarations: ChoiceDeclaration[] })[];
+  /** The variables the version lacks a value for, if it cannot be rendered. Normally empty. */
+  missing: string[];
+}
+
+/** What `GET /user/api/versions` answers. */
+export interface VersionsView {
+  /** The version the party answered last, and when; null if it never did. */
+  answered: ConsentState["answered"];
+  /** The versions that are or were in force, newest first. */
+  versions: {
+    number: number;
+    state: PolicyVersionState;
+    locale: string;
+    tier: Tier;
+    effectiveAt: string | null;
+    inForceAt: string | null;
+    supersededAt: string | null;
+  }[];
+}
+
+/** What `GET /user/api/versions/:number` answers: the version as served to this visitor. */
+export interface VersionView {
+  number: number;
+  state: PolicyVersionState;
+  effectiveAt: string | null;
+  /** The policy as Markdown. Treat it as untrusted when turning it into HTML. */
+  markdown: string;
+  view: PolicyView;
 }

@@ -1,17 +1,24 @@
 /**
- * Records in the admin API: event search, a subject's export, requests with their deadlines,
- * verification of the log, and the record of processing activities (scope: "Admin dashboard:
- * setup, approvals, records, export"; legal rules R1, R2).
+ * Records in the admin API: event search, a party's consent state and export, inspection of a
+ * stored proof of consent, requests with their deadlines, verification of the log, and the
+ * record of processing activities.
  */
 import {
+  AuthError,
+  decodeTrace,
+  DeclarationIdSchema,
   EVENT_TYPES,
-  PurposeIdSchema,
+  HashSchema,
+  landingWithinButton,
   REQUEST_STATUSES,
   RequestIdSchema,
   subjectApp,
   SubjectSchema,
   TimestampSchema,
   toTimestamp,
+  verifyConsentProof,
+  verifyConsentReceipt,
+  verifyProof,
 } from "@consentedge/schema";
 import { Hono } from "hono";
 import * as v from "valibot";
@@ -20,10 +27,15 @@ import { checkArchive } from "../archive/archive.ts";
 import type { CoreEnv } from "../env.ts";
 import { HttpProblem } from "../http/problem.ts";
 import { parseInput } from "../http/validate.ts";
+import { withGateKeys } from "../auth/app-token.ts";
+import { publicKeys } from "../auth/signing-key.ts";
+import { partyState } from "../consents/state.ts";
 import { loadSettings } from "../policy/settings.ts";
 import { applyStatus, viewRequest } from "../requests/service.ts";
+import { appOf } from "../routes/policy.ts";
 import { enqueueDispatch } from "../webhooks/messages.ts";
-import { activitiesOf, controllerOf, type Ropa } from "./ropa.ts";
+import { activitiesOf, type Ropa } from "./ropa.ts";
+import type { ProofInspection } from "./types.ts";
 
 const count = (max: number) =>
   v.pipe(v.string(), v.regex(/^\d{1,9}$/), v.transform(Number), v.maxValue(max));
@@ -31,7 +43,8 @@ const count = (max: number) =>
 const EventQuerySchema = v.object({
   app: v.exactOptional(v.string()),
   subject: v.exactOptional(SubjectSchema),
-  purpose: v.exactOptional(PurposeIdSchema),
+  /** Events that name this declaration: offered, withdrawn, carried or erased. */
+  declaration: v.exactOptional(DeclarationIdSchema),
   type: v.exactOptional(v.picklist(EVENT_TYPES)),
   from: v.exactOptional(TimestampSchema),
   to: v.exactOptional(TimestampSchema),
@@ -59,7 +72,10 @@ const VerifyQuerySchema = v.object({
   archive: v.exactOptional(v.picklist(["deep"])),
 });
 
-/** Record search, export, requests, log verification and the record of processing activities. */
+/**
+ * Record search, state, export, proof inspection, requests, log verification and the record of
+ * processing activities.
+ */
 export function recordAdminRoutes(): Hono<CoreEnv> {
   const routes = new Hono<CoreEnv>();
 
@@ -82,23 +98,88 @@ export function recordAdminRoutes(): Hono<CoreEnv> {
       });
     }
     const { store } = c.var;
-    const [events, grants, digest, requests] = await Promise.all([
-      store.subjectEvents(app, query.subject),
-      store.getGrants(app, query.subject),
-      store.subjectDigest(app, query.subject),
+    const record = await store.getApp(app);
+    if (!record) throw new HttpProblem("not_found", { detail: "No such app." });
+    const [party, requests] = await Promise.all([
+      partyState(store, record, query.subject, c.var.deps.now()),
       store.listRequests({ app, subject: query.subject, limit: 500 }),
     ]);
+    const { events, state } = party;
+    const proofs = await store.proofsOf(
+      app,
+      events.filter((event) => event.type === "consent").map((event) => event.id),
+    );
     c.header("content-disposition", 'attachment; filename="consentedge-records.json"');
     c.header("cache-control", "no-store");
     return c.json({
       subject: query.subject,
       app,
       exportedAt: toTimestamp(c.var.deps.now()),
-      digest,
+      // The consent state against the version in force, with the subject digest.
+      state,
       events,
-      grants,
+      // The consent records whose proof of consent core holds.
+      proofs: [...proofs].toSorted(),
       requests,
     });
+  });
+
+  // A stored proof of consent, verified again: the decoded trace, the pressed button with its
+  // text and boundaries, the landing point, and the proof of read (protocol §7).
+  routes.get("/apps/:app/consents/:id", async (c) => {
+    const app = await appOf(c);
+    const id = parseInput(HashSchema, c.req.param("id"), "record ID");
+    const { store } = c.var;
+    const stored = await store.getProof(app.id, id);
+    if (!stored) throw new HttpProblem("not_found", { detail: "No such proof." });
+    const event =
+      (await store.subjectEvents(app.id, stored.subject)).find((entry) => entry.id === id) ?? null;
+    const { proof } = stored;
+    const verification =
+      event?.type === "consent" ? await verifyConsentProof(event, proof) : verifyProof(proof);
+    const signer = event?.origin === "core" ? "core" : "gate";
+    const receipt: ProofInspection["receipt"] = { verified: false, signer };
+    if (event) {
+      try {
+        if (signer === "core") {
+          await verifyConsentReceipt(
+            stored.receipt,
+            event,
+            { keys: await publicKeys(c.env) },
+            { issuer: c.var.config.origin },
+          );
+        } else {
+          await withGateKeys(c, app, (keys) =>
+            verifyConsentReceipt(stored.receipt, event, keys, { issuer: app.gateOrigin ?? "" }),
+          );
+        }
+        receipt.verified = true;
+      } catch (error) {
+        if (!(error instanceof AuthError)) throw error;
+        receipt.reason = error.code;
+      }
+    } else {
+      receipt.reason = "request_mismatch";
+    }
+    const inspection: ProofInspection = {
+      id,
+      event,
+      proof,
+      verification: verification.ok ? { ok: true } : { ok: false, failures: verification.failures },
+      receipt,
+      trace: decodeTrace(proof.trace) ?? [],
+      button: proof.button,
+      landing: proof.landing,
+      landingWithinButton:
+        proof.landing === null ? null : landingWithinButton(proof.button.rect, proof.landing),
+      read: {
+        endReached: proof.endReached,
+        policyEnd: proof.policyEnd,
+        maxScrollY: proof.summary.maxScrollY,
+        viewportHeight: proof.viewport.height,
+      },
+    };
+    return c.json(inspection);
   });
 
   routes.get("/requests", async (c) => {
@@ -155,7 +236,6 @@ export function recordAdminRoutes(): Hono<CoreEnv> {
         store: c.var.store,
         queue: c.env.WEBHOOK_QUEUE,
         now,
-        skewWindowMs: c.var.config.skewWindowMs,
         origin: c.var.config.origin,
       },
       request,
@@ -186,17 +266,17 @@ export function recordAdminRoutes(): Hono<CoreEnv> {
     const settings = await loadSettings(store);
     const ropa: Ropa = {
       generatedAt: toTimestamp(c.var.deps.now()),
-      controller: controllerOf(settings.variables),
       privacyContact: settings.privacyContact,
-      manifests: [],
+      variables: settings.variables,
+      policies: [],
       activities: [],
     };
     for (const app of apps) {
-      const record = await store.getPublishedManifest(app.id);
-      if (!record) continue;
-      const enabled = await store.enabledPurposes(record.manifest.purposes.map((p) => p.id));
-      ropa.manifests.push({ app: app.id, hash: record.hash, publishedAt: record.publishedAt });
-      ropa.activities.push(...activitiesOf(record.manifest, enabled));
+      const inForce = await store.policyInForce(app.id);
+      if (!inForce) continue;
+      const { number, root, effectiveAt } = inForce.version;
+      ropa.policies.push({ app: app.id, number, root, effectiveAt });
+      ropa.activities.push(...activitiesOf(inForce));
     }
     return c.json(ropa);
   });

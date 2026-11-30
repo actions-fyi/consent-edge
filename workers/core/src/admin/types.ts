@@ -2,17 +2,18 @@
  * What the admin API answers, as plain data: the shapes the admin dashboard reads. Nothing here
  * touches a binding.
  */
-import type { CheckpointCheck } from "../log/checkpoint-types.ts";
-import type { Hash, TierReason } from "@consentedge/schema";
+import type {
+  ConsentProof,
+  PolicyVersion,
+  ProofFailure,
+  StoredEvent,
+  TraceSample,
+} from "@consentedge/schema";
 import type { ArchiveCheck } from "../archive/types.ts";
 import type { LogAnchor } from "../log/chain.ts";
-import type { Settings } from "../policy/types.ts";
-import type {
-  LogVerification,
-  PlacementRecord,
-  PolicyVersionRow,
-  SectionRecord,
-} from "../store/types.ts";
+import type { CheckpointCheck } from "../log/checkpoint-types.ts";
+import type { Settings } from "../policy/settings.ts";
+import type { LogVerification, StoredComparison } from "../store/types.ts";
 
 /** One line of the setup status. */
 export interface SetupCheck {
@@ -31,60 +32,81 @@ export interface SetupStatus {
   missing: string[];
   checks: SetupCheck[];
   settings: Settings;
-  /** Who is asking, and whether they are the privacy contact. */
+  /** Who is asking, and whether they are the deployment's privacy contact. */
   identity: string;
   isPrivacyContact: boolean;
 }
 
-/** A purpose of a published manifest with the deployment's setting. */
-export interface PurposeView {
-  app: string;
-  purpose: string;
-  instrument: string;
-  class: string;
-  owner: string;
-  optional: boolean;
-  revision: number;
-  enabled: boolean;
-  /** When the setting was last changed; null if the purpose has none. */
-  updatedAt: string | null;
+/** A policy version in a list: without its text. */
+export interface PolicyVersionSummary {
+  version: PolicyVersion;
+  /** What the comparison found: the reasons of the tier, rule violations, who is asked again. */
+  comparison: StoredComparison;
+  approvedBy: string | null;
+  inForceAt: string | null;
+  rejectedAt: string | null;
+  rejectedBy: string | null;
+  supersededAt: string | null;
 }
 
-/** A placement with its text and the template variables the text uses. */
-export interface PlacementView extends PlacementRecord {
-  text: string;
-  variables: string[];
-}
-
-/** A section as a policy version lists it. */
-export type VersionSection = Pick<SectionRecord, "hash" | "text" | "owner" | "source">;
-
-/** The version a policy version replaces, with its texts: what a reviewer compares against. */
-export interface PreviousVersion {
-  id: Hash;
-  effectiveAt: string;
-  publishedAt: string | null;
-  sections: VersionSection[];
-}
-
-/** A policy version with the texts it lists. */
-export interface PolicyVersionDetail extends PolicyVersionRow {
-  /** The section texts in document order. */
-  sections: VersionSection[];
-  /** The manifest the version was created from: commit and tiers of the submission. */
-  manifestInfo: { commit: string; tier: string | null; minimumTier: string | null } | null;
+/** A policy version with everything a reviewer needs to decide on it. */
+export interface PolicyVersionDetail extends PolicyVersionSummary {
+  /** The `PRIVACY.md` of the version. */
+  content: string;
   /**
-   * The published version of the same document, locale and region that this one replaces: for a
-   * version that is not published yet, the newest published one; for a published version, the
-   * one before it. Null for a document's first version.
+   * The version this one is compared with for the diff: the one in force now, or for a version
+   * that is or was in force, the one it was compared with when it was created. Null for a first
+   * version.
    */
-  previous: PreviousVersion | null;
+  previous: { number: number; content: string } | null;
   /**
-   * Why the change has its tier (protocol §4): the declarations of this version's manifest
-   * compared with those of the manifest behind `previous`, or with nothing for a first version.
-   * Empty when both versions come from the same manifest (only deployer sections changed).
+   * The comparison against the version in force now (protocol §5). For a pending version it is
+   * what approval checks; it can differ from `comparison`, which was made when the content was
+   * first seen. Null for a version that is no longer pending.
    */
-  reasons: TierReason[];
+  current: StoredComparison | null;
+  variables: {
+    /** The variables an approval must give a value for, sorted. */
+    required: string[];
+    /** The values the settings would fill in: the deployment's, overridden by the app's. */
+    values: Record<string, string>;
+    /** The required variables the settings have no value for. */
+    missing: string[];
+  };
+  /** Whether the administrator asking is the privacy contact of the app. */
+  mayDecide: boolean;
+}
+
+/** What `GET /admin/api/apps/:app/consents/:id` answers: a stored proof, verified again. */
+export interface ProofInspection {
+  id: string;
+  /** The consent record the proof belongs to; null if the log no longer has it. */
+  event: StoredEvent | null;
+  proof: ConsentProof;
+  /** Whether the proof verifies now, against the record (protocol §7, "Verification"). */
+  verification: { ok: true } | { ok: false; failures: (ProofFailure | string)[] };
+  receipt: {
+    /** Whether the receipt's signature verifies against the signer's current key set. */
+    verified: boolean;
+    /** Why not, when it does not: a code of the protocol's verification failures. */
+    reason?: string;
+    /** `gate` for the middleware of the site, `core` for the privacy portal. */
+    signer: "gate" | "core";
+  };
+  /** The interaction, decoded: one entry per sample with its time since the page was shown. */
+  trace: TraceSample[];
+  /** The pressed button with its text and its boundaries in the page. */
+  button: ConsentProof["button"];
+  /** Where the click or touch landed, and whether that is within the button. */
+  landing: ConsentProof["landing"];
+  landingWithinButton: boolean | null;
+  /** Proof of read: where the policy ended, how far the page was scrolled, the viewport. */
+  read: {
+    endReached: boolean;
+    policyEnd: number | null;
+    maxScrollY: number;
+    viewportHeight: number;
+  };
 }
 
 /** The response of `GET /admin/api/log/verify`. */

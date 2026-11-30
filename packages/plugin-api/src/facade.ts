@@ -2,7 +2,6 @@
  * What a plugin is given to work with. Plugins receive scoped facades, never raw bindings: a
  * plugin cannot reach the database, another plugin's cache entries or core's signing key.
  */
-import type { FetchLike } from "@consentedge/schema";
 
 /** A key-value cache scoped to one plugin. Not a store of records: entries may vanish. */
 export interface PluginCache {
@@ -12,6 +11,12 @@ export interface PluginCache {
   delete(key: string): Promise<void>;
 }
 
+/** Outbound HTTP as a plugin gets it: a request with a method, headers and a text body. */
+export type PluginFetch = (
+  url: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
+) => Promise<Response>;
+
 /** What every plugin function receives. */
 export interface PluginContext<Config = unknown> {
   /** The plugin's configuration, parsed with its `configSchema`. */
@@ -19,7 +24,7 @@ export interface PluginContext<Config = unknown> {
   /** Now, in milliseconds since the epoch. */
   now(): number;
   /** Outbound HTTP. The deployment's network settings decide what is reachable. */
-  readonly fetch: FetchLike;
+  readonly fetch: PluginFetch;
   /** The plugin's own cache. */
   readonly cache: PluginCache;
 }
@@ -32,8 +37,10 @@ export interface DeploymentFacts {
   adminSignInConfigured: boolean;
   /** Registered apps. */
   apps: number;
-  /** Published policy versions across apps. */
-  publishedPolicyVersions: number;
+  /** Apps with a policy version in force. */
+  policiesInForce: number;
+  /** Policy versions that await the privacy contact's decision. */
+  pendingPolicyVersions: number;
   /** Result of verifying the start of the hash-chained log. */
   log: { ok: boolean; checked: number; complete: boolean };
   /** The archive index checked against the live log. */

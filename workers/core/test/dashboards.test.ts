@@ -1,38 +1,13 @@
 /**
- * The dashboards as core serves them, and the parts of the two APIs that exist for them: what a
- * reviewer compares a policy version with, and the refusal of a consent that would not count.
+ * The dashboards as core serves them: static files under their own paths, with their security
+ * headers. The APIs they talk to are tested in `admin.test.ts` and `user.test.ts`.
  */
 import { createExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, expect, test } from "vitest";
-import type { PolicyVersionDetail } from "../src/admin/types.ts";
 import { createApp } from "../src/app.ts";
 import { DASHBOARD_CSP } from "../src/routes/dashboards.ts";
-import type { ChoicesView } from "../src/user/types.ts";
-import {
-  call,
-  callAdmin,
-  callUser,
-  clearRecords,
-  identityToken,
-  type Identity,
-} from "./support/harness.ts";
-import {
-  registerFullApp,
-  release,
-  setUp,
-  submission,
-  submit,
-  type Declared,
-} from "./support/policy.ts";
-
-const APP = "app-admin";
-const U1: Identity = { app: APP, user: "u1" };
-const DECLARED: Declared[] = [
-  { name: "newsletter", instrument: "consent", text: "We send news." },
-  { name: "account", instrument: "contract", text: "We run your account." },
-];
-
+import { call, callAdmin, clearRecords } from "./support/harness.ts";
 /** Calls a configured copy of the app, with the real bindings. */
 async function fetchWith(
   variables: Partial<Env>,
@@ -44,20 +19,6 @@ async function fetchWith(
     { ...env, ...variables },
     createExecutionContext(),
   );
-}
-
-/** Opens a user session on an app with a clock of its own. */
-async function sessionAt(app: ReturnType<typeof createApp>, identity: Identity): Promise<string> {
-  const response = await app.fetch(
-    new Request("https://core.example/user/api/session", {
-      method: "POST",
-      headers: { authorization: `Bearer ${await identityToken(identity)}` },
-    }),
-    env,
-    createExecutionContext(),
-  );
-  expect(response.status).toBe(201);
-  return ((await response.json()) as { token: string }).token;
 }
 
 beforeEach(async () => {
@@ -153,100 +114,3 @@ test("with an admin hostname, the admin dashboard exists on that hostname only",
 });
 
 // --- What a reviewer compares with ---------------------------------------------------------------
-
-test("a policy version comes with the version it replaces and the reasons for its tier", async () => {
-  await setUp();
-  await registerFullApp(APP);
-  const first = await release(APP, await submission(APP, DECLARED, "additive"));
-  const firstNotice = first.policyVersions.find((v) => v.version.document === "privacy_notice");
-  const initial = await callAdmin<{ policyVersion: PolicyVersionDetail }>(
-    `/policy-versions/${encodeURIComponent(firstNotice?.id ?? "")}`,
-  );
-  // A first version replaces nothing; every purpose is new.
-  expect(initial.body.policyVersion.previous).toBeNull();
-  expect(initial.body.policyVersion.reasons.map((reason) => reason.code)).toEqual([
-    "purpose_added",
-    "purpose_added",
-  ]);
-
-  const changed: Declared[] = [
-    { name: "newsletter", instrument: "consent", text: "We send news and offers." },
-    { name: "account", instrument: "contract", text: "We run your account." },
-  ];
-  const second = await submit(
-    APP,
-    await submission(APP, changed, "editorial", { commit: "aa11bb2" }),
-  );
-  expect(second.status).toBe(201);
-  const pending = second.body.policyVersions.find((v) => v.version.document === "privacy_notice");
-  const detail = await callAdmin<{ policyVersion: PolicyVersionDetail }>(
-    `/policy-versions/${encodeURIComponent(pending?.id ?? "")}`,
-  );
-  const version = detail.body.policyVersion;
-  expect(version.state).toBe("pending");
-  expect(version.previous?.id).toBe(firstNotice?.id);
-  expect(version.previous?.publishedAt).not.toBeNull();
-  expect(version.previous?.sections.map((section) => section.text)).toContain("We send news.");
-  expect(version.sections.map((section) => section.text)).toContain("We send news and offers.");
-  expect(version.reasons).toEqual([
-    { tier: "editorial", code: "section_text_changed", purpose: `${APP}/newsletter` },
-  ]);
-});
-
-// --- A consent that would not count --------------------------------------------------------------
-
-test("a consent right after a withdrawal is refused with the time from which it counts", async () => {
-  await setUp();
-  await registerFullApp(APP);
-  await release(APP, await submission(APP, DECLARED, "additive"));
-  await callAdmin("/purposes", {
-    method: "PUT",
-    body: { purpose: `${APP}/newsletter`, enabled: true },
-  });
-
-  let clock = Date.now();
-  const app = createApp({ now: () => clock });
-  const session = await sessionAt(app, U1);
-  const choose = async (
-    granted: boolean,
-  ): Promise<{ status: number; body: Record<string, unknown> }> => {
-    const response = await app.fetch(
-      new Request("https://core.example/user/api/choices", {
-        method: "POST",
-        headers: { authorization: `Bearer ${session}`, "content-type": "application/json" },
-        body: JSON.stringify({ purpose: `${APP}/newsletter`, granted }),
-      }),
-      env,
-      createExecutionContext(),
-    );
-    return { status: response.status, body: await response.json() };
-  };
-  const state = async (): Promise<string | undefined> => {
-    const { body } = await callUser<ChoicesView>("/choices", session);
-    return body.purposes.find((purpose) => purpose.purpose === `${APP}/newsletter`)?.grant?.state;
-  };
-
-  expect((await choose(true)).status).toBe(201);
-  // Withdrawing right after granting works at once.
-  clock += 1000;
-  expect((await choose(false)).status).toBe(201);
-  expect(await state()).toBe("withdrawn");
-  const withdrawnAt = clock;
-
-  // Within the skew window (5 minutes) the withdrawal would win: nothing is recorded.
-  clock += 60_000;
-  const refused = await choose(true);
-  expect([refused.status, refused.body["code"]]).toEqual([409, "withdrawn_recently"]);
-  expect(Date.parse(String(refused.body["retryAt"]))).toBe(withdrawnAt + 300_000 + 1);
-  expect(await state()).toBe("withdrawn");
-  const { body: records } = await callUser<{ events: { type: string }[] }>("/records", session);
-  expect(records.events.map((event) => event.type).toSorted()).toEqual(["granted", "withdrawn"]);
-
-  // Withdrawing again is never refused.
-  expect((await choose(false)).status).toBe(201);
-
-  // From the named moment on, a consent counts.
-  clock = Date.parse(String(refused.body["retryAt"])) + 61_000;
-  expect((await choose(true)).status).toBe(201);
-  expect(await state()).toBe("granted");
-});

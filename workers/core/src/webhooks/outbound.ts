@@ -1,6 +1,6 @@
 /**
- * Signed requests from core to an app (protocol §9: "Request signed by core; the app verifies
- * against core's JWKS").
+ * Signed requests from core to an app (protocol §10: the request is signed by core, and the
+ * app verifies it against core's key set).
  */
 import {
   PROTOCOL_HEADER,

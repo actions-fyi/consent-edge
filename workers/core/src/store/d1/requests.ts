@@ -15,7 +15,7 @@ function toRequest(row: typeof requests.$inferSelect): RequestRecord {
     app: row.app,
     subject: row.subject,
     kind: row.kind as RequestKind,
-    purpose: row.purpose,
+    declaration: row.declaration,
     status: row.status as RequestStatus,
     deadline: row.deadline,
     appRequestId: row.appRequestId,

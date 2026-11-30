@@ -22,7 +22,8 @@ import {
   waitForReceived,
   type Identity,
 } from "./support/harness.ts";
-import { registerFullApp, release, schedule, setUp, submission } from "./support/policy.ts";
+import { runScheduled } from "../src/scheduled.ts";
+import { inForce, setUp } from "./support/fixtures.ts";
 
 const APP = "app-requests";
 const PERSON = `person:${APP}/u1`;
@@ -36,15 +37,18 @@ beforeEach(async () => {
   await controlApp(APP, { reset: true });
   await registerFullApp(APP);
   await setUp();
-  await release(
-    APP,
-    await submission(
-      APP,
-      [{ name: "newsletter", instrument: "consent", text: "News." }],
-      "additive",
-    ),
-  );
+  await inForce(APP);
 });
+
+/** Registers the app with its endpoints. */
+function registerFullApp(app: string): Promise<void> {
+  return registerApp(app, undefined, { baseUrl: `https://${app}.test` });
+}
+
+/** One run of the scheduled work. */
+function schedule() {
+  return runScheduled(env, Date.now());
+}
 
 async function file(body: Record<string, unknown> = { kind: "export" }, identity = U1) {
   const session = await userSession(identity);
@@ -96,7 +100,7 @@ test("an export request is recorded with its deadline, handed to the app and fol
     app: APP,
     subject: PERSON,
     kind: "export",
-    purpose: null,
+    declaration: null,
     status: "pending",
     overdue: false,
     appRequestId: null,
@@ -190,13 +194,13 @@ test("an export request is recorded with its deadline, handed to the app and fol
 });
 
 test("the app may report completion itself instead of being polled", async () => {
-  const { body } = await file({ kind: "erasure", purpose: `${APP}/newsletter` });
+  const { body } = await file({ kind: "erasure", declaration: "newsletter" });
   const { request } = body;
   const handed = await waitForReceived(APP, about(request.id, "/erase"));
-  expect(handed.body).toMatchObject({ request: request.id, purpose: `${APP}/newsletter` });
+  expect(handed.body).toMatchObject({ request: request.id, declaration: "newsletter" });
   expect((await eventsOf(PERSON))[0]).toMatchObject({
     type: "request_erasure",
-    purpose: `${APP}/newsletter`,
+    declaration: "newsletter",
   });
   await waitForStatus(request.id, "in_progress");
 
@@ -276,14 +280,14 @@ test("who may file what", async () => {
     403,
     "device_subject",
   ]);
-  expect((await refused({ kind: "export", purpose: `${APP}/newsletter` }))[0]).toBe(400);
+  expect((await refused({ kind: "export", declaration: "newsletter" }))[0]).toBe(400);
   expect((await refused({ kind: "copy" }))[0]).toBe(400);
   expect((await refused({ kind: "erasure", reason: "because" }))[0]).toBe(400);
   expect(await eventsOf(PERSON)).toEqual([]);
 
-  // An organisation's admin asks for the organisation's data (legal rule T6).
+  // A representative asks for the organisation's data.
   const org = `org:${APP}/acme`;
-  const filed = await file({ kind: "export" }, { ...U1, subject: org, org });
+  const filed = await file({ kind: "export" }, { ...U1, subject: org });
   expect(filed.status).toBe(201);
   expect(filed.body.request.subject).toBe(org);
 
@@ -301,7 +305,7 @@ test("overdue requests are surfaced to the administrator and to the user", async
     app: APP,
     subject: PERSON,
     kind: "export",
-    purpose: null,
+    declaration: null,
     deadline: oneMonthAfter(old),
     event: null,
     createdAt: new Date(old).toISOString(),

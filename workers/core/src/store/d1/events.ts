@@ -1,5 +1,5 @@
 /**
- * The event log, grants and digests in D1 (architecture: `events`, `grants`, `digests`).
+ * The event log and the digests in D1 (architecture: `events`, `digests`).
  *
  * An append reads a snapshot (the log's head, the events of the subjects involved, the members of
  * their buckets) in one batch, plans every row from it, and writes them in a second batch, which
@@ -14,12 +14,12 @@
  */
 import { asHash, BUCKET_COUNT, hashString } from "@consentedge/schema";
 import type { Hash, StoredEvent, SubjectDigest } from "@consentedge/schema";
-import { and, asc, eq, gt, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, lt, sql } from "drizzle-orm";
 import { bucketsOf, planAppend, type AppendPlan, type AppendSnapshot } from "../../events/plan.ts";
 import { GENESIS, verifyEntries, type LogAnchor, type LogEntry } from "../../log/chain.ts";
-import { digestBuckets, digests, events, grants } from "../schema.ts";
+import { digestBuckets, digests, events } from "../schema.ts";
 import type { EventStore } from "../store.ts";
-import { StoreBusyError, type GrantRecord } from "../types.ts";
+import { StoreBusyError } from "../types.ts";
 import { isUniqueViolation, statement, type Db } from "./db.ts";
 
 /** How often an append is planned before it gives up because other writers keep getting in between. */
@@ -38,7 +38,7 @@ const MAX_SEARCH_LIMIT = 500;
 const DEFAULT_VERIFY_LIMIT = 1000;
 
 let emptyDigest: Promise<Hash> | undefined;
-/** The digest of an empty bucket: the hash of the empty string (protocol §7). */
+/** The digest of an empty bucket: the hash of the empty string (protocol §9). */
 function emptyBucketDigest(): Promise<Hash> {
   emptyDigest ??= hashString("");
   return emptyDigest;
@@ -51,10 +51,6 @@ interface HeadRow {
 interface KnownRow {
   id: string;
   subject: string;
-  type: string;
-  purpose: string | null;
-  occurred_at: string;
-  revision: number | null;
 }
 interface MemberRow {
   bucket: number;
@@ -76,8 +72,8 @@ async function readSnapshot(
     statement(db, "SELECT seq, entry_hash FROM events ORDER BY seq DESC LIMIT 1"),
     statement(
       db,
-      `SELECT id, subject, type, purpose, occurred_at, body ->> 'revision' AS revision
-       FROM events WHERE app = ? AND subject IN (SELECT value FROM json_each(?))`,
+      `SELECT id, subject FROM events
+       WHERE app = ? AND subject IN (SELECT value FROM json_each(?))`,
       app,
       JSON.stringify(subjects),
     ),
@@ -104,14 +100,7 @@ async function readSnapshot(
   }
   return {
     head: head ? { seq: head.seq, hash: head.entry_hash as Hash } : GENESIS,
-    events: knownRows.map((row) => ({
-      id: row.id as Hash,
-      subject: row.subject,
-      type: row.type as StoredEvent["type"],
-      purpose: row.purpose,
-      occurredAt: row.occurred_at,
-      revision: row.revision,
-    })),
+    events: knownRows.map((row) => ({ id: row.id as Hash, subject: row.subject })),
     buckets: members,
   };
 }
@@ -120,27 +109,14 @@ async function writePlan(db: Db, app: string, plan: AppendPlan, now: string): Pr
   await db.$client.batch([
     statement(
       db,
-      `INSERT INTO events (seq, id, app, subject, type, purpose, document, request, occurred_at,
+      `INSERT INTO events (seq, id, app, subject, type, request, occurred_at,
                            received_at, body, prev_hash, entry_hash)
        SELECT value ->> 'seq', value ->> 'id', value ->> 'app', value ->> 'subject',
-              value ->> 'type', value ->> 'purpose', value ->> 'document', value ->> 'request',
+              value ->> 'type', value ->> 'request',
               value ->> 'occurredAt', value ->> 'receivedAt', value ->> 'body',
               value ->> 'prevHash', value ->> 'entryHash'
        FROM json_each(?)`,
       JSON.stringify(plan.events),
-    ),
-    statement(
-      db,
-      `INSERT INTO grants (app, subject, purpose, state, revision, event, occurred_at, updated_at)
-       SELECT ?, value ->> 'subject', value ->> 'purpose', value ->> 'state',
-              value ->> 'revision', value ->> 'event', value ->> 'occurredAt', ?
-       FROM json_each(?) WHERE true
-       ON CONFLICT (app, subject, purpose) DO UPDATE SET
-         state = excluded.state, revision = excluded.revision, event = excluded.event,
-         occurred_at = excluded.occurred_at, updated_at = excluded.updated_at`,
-      app,
-      now,
-      JSON.stringify(plan.grants),
     ),
     statement(
       db,
@@ -181,8 +157,6 @@ function toEntry(row: typeof events.$inferSelect): LogEntry {
     columns: {
       subject: row.subject,
       type: row.type,
-      purpose: row.purpose,
-      document: row.document,
       request: row.request,
       occurredAt: row.occurredAt,
     },
@@ -233,22 +207,6 @@ export function eventStore(db: Db): EventStore {
       return rows.map(toStored);
     },
 
-    async subjectDocumentEvents(app, subject) {
-      const rows = await db
-        .select({ id: events.id, body: events.body })
-        .from(events)
-        .where(
-          and(
-            eq(events.app, app),
-            eq(events.subject, subject),
-            inArray(events.type, ["accepted", "notice_shown"]),
-          ),
-        )
-        .orderBy(asc(events.occurredAt), asc(events.id))
-        .all();
-      return rows.map(toStored);
-    },
-
     async subjectDigest(app, subject) {
       const bucket = (await bucketsOf([subject])).get(subject) ?? 0;
       const row = await db
@@ -257,23 +215,6 @@ export function eventStore(db: Db): EventStore {
         .where(and(eq(digests.app, app), eq(digests.bucket, bucket), eq(digests.subject, subject)))
         .get();
       return row ? asHash(row.digest) : null;
-    },
-
-    async getGrants(app, subject) {
-      const rows = await db
-        .select()
-        .from(grants)
-        .where(and(eq(grants.app, app), eq(grants.subject, subject)))
-        .orderBy(asc(grants.purpose))
-        .all();
-      return rows.map((row): GrantRecord => ({
-        subject: row.subject,
-        purpose: row.purpose,
-        state: row.state as GrantRecord["state"],
-        revision: row.revision,
-        event: row.event as Hash,
-        occurredAt: row.occurredAt,
-      }));
     },
 
     async bucketDigests(app) {
@@ -341,7 +282,16 @@ export function eventStore(db: Db): EventStore {
             gt(events.seq, search.after ?? 0),
             search.app === undefined ? undefined : eq(events.app, search.app),
             search.subject === undefined ? undefined : eq(events.subject, search.subject),
-            search.purpose === undefined ? undefined : eq(events.purpose, search.purpose),
+            search.declaration === undefined
+              ? undefined
+              : // The members of an event that name declarations (protocol §7).
+                sql`(EXISTS (SELECT 1 FROM json_each(${events.body}, '$.offered')
+                             WHERE key = ${search.declaration})
+                  OR EXISTS (SELECT 1 FROM json_each(${events.body}, '$.declarations')
+                             WHERE value = ${search.declaration})
+                  OR EXISTS (SELECT 1 FROM json_each(${events.body}, '$.carried')
+                             WHERE key = ${search.declaration})
+                  OR ${events.body} ->> '$.declaration' = ${search.declaration})`,
             search.type === undefined ? undefined : eq(events.type, search.type),
             search.from === undefined ? undefined : gte(events.occurredAt, search.from),
             search.to === undefined ? undefined : lt(events.occurredAt, search.to),

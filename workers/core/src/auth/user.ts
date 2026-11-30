@@ -1,6 +1,6 @@
 /**
- * Authentication of users at the user dashboard (protocol §9: "Identity token minted by the app:
- * `sub`, `sbj`, `auth`, `org`, `exp` at most 5 minutes, `jti`").
+ * Authentication of users at the user dashboard (protocol §10: an identity token minted by the
+ * app with `sub`, `sbj`, `auth`, `exp` at most 5 minutes and `jti`).
  *
  * An identity token is accepted once: its `jti` is remembered until it expires. Because a
  * dashboard makes more than one request, core exchanges the identity token for a session token it
@@ -71,7 +71,6 @@ export async function openSession(c: Context<CoreEnv>, token: string): Promise<I
     sub: claims.sub,
     sbj: claims.sbj,
     auth: claims.auth,
-    ...(claims.org === undefined ? {} : { org: claims.org }),
     exp,
     iat,
     jti: crypto.randomUUID(),
@@ -86,8 +85,8 @@ export async function openSession(c: Context<CoreEnv>, token: string): Promise<I
 
 /**
  * Requires a session token from {@link openSession} and sets `c.var.user`. The session carries
- * what the app asserted: actor, subject, authority and organisation. Core does not verify
- * memberships (protocol §9).
+ * what the app asserted: the acting person, the party and the authority. Core does not verify
+ * memberships (protocol §10).
  */
 export function requireUser(): MiddlewareHandler<CoreEnv> {
   return async (c, next) => {

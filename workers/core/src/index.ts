@@ -7,7 +7,6 @@ import { createApp } from "./app.ts";
 import { handleQueue } from "./queue.ts";
 import { runScheduled } from "./scheduled.ts";
 
-export { PublishLock } from "./policy/publish-lock.ts";
 export { MigrationLock } from "./store/index.ts";
 
 const app = createApp();

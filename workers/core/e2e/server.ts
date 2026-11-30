@@ -32,9 +32,6 @@ const variables: Record<string, string> = {
   ADMIN_JWT_ISSUER: `${STUB_ORIGIN}/idp/admin`,
   ADMIN_JWT_AUDIENCE: ADMIN_AUDIENCE,
   ADMIN_JWKS_URL: `${STUB_ORIGIN}/idp/admin/jwks`,
-  CI_OIDC_ISSUER: `${STUB_ORIGIN}/idp/ci`,
-  CI_OIDC_JWKS_URL: `${STUB_ORIGIN}/idp/ci/jwks`,
-  CI_OIDC_AUDIENCE: CORE_ORIGIN,
 };
 
 const stub = await startStub(STUB_PORT);

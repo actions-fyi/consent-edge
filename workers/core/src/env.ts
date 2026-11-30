@@ -1,27 +1,34 @@
 /**
  * The types the Hono app is built on: bindings, per-request variables and injected dependencies.
  */
-import type { AppTokenClaims, FetchLike, IdentityTokenClaims } from "@consentedge/schema";
+import type {
+  AppTokenClaims,
+  FetchLike,
+  GateTokenClaims,
+  IdentityTokenClaims,
+} from "@consentedge/schema";
 import type { CoreConfig } from "./config.ts";
 import type { AppRecord, Store } from "./store/index.ts";
 
 /** What the outside world provides and tests may replace. Bindings are never replaced. */
 export interface Deps {
-  /** Outbound HTTP, used to load app key sets. */
+  /** Outbound HTTP, used to load the key sets of apps and middlewares. */
   fetch: FetchLike;
   /** The clock, in milliseconds since the epoch. */
   now: () => number;
-  /** Outbound requests to an app: webhooks and the endpoints the app implements (protocol §10). */
+  /** Outbound requests to an app: webhooks and the endpoints the app implements (protocol §11). */
   send: (request: Request) => Promise<Response>;
 }
 
-/** An authenticated app server (protocol §9, "App server to core"). */
-export interface AppCaller {
-  app: AppRecord;
-  claims: AppTokenClaims;
-}
+/**
+ * An authenticated caller of the protocol endpoints (protocol §10): the app's server with an app
+ * token (`app`), or the middleware in front of the app with a gate token (`gate`).
+ */
+export type AppCaller =
+  | { kind: "app"; app: AppRecord; claims: AppTokenClaims }
+  | { kind: "gate"; app: AppRecord; claims: GateTokenClaims };
 
-/** An authenticated administrator (protocol §9, "Admin dashboard"). */
+/** An authenticated administrator (protocol §10). */
 export interface AdminCaller {
   /** The `email` claim in lower case, or `sub` when the token has no verified email. */
   identity: string;
@@ -29,7 +36,7 @@ export interface AdminCaller {
   kind: "email" | "sub";
 }
 
-/** An authenticated user of the user dashboard (protocol §9, identity token). */
+/** An authenticated user of the user dashboard (protocol §10, identity token). */
 export interface UserCaller {
   app: AppRecord;
   claims: IdentityTokenClaims;
@@ -42,7 +49,7 @@ export interface Variables {
   config: CoreConfig;
   /** Set by `withStore()`, after the schema was checked. */
   store: Store;
-  /** Set by `requireApp()`. */
+  /** Set by `requireCaller()`. */
   caller: AppCaller;
   /** Set by `requireAdmin()`. */
   admin: AdminCaller;

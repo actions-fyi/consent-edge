@@ -1,6 +1,6 @@
 /**
- * The scheduled work of core (protocol §5: "`published` at `effectiveAt`"; legal rule R1;
- * architecture: "R2: archive of old events").
+ * The scheduled work of core (protocol §6: `approved` to `in_force` when `effectiveAt` has come;
+ * protocol §11: requests; architecture: "R2: archive of old events").
  */
 import { toTimestamp } from "@consentedge/schema";
 import { archiveOldEvents } from "./archive/archive.ts";
@@ -8,14 +8,14 @@ import { readConfig } from "./config.ts";
 import { defaultDeps } from "./deps.ts";
 import { writeCheckpoint } from "./log/checkpoint.ts";
 import type { Deps } from "./env.ts";
-import { publishBehindLock } from "./policy/publish-lock.ts";
+import { enforceDuePolicies } from "./policy/lifecycle.ts";
 import { pollOpenRequests } from "./requests/service.ts";
 import { ensureSchema, openStore } from "./store/index.ts";
 
 /** What one scheduled run did. */
 export interface ScheduledReport {
-  /** IDs of the policy versions published. */
-  published: string[];
+  /** The policy versions that came into force. */
+  inForce: { app: string; number: number }[];
   /** Requests whose status changed after asking their app. Null if core has no origin to sign with. */
   requestsChanged: number | null;
   /** Log segments written to the archive. */
@@ -37,7 +37,7 @@ async function quietly<T>(job: () => Promise<T>, fallback: T): Promise<T> {
  * Runs the scheduled jobs once, each on its own: a failing job does not stop the others, and the
  * next run tries again.
  *
- * 1. Publishes the approved policy versions that are due, behind the publish lock.
+ * 1. Brings the approved policy versions that are due into force, and tells their apps.
  * 2. Asks the apps about the requests they are working on.
  * 3. Writes old stretches of the log to the archive, if `ARCHIVE_AFTER_DAYS` is set.
  * 4. Signs the head of the log and keeps it in the archive bucket, so that a log cut back or
@@ -54,7 +54,16 @@ export async function runScheduled(
   // There is no request to take an origin from: `CORE_ORIGIN` must name it.
   const origin = (env.CORE_ORIGIN ?? "").trim().replace(/\/+$/, "");
   const config = readConfig(env, origin === "" ? "https://core.invalid" : origin);
-  const published = await quietly(() => publishBehindLock(env, now), []);
+  const inForce = await quietly(
+    () =>
+      enforceDuePolicies({
+        store,
+        queue: env.WEBHOOK_QUEUE,
+        now,
+        ...(origin === "" ? {} : { origin }),
+      }),
+    [],
+  );
   const requestsChanged =
     origin === ""
       ? null
@@ -64,7 +73,6 @@ export async function runScheduled(
               store,
               queue: env.WEBHOOK_QUEUE,
               now,
-              skewWindowMs: config.skewWindowMs,
               env,
               deps: { ...deps, now: () => now },
               origin,
@@ -87,5 +95,5 @@ export async function runScheduled(
   await quietly(() => writeCheckpoint(store, env.ARCHIVE, env, now), null);
   const tokensForgotten = await quietly(() => store.forgetExpiredTokens(toTimestamp(now)), 0);
   await quietly(() => store.forgetExpiredBudgets(toTimestamp(now)), 0);
-  return { published, requestsChanged, archived, tokensForgotten };
+  return { inForce, requestsChanged, archived, tokensForgotten };
 }

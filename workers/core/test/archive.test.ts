@@ -11,7 +11,7 @@ import {
 import { GENESIS, verifyEntries } from "../src/log/chain.ts";
 import { runScheduled } from "../src/scheduled.ts";
 import type { Store } from "../src/store/index.ts";
-import { granted } from "./support/fixtures.ts";
+import { withdrawal } from "./support/fixtures.ts";
 import { clearRecords, testStore } from "./support/harness.ts";
 
 const DAY = 86_400_000;
@@ -32,11 +32,14 @@ async function seed(count: number, daysAgo: number, prefix: string): Promise<voi
   const events = await Promise.all(
     Array.from({ length: count }, (_unused, index) =>
       withEventId(
-        v.parse(EventSchema, granted("app-a", `${prefix}${index}`, { occurredAt: receivedAt })),
+        v.parse(
+          EventSchema,
+          withdrawal("app-a", `person:app-a/${prefix}${index}`, ["newsletter"], "app", receivedAt),
+        ),
       ),
     ),
   );
-  await store.appendEvents("app-a", events, { receivedAt, skewWindowMs: 300_000 });
+  await store.appendEvents("app-a", events, { receivedAt });
 }
 
 function archive(afterDays = 30, segmentSize = 10) {
@@ -152,7 +155,7 @@ test("a changed or missing archive object is found by the deep check", async () 
   await seed(20, 100, "old");
   const [first, second] = await archive();
   const body = (await (await env.ARCHIVE.get(first?.objectKey ?? ""))?.text()) ?? "";
-  await env.ARCHIVE.put(first?.objectKey ?? "", body.replace("granted", "objected"));
+  await env.ARCHIVE.put(first?.objectKey ?? "", body.replace("newsletter", "analytics"));
   expect(await checkArchive(store, env.ARCHIVE)).toMatchObject({ ok: true });
   expect(await checkArchive(store, env.ARCHIVE, true)).toMatchObject({
     ok: false,
@@ -169,7 +172,7 @@ test("a changed or missing archive object is found by the deep check", async () 
 test("a stretch that does not verify is not archived", async () => {
   await seed(10, 100, "old");
   await env.DB.prepare(
-    "UPDATE events SET body = replace(body, 'granted', 'objected') WHERE seq = 7",
+    "UPDATE events SET body = replace(body, 'newsletter', 'analytics') WHERE seq = 7",
   ).run();
   expect(await archive()).toEqual([]);
   expect((await env.ARCHIVE.list()).objects).toEqual([]);
@@ -184,7 +187,7 @@ test("the scheduled run archives when the variable sets an age, and forgets expi
   );
 
   const off = await runScheduled(env, NOW);
-  expect(off).toMatchObject({ archived: 0, tokensForgotten: 1, published: [], requestsChanged: 0 });
+  expect(off).toMatchObject({ archived: 0, tokensForgotten: 1, inForce: [], requestsChanged: 0 });
   const on = await runScheduled({ ...env, ARCHIVE_AFTER_DAYS: "30" }, NOW);
   expect(on).toMatchObject({ archived: 1, tokensForgotten: 0 });
   expect(await store.listArchiveSegments()).toHaveLength(1);

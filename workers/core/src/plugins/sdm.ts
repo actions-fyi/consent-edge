@@ -21,7 +21,7 @@ const GOALS: readonly {
     title: "Datenminimierung",
     mechanisms: [
       "Records hold pseudonymous subject references only: no IP addresses, no user agents, no free text",
-      "Every stored data item names a purpose in the manifest",
+      "Every data path of an app is labelled with a declaration of its policy",
     ],
     evidence: () => [],
   },
@@ -65,7 +65,7 @@ const GOALS: readonly {
     id: "nichtverkettung",
     title: "Nichtverkettung",
     mechanisms: [
-      "Consent, text and declarations are per purpose",
+      "Consent and its text are per declaration",
       "Subjects are scoped per app; device subjects are kept per app",
     ],
     evidence: (facts) => [{ label: "Apps", value: facts.apps }],
@@ -74,20 +74,21 @@ const GOALS: readonly {
     id: "transparenz",
     title: "Transparenz",
     mechanisms: [
-      "Documents are assembled from approved, hashed sections; every published version is kept",
+      "Every policy content an app served is kept as a version; the privacy contact approves each before it is in force",
       "The record of processing activities is generated from the declarations",
       "The user dashboard shows choices, versions and their text",
     ],
     evidence: (facts) => [
       { label: "Privacy contact named", value: facts.privacyContactNamed },
-      { label: "Published policy versions", value: facts.publishedPolicyVersions },
+      { label: "Apps with a policy in force", value: facts.policiesInForce },
+      { label: "Policy versions awaiting approval", value: facts.pendingPolicyVersions },
     ],
   },
   {
     id: "intervenierbarkeit",
     title: "Intervenierbarkeit",
     mechanisms: [
-      "Withdrawal wherever granting is possible",
+      "Withdrawal wherever granting is possible, effective at once",
       "Export and erasure requests are brokered to the app and tracked with a one-month deadline",
     ],
     evidence: (facts) => [

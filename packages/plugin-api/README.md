@@ -28,7 +28,7 @@ export default definePlugin({
 | `storage`         | `StorageAdapter`  | in core               | `open(bindings, config)` returns core's `Store`; optional `migrate`      |
 | `detection`       | `DetectionSource` | in core               | `collect(context)` returns `Detection[]`                                 |
 | `notifier`        | `Notifier`        | in core, by the queue | `notify(notification, context)`; throwing means "retry"                  |
-| `consent-sync`    | `ConsentSync`     | in core, by the queue | `sync(change, context)`; optional `purposes(config)`                     |
+| `consent-sync`    | `ConsentSync`     | in core, by the queue | `sync(change, context)`; optional `declarations(config)`                 |
 | `evidence-export` | `EvidenceExport`  | in core               | `export(source, context)` returns an `EvidenceDocument` for a framework  |
 | `dashboard-panel` | `DashboardPanel`  | admin dashboard       | `render(source, context)` returns `PanelBlock[]`: tables, status, a form |
 

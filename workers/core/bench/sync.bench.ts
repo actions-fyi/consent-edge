@@ -12,13 +12,18 @@ import type { EventInput, StoredEvent } from "@consentedge/schema";
 import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
 import { ensureSchema, forgetSchema, type Store } from "../src/store/index.ts";
-import { granted, manifestOf, publish } from "../test/support/fixtures.ts";
+import { inForce, setUp, withdrawal } from "../test/support/fixtures.ts";
 import { callJson, registerApp, testStore, wipeDatabase } from "../test/support/harness.ts";
 
 const SUBJECTS = Number(env.BENCH_SUBJECTS ?? "100000");
 const BATCH = 500;
 const APP = "app-a";
-const OPTIONS = { receivedAt: "2026-11-29T12:00:00.000Z", skewWindowMs: 300_000 };
+const OPTIONS = { receivedAt: "2026-11-29T12:00:00.000Z" };
+
+/** One record of a person of the app: a withdrawal, which needs no proof. */
+function record(person: string, occurredAt?: string, declaration = "newsletter"): EventInput {
+  return withdrawal(APP, `person:${APP}/${person}`, [declaration], "app", occurredAt);
+}
 
 async function stored(event: EventInput): Promise<StoredEvent> {
   return { ...event, id: await eventId(event) } as StoredEvent;
@@ -46,7 +51,7 @@ async function load(store: Store, from: number, to: number): Promise<void> {
   for (let start = from; start < to; start += BATCH) {
     const events = await Promise.all(
       Array.from({ length: Math.min(BATCH, to - start) }, (_, i) =>
-        stored(granted(APP, `s${start + i}`, { occurredAt: "2026-11-29T11:00:00.000Z" })),
+        stored(record(`s${start + i}`, "2026-11-29T11:00:00.000Z")),
       ),
     );
     const [ms, result] = await timed(() => store.appendEvents(APP, events, OPTIONS));
@@ -83,7 +88,8 @@ test(`S3: intake and sync reads with ${SUBJECTS} subjects`, async () => {
   await wipeDatabase();
   const store = await testStore();
   await registerApp(APP);
-  await publish(store, manifestOf(APP));
+  await setUp();
+  await inForce(APP);
 
   const [loadMs] = await timed(() => load(store, 0, SUBJECTS));
   console.log(
@@ -100,31 +106,27 @@ test(`S3: intake and sync reads with ${SUBJECTS} subjects`, async () => {
   expect(counts?.subjects).toBe(SUBJECTS);
 
   const single = await sample(40, async (i) =>
-    store.appendEvents(APP, [await stored(granted(APP, `single${i}`))], OPTIONS),
+    store.appendEvents(APP, [await stored(record(`single${i}`))], OPTIONS),
   );
   console.log(`S3 intake, 1 event, new subject: ${summary(single)}`);
 
   const again = await sample(40, async (i) =>
     store.appendEvents(
       APP,
-      [
-        await stored(
-          granted(APP, `s${i * 7}`, { occurredAt: "2026-11-29T11:30:00.000Z", revision: 2 }),
-        ),
-      ],
+      [await stored(record(`s${i * 7}`, "2026-11-29T11:30:00.000Z", "analytics"))],
       OPTIONS,
     ),
   );
   console.log(`S3 intake, 1 event, existing subject: ${summary(again)}`);
 
   const duplicate = await sample(40, async (i) =>
-    store.appendEvents(APP, [await stored(granted(APP, `single${i}`))], OPTIONS),
+    store.appendEvents(APP, [await stored(record(`single${i}`))], OPTIONS),
   );
   console.log(`S3 intake, 1 duplicate event (nothing written): ${summary(duplicate)}`);
 
   const batches = await sample(5, async (i) => {
     const events = await Promise.all(
-      Array.from({ length: BATCH }, (_, j) => stored(granted(APP, `batch${i}x${j}`))),
+      Array.from({ length: BATCH }, (_, j) => stored(record(`batch${i}x${j}`))),
     );
     return store.appendEvents(APP, events, OPTIONS);
   });
@@ -135,7 +137,7 @@ test(`S3: intake and sync reads with ${SUBJECTS} subjects`, async () => {
   const http = await sample(20, async (i) => {
     const { status } = await callJson("/v1/events", {
       as: APP,
-      body: { events: [granted(APP, `http${i}`)] },
+      body: { events: [record(`http${i}`)] },
     });
     expect(status).toBe(200);
   });

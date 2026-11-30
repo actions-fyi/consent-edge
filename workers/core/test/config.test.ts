@@ -5,7 +5,6 @@ import { isAcceptableJwksUrl } from "../src/auth/jwks-cache.ts";
 const base = {
   CORE_ORIGIN: "",
   SKEW_WINDOW_SECONDS: "300",
-  ENTITLEMENT_TOKEN_TTL_SECONDS: "60",
   JWKS_CACHE_TTL_SECONDS: "300",
 };
 
@@ -22,21 +21,18 @@ test("the origin defaults to the request's, and a configured one wins", () => {
 test("durations come from variables, within bounds, with defaults", () => {
   expect(readConfig(base, "https://core.example/")).toMatchObject({
     skewWindowMs: 300_000,
-    entitlementTokenTtlSec: 60,
     jwksCacheTtlSec: 300,
   });
   const odd = readConfig(
     {
       ...base,
       SKEW_WINDOW_SECONDS: "not a number",
-      ENTITLEMENT_TOKEN_TTL_SECONDS: "1",
       JWKS_CACHE_TTL_SECONDS: "999999999",
     },
     "https://core.example/",
   );
   expect(odd).toMatchObject({
     skewWindowMs: 300_000,
-    entitlementTokenTtlSec: 5,
     jwksCacheTtlSec: 86_400,
   });
   expect(

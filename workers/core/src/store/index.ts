@@ -7,13 +7,14 @@ import { appStore } from "./d1/apps.ts";
 import { openDb } from "./d1/db.ts";
 import { eventStore } from "./d1/events.ts";
 import { policyStore } from "./d1/policy.ts";
+import { proofStore, reportStore } from "./d1/reports.ts";
 import { archiveStore, requestStore, tokenStore } from "./d1/requests.ts";
 import { settingsStore } from "./d1/settings.ts";
 import type { Store } from "./store.ts";
 
 export type * from "./store.ts";
 export type * from "./types.ts";
-export { PLACEMENT_POSITIONS, SECTION_OWNERS, StoreBusyError } from "./types.ts";
+export { StoreBusyError } from "./types.ts";
 export { ensureSchema, forgetSchema, MIGRATIONS } from "./migrate.ts";
 export type { Migration, MigrationEnv, SchemaReport } from "./migrate.ts";
 export { MigrationLock } from "./migration-lock.ts";
@@ -28,6 +29,8 @@ export function openStore(env: Pick<Env, "DB">): Store {
     },
     ...appStore(db),
     ...policyStore(db),
+    ...proofStore(db),
+    ...reportStore(db),
     ...eventStore(db),
     ...settingsStore(db),
     ...requestStore(db),

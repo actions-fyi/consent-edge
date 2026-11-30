@@ -1,7 +1,7 @@
 /**
  * The queue consumer of core (architecture, "Storage": "Queues: webhook delivery, with a
- * dead-letter queue"). It delivers webhooks and hands data-subject requests to apps, so that no
- * request to core ever waits for an app (protocol §10).
+ * dead-letter queue"). It delivers webhooks, hands data-subject requests to apps and runs the
+ * notifier plugins, so that no request to core ever waits for an app or a notifier (protocol §11).
  *
  * A message that cannot be delivered is retried with a growing delay. After the retries the
  * queue's configuration allows (`max_retries` in `wrangler.jsonc`), the platform moves it to the
@@ -10,6 +10,8 @@
 import * as v from "valibot";
 import { defaultDeps } from "./deps.ts";
 import type { Deps } from "./env.ts";
+import type { Notification } from "@consentedge/plugin-api";
+import { notifyAll } from "./plugins/notify.ts";
 import { dispatchRequest } from "./requests/service.ts";
 import { ensureSchema, openStore } from "./store/index.ts";
 import { deliverWebhook } from "./webhooks/deliver.ts";
@@ -42,7 +44,10 @@ export async function handleQueue(
     const body = parsed.output as QueueMessage;
     const origin = (body.origin ?? env.CORE_ORIGIN ?? "").trim().replace(/\/+$/, "");
     let settled: boolean;
-    if (origin === "") {
+    if (body.kind === "notify") {
+      // Nothing is signed for a notifier, so no origin is needed.
+      settled = await notifyAll(store, deps, env.CACHE, body.notification as Notification);
+    } else if (origin === "") {
       // Without an origin core cannot say who signs. Set CORE_ORIGIN; until then, keep trying.
       settled = false;
     } else {

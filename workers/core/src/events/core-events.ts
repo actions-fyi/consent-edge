@@ -1,6 +1,6 @@
 /**
- * Events core records itself (protocol §6: "`origin` is `app`, `core` or `gate`"): what a user
- * does in the user dashboard, and the completion of requests. They go into the same log as the
+ * Events core records itself (protocol §7: `origin` is `app`, `core` or `gate`): what a user
+ * does in the privacy portal, and the completion of requests. They go into the same log as the
  * events apps submit, and the app learns of them by `sync.poke` and at its next sync.
  */
 import { EventSchema, eventId, toTimestamp } from "@consentedge/schema";
@@ -15,9 +15,8 @@ export interface RecordContext {
   queue: WebhookQueue;
   /** Now, in milliseconds since the epoch. */
   now: number;
-  skewWindowMs: number;
   /** Core's origin, when a request is at hand. */
-  origin?: string;
+  origin?: string | undefined;
 }
 
 /** An event core records: any event, with `origin` fixed to `core`. */
@@ -36,10 +35,7 @@ export async function recordCoreEvent(
 ): Promise<StoredEvent> {
   const event = v.parse(EventSchema, input);
   const stored = { ...event, id: await eventId(event) } as StoredEvent;
-  await context.store.appendEvents(app, [stored], {
-    receivedAt: toTimestamp(context.now),
-    skewWindowMs: context.skewWindowMs,
-  });
+  await context.store.appendEvents(app, [stored], { receivedAt: toTimestamp(context.now) });
   await enqueueWebhook(
     context.queue,
     app,

@@ -2,8 +2,8 @@ import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { ed25519Thumbprint, SIGNATURE_HEADER, verifySignedRequest } from "@consentedge/schema";
 
 // Keys for the tests, made fresh for every run so that none is ever committed: core's signing key,
-// the keys of the apps the tests register, and the keys of the two identity providers the tests
-// stand up (CI and the admin sign-in).
+// the keys of the apps the tests register, the keys of the middleware in front of each app, and
+// the key of the identity provider the tests stand up for the admin sign-in.
 async function ed25519Jwk(): Promise<JsonWebKey> {
   const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
     "sign",
@@ -42,6 +42,9 @@ const APPS = [
   "app-requests",
   "app-user",
   "app-admin",
+  "app-gate",
+  "app-merge",
+  "app-portal",
 ];
 
 const coreKey = await ed25519Jwk();
@@ -62,19 +65,22 @@ const corePublicKeys = {
 const appKeys: Record<string, JsonWebKey> = Object.fromEntries(
   await Promise.all(APPS.map(async (app) => [app, await ed25519Jwk()] as const)),
 );
-/** RS256 keys, as GitHub Actions and Cloudflare Access use. */
-const oidcKeys = { ci: await rsaJwk(), admin: await rsaJwk() };
+/** The keys of the middleware in front of each test app: another key than the app's own. */
+const gateKeys: Record<string, JsonWebKey> = Object.fromEntries(
+  await Promise.all(APPS.map(async (app) => [app, await ed25519Jwk()] as const)),
+);
+/** An RS256 key, as Cloudflare Access uses. */
+const oidcKeys = { admin: await rsaJwk() };
 
 /** The key ID under which a test app's key is published. */
 function kid(app: string): string {
   return `${app}-key`;
 }
 
-function appJwks(app: string): Response {
-  const jwk = appKeys[app];
+function jwks(jwk: JsonWebKey | undefined, keyId: string): Response {
   if (!jwk) return new Response("not found", { status: 404 });
   return Response.json({
-    keys: [{ kty: jwk.kty, crv: jwk.crv, x: jwk.x, kid: kid(app), alg: "EdDSA", use: "sig" }],
+    keys: [{ kty: jwk.kty, crv: jwk.crv, x: jwk.x, kid: keyId, alg: "EdDSA", use: "sig" }],
   });
 }
 
@@ -101,6 +107,8 @@ interface AppState {
   failWebhooks: number;
   /** Status documents for `GET /requests/{id}`, by the app's request ID. */
   statuses: Record<string, unknown>;
+  /** Answer this many notifications with 503 before accepting. */
+  failNotifications: number;
 }
 
 const apps = new Map<string, AppState>();
@@ -108,27 +116,48 @@ const apps = new Map<string, AppState>();
 function stateOf(app: string): AppState {
   let state = apps.get(app);
   if (!state) {
-    state = { received: [], failWebhooks: 0, statuses: {} };
+    state = { received: [], failWebhooks: 0, statuses: {}, failNotifications: 0 };
     apps.set(app, state);
   }
   return state;
 }
 
 /**
- * A small app server: the endpoints an app implements (protocol section 10), verifying core's
- * signature on every call the way an app would, against core's public key. Two extra paths let a
- * test see what arrived and set the app's behaviour: `GET /__received` and `POST /__control`.
+ * A small app server: the endpoints an app implements (protocol section 11), verifying core's
+ * signature on every call the way an app would, against core's public key. The same host also
+ * stands for the app's site: it serves the key set of the middleware in front of the app. Extra
+ * paths let a test see what arrived and set the app's behaviour: `GET /__received` and
+ * `POST /__control`; `POST /__notify` takes what the built-in notifier posts.
  */
 async function appServer(app: string, request: Request): Promise<Response> {
   const url = new URL(request.url);
   const state = stateOf(app);
-  if (url.pathname === "/.well-known/jwks.json") return appJwks(app);
+  if (url.pathname === "/.well-known/jwks.json") return jwks(appKeys[app], kid(app));
+  if (url.pathname === "/.well-known/consentedge/gate-jwks.json") {
+    return jwks(gateKeys[app], `${kid(app)}-gate`);
+  }
+  if (url.pathname === "/__notify" && request.method === "POST") {
+    if (state.failNotifications > 0) {
+      state.failNotifications -= 1;
+      return new Response("busy", { status: 503 });
+    }
+    state.received.push({
+      method: "POST",
+      path: url.pathname,
+      body: await request.json(),
+      signature: "none",
+    });
+    return new Response(null, { status: 204 });
+  }
   if (url.pathname === "/__received") return Response.json(state.received);
   if (url.pathname === "/__control") {
     const control = (await request.json()) as Partial<AppState> & { reset?: boolean };
     if (control.reset) apps.delete(app);
     const next = stateOf(app);
     if (control.failWebhooks !== undefined) next.failWebhooks = control.failWebhooks;
+    if (control.failNotifications !== undefined) {
+      next.failNotifications = control.failNotifications;
+    }
     if (control.statuses) Object.assign(next.statuses, control.statuses);
     return new Response(null, { status: 204 });
   }
@@ -181,11 +210,11 @@ async function appServer(app: string, request: Request): Promise<Response> {
  * fakes for bindings.
  *
  * - `SIGNING_KEY` is the secret core needs; Wrangler reads secrets from the process environment.
- * - `TEST_APP_KEYS` and `TEST_OIDC_KEYS` hand private keys to the tests, which sign tokens with
- *   them as an app, as CI and as the admin sign-in would.
- * - The only thing answered here is the network: `https://<app>.test` is a test app (its key set
- *   and its endpoints), `https://ci.test` and `https://access.test` publish the key sets of the
- *   two identity providers. Every other outbound request fails.
+ * - `TEST_APP_KEYS`, `TEST_GATE_KEYS` and `TEST_OIDC_KEYS` hand private keys to the tests, which
+ *   sign tokens with them as an app, as a middleware and as the admin sign-in would.
+ * - The only thing answered here is the network: `https://<app>.test` is a test app and its
+ *   site (its key set, its endpoints, the middleware's key set), and `https://access.test`
+ *   publishes the key set of the identity provider. Every other outbound request fails.
  */
 export function coreTestPlugin(
   bindings: Record<string, string> = {},
@@ -205,10 +234,9 @@ export function coreTestPlugin(
       },
       bindings: {
         TEST_APP_KEYS: JSON.stringify(appKeys),
+        TEST_GATE_KEYS: JSON.stringify(gateKeys),
         TEST_OIDC_KEYS: JSON.stringify(oidcKeys),
         CORE_ORIGIN,
-        CI_OIDC_ISSUER: "https://ci.test",
-        CI_OIDC_JWKS_URL: "https://ci.test/.well-known/jwks",
         ADMIN_JWT_ISSUER: "https://access.test",
         ADMIN_JWT_AUDIENCE: "test-admin-audience",
         ADMIN_JWKS_URL: "https://access.test/cdn-cgi/access/certs",
@@ -216,9 +244,6 @@ export function coreTestPlugin(
       },
       async outboundService(request: Request) {
         const url = new URL(request.url);
-        if (url.hostname === "ci.test" && url.pathname === "/.well-known/jwks") {
-          return oidcJwks("ci");
-        }
         if (url.hostname === "access.test" && url.pathname === "/cdn-cgi/access/certs") {
           return oidcJwks("admin");
         }

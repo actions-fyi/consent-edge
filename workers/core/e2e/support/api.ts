@@ -1,19 +1,18 @@
 /**
  * Seeding and inspecting core over HTTP, the way its real clients do: the admin API with a token
- * of the admin sign-in, manifest submission with a CI token, the user API with a session.
+ * of the admin sign-in, the protocol endpoints with a gate token of the middleware, the user API
+ * with a session.
  */
-import { hashSection, PROTOCOL_HEADER } from "@consentedge/schema";
-import type { ManifestInput } from "@consentedge/schema";
+import { encodeTrace, hashProof, PROTOCOL_HEADER, summarizeTrace } from "@consentedge/schema";
+import type { ConsentProof, EventInput, PolicyVersion, TraceSample } from "@consentedge/schema";
 import { CORE_ORIGIN, STUB_ORIGIN } from "./ports.ts";
 
 /** The privacy contact the tests name, and an administrator who is not. */
 export const PRIVACY_CONTACT = "privacy@example.org";
 export const OTHER_ADMIN = "ops@example.org";
 
-/** The app of the tests, the repository its manifest comes from, and one of its users. */
+/** The app of the tests. */
 export const APP = "shop";
-export const REPOSITORY = "acme/shop";
-export const REF = "refs/heads/main";
 
 async function json<T>(response: Response): Promise<T> {
   const text = await response.text();
@@ -21,7 +20,7 @@ async function json<T>(response: Response): Promise<T> {
   return (text === "" ? undefined : JSON.parse(text)) as T;
 }
 
-/** Asks the stub for a token: `admin`, `ci`, `app` or `identity`. */
+/** Asks the stub for a token: `admin`, `app`, `gate` or `identity`. */
 export async function mint(kind: string, body: Record<string, unknown>): Promise<string> {
   const response = await fetch(`${STUB_ORIGIN}/__mint/${kind}`, {
     method: "POST",
@@ -51,175 +50,246 @@ export async function admin<T = unknown>(
   return json<T>(response);
 }
 
-/** One purpose of a test manifest with the text of its section. */
-export interface Declared {
-  name: string;
-  instrument: ManifestInput["purposes"][number]["instrument"];
-  text: string;
-  optional?: boolean;
-  data?: Record<string, ("collect" | "store" | "use" | "share")[]>;
-  recipients?: string[];
-  retention?: string;
-  revision?: number;
-}
+/**
+ * The policy the tests start from: what a small shop does with its customers' data, as the
+ * `PRIVACY.md` the shop serves.
+ */
+export const POLICY = `<!-- consentedge:policy
+app: ${APP}
+locale: en
+-->
 
-/** The declarations the tests start from: what a small shop does with its customers' data. */
-export const DECLARED: readonly Declared[] = [
-  {
-    name: "account",
-    instrument: "contract",
-    text: "## Your account\n\nWe keep your email address and your name to sign you in and to send you messages about your orders.",
-    data: { "contact.email": ["collect", "store", "use"], "contact.name": ["collect", "store"] },
-    retention: "P3Y",
-  },
-  {
-    name: "newsletter",
-    instrument: "consent",
-    text: "## Newsletter\n\nOnce a month we send you news about **new products**. We use your email address for this and nothing else.",
-    data: { "contact.email": ["use", "share"] },
-    recipients: ["mailer.example"],
-    retention: "P2Y",
-  },
-  {
-    name: "product-analytics",
-    instrument: "consent",
-    text: "## Product analytics\n\nWe count which pages of the shop you use so that we can improve them.\n\n- Page views\n- Clicks on products",
-    data: { "usage.page_views": ["collect", "store", "use"] },
-    retention: "P90D",
-  },
-  {
-    name: "fraud-prevention",
-    instrument: "legitimate_interest",
-    text: "## Protection against fraud\n\nWe check orders for signs of misuse.",
-    data: { "order.history": ["use"] },
-    retention: "P1Y",
-  },
-  {
-    name: "invoices",
-    instrument: "legal_obligation",
-    text: "## Invoices\n\nTax law requires us to keep invoices.",
-    data: { "order.invoice": ["store"] },
-    retention: "P10Y",
-  },
-];
+# Privacy policy
 
-/** Registers the test app: its key set and endpoints are the stub's, its CI the stub's issuer. */
+{{controller.name}} runs this shop. Questions go to {{controller.email}}.
+
+<!-- consentedge:declaration
+id: account
+optional: false
+owner: person
+data: contact.email = collect, store, use
+data: contact.name = collect, store
+retention: P3Y
+cookies: session
+-->
+
+## Your account
+
+We keep your email address and your name to sign you in and to send you messages about your orders.
+
+<!-- /consentedge:declaration -->
+
+<!-- consentedge:declaration
+id: newsletter
+optional: true
+owner: person
+category: functionality
+data: contact.email = use, share
+recipients: mailer.example
+retention: P2Y
+-->
+
+## Newsletter
+
+Once a month we send you news about **new products**. We use your email address for this and nothing else.
+
+<!-- /consentedge:declaration -->
+
+<!-- consentedge:declaration
+id: product-analytics
+optional: true
+owner: person
+category: measurement
+data: usage.page_views = collect, store, use
+hosts: *.analytics.example
+cookies: _shop_stats*
+retention: P90D
+-->
+
+## Product analytics
+
+We count which pages of the shop you use so that we can improve them.
+
+- Page views
+- Clicks on products
+
+<!-- /consentedge:declaration -->
+`;
+
+/** The values the test policies are approved with. */
+export const VARIABLES = {
+  "controller.name": "Acme Shop GmbH",
+  "controller.email": "privacy@example.org",
+};
+
+/**
+ * Registers the test app: its key set and endpoints are the stub's, and the stub's origin is the
+ * site its middleware stands on.
+ */
 export async function registerApp(app: string = APP): Promise<void> {
   await admin(`/apps/${app}`, {
     method: "PUT",
     body: {
       jwksUrl: `${STUB_ORIGIN}/apps/${app}/.well-known/jwks.json`,
       baseUrl: `${STUB_ORIGIN}/apps/${app}`,
-      ciTrust: [{ repository: REPOSITORY, ref: REF }],
+      gateOrigin: STUB_ORIGIN,
     },
   });
 }
 
-/** Names the privacy contact and the controller, as the setup wizard would. */
+/** Names the privacy contact and the template variable values, as the setup wizard would. */
 export async function completeSetup(): Promise<void> {
   await admin("/setup", {
     method: "PUT",
-    body: {
-      privacyContact: PRIVACY_CONTACT,
-      variables: {
-        "controller.name": "Acme Shop GmbH",
-        "controller.address": "Beispielstraße 1, 10115 Berlin",
-        "controller.email": "privacy@example.org",
-      },
-    },
+    body: { privacyContact: PRIVACY_CONTACT, variables: VARIABLES },
   });
 }
 
-/** Submits a manifest as the app's CI would. Returns the IDs of the pending versions. */
-export async function submitManifest(
-  declared: readonly Declared[],
-  tier: "editorial" | "additive" | "breaking",
-  options: { app?: string; commit?: string } = {},
-): Promise<string[]> {
-  const app = options.app ?? APP;
-  const sections: { hash: string; text: string }[] = [];
-  const purposes: ManifestInput["purposes"] = [];
-  for (const purpose of declared) {
-    const hash = await hashSection(purpose.text);
-    sections.push({ hash, text: purpose.text });
-    purposes.push({
-      id: `${app}/${purpose.name}`,
-      class: "personal",
-      owner: "person",
-      instrument: purpose.instrument,
-      optional: purpose.optional ?? purpose.instrument === "consent",
-      revision: purpose.revision ?? 1,
-      data: purpose.data ?? { "contact.email": ["use"] },
-      recipients: purpose.recipients ?? [],
-      ...(purpose.retention === undefined ? {} : { retention: purpose.retention }),
-      section: { path: `sections/${purpose.name}.md`, hash },
-    });
-  }
-  const response = await fetch(`${CORE_ORIGIN}/v1/apps/${app}/manifests`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${await mint("ci", { repository: REPOSITORY, ref: REF })}`,
-      "content-type": "application/json",
-      [PROTOCOL_HEADER]: "0",
-    },
-    body: JSON.stringify({
-      manifest: {
-        v: 0,
-        app,
-        commit: options.commit ?? "4f1c2ab",
-        purposes,
-        stores: [],
-        lowering: [],
-      },
-      sections,
-      tier,
-    }),
-  });
-  const body = await json<{ policyVersions: { id: string }[] }>(response);
-  return body.policyVersions.map((version) => version.id);
-}
-
-/** Approves versions as the privacy contact and publishes what is due. */
-export async function approveAndPublish(ids: readonly string[]): Promise<void> {
-  for (const id of ids) {
-    await admin(`/policy-versions/${encodeURIComponent(id)}/approve`, { method: "POST" });
-  }
-  await admin("/publish", { method: "POST" });
-}
-
-/** The app's policy versions in one state. */
-export async function versionsIn(
-  state: "pending" | "approved" | "published" | "rejected",
+/** Calls a protocol endpoint of core as the middleware in front of the app. */
+export async function gate<T = unknown>(
+  path: string,
+  body?: unknown,
   app: string = APP,
-): Promise<{ id: string; version: { document: string } }[]> {
-  const { policyVersions } = await admin<{
-    policyVersions: { id: string; version: { document: string } }[];
-  }>(`/policy-versions?app=${app}&state=${state}`);
-  return policyVersions;
+): Promise<T> {
+  const response = await fetch(`${CORE_ORIGIN}${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      authorization: `Bearer ${await mint("gate", { app })}`,
+      [PROTOCOL_HEADER]: "0",
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return json<T>(response);
+}
+
+/** The middleware reports the `PRIVACY.md` it read from the app. Returns the version. */
+export async function observePolicy(
+  content: string = POLICY,
+  app: string = APP,
+): Promise<PolicyVersion> {
+  const response = await gate<{ status: string; version: PolicyVersion }>(
+    `/v1/apps/${app}/policy/observed`,
+    { content, observedAt: new Date().toISOString() },
+    app,
+  );
+  if (response.status === "invalid") throw new Error("The test policy is not valid");
+  return response.version;
+}
+
+/** The privacy contact approves a version; it comes into force at once. */
+export async function approve(number: number, app: string = APP): Promise<void> {
+  await admin(`/apps/${app}/policy/versions/${number}/approve`, {
+    method: "POST",
+    body: { variables: VARIABLES },
+  });
+}
+
+/** The app's policy versions in one state, newest first. */
+export async function versionsIn(
+  state: PolicyVersion["state"],
+  app: string = APP,
+): Promise<PolicyVersion[]> {
+  const { versions } = await admin<{ versions: { version: PolicyVersion }[] }>(
+    `/apps/${app}/policy/versions`,
+  );
+  return versions.map((entry) => entry.version).filter((version) => version.state === state);
 }
 
 /**
  * Brings core to where every test file can start: setup complete, the app registered, and its
- * first manifest published. Does nothing that is already done, so files can run on their own or
- * after one another.
+ * first policy version in force. Does nothing that is already done, so files can run on their
+ * own or after one another.
  */
 export async function baseline(): Promise<void> {
   await completeSetup();
   await registerApp();
-  if ((await versionsIn("published")).length === 0) {
-    await approveAndPublish(await submitManifest(DECLARED, "additive"));
+  if ((await versionsIn("in_force")).length === 0) {
+    await approve((await observePolicy()).number);
   }
 }
 
-/** Switches a purpose on or off for the deployment. */
-export async function enablePurpose(purpose: string, enabled = true): Promise<void> {
-  await admin("/purposes", { method: "PUT", body: { purpose, enabled } });
+/**
+ * A proof of consent that verifies: the page was scrolled to the end of the policy and the
+ * button pressed within its boundaries.
+ */
+export function proofOf(surface: ConsentProof["surface"] = "consent_page"): ConsentProof {
+  const samples: TraceSample[] = [
+    { kind: "s", t: 400, x: 0, y: 600 },
+    { kind: "m", t: 650, x: 300, y: 880 },
+    { kind: "d", t: 786, x: 312, y: 905 },
+    { kind: "u", t: 871, x: 312, y: 905 },
+  ];
+  const summary = summarizeTrace(samples);
+  return {
+    v: 0,
+    surface,
+    trace: encodeTrace(samples),
+    dropped: 0,
+    summary,
+    viewport: { width: 1280, height: 720 },
+    policyEnd: 1200,
+    endReached: true,
+    button: {
+      id: surface === "consent_page" ? "allow_selected" : "confirm",
+      text: surface === "consent_page" ? "Allow selected" : "Confirm",
+      rect: { x: 280, y: 890, width: 160, height: 40 },
+    },
+    activation: "pointer",
+    landing: { x: 312, y: 905 },
+    pressedAt: summary.durationMs,
+  };
+}
+
+/**
+ * Records a consent as the middleware would after a visitor pressed "Allow selected": the
+ * record for the version in force, its proof, and the middleware's receipt. Returns the record's
+ * ID.
+ */
+export async function recordConsent(
+  subject: string,
+  granted: string[],
+  app: string = APP,
+): Promise<string> {
+  const [version] = await versionsIn("in_force", app);
+  if (!version) throw new Error("No policy version is in force");
+  const offered: Record<string, { revision: number; block: string }> = {};
+  for (const declaration of version.declarations) {
+    if (declaration.optional) {
+      offered[declaration.id] = { revision: declaration.revision, block: declaration.block };
+    }
+  }
+  const proof = proofOf();
+  const person = subject.startsWith("device:") ? undefined : subject;
+  const event: EventInput = {
+    v: 0,
+    type: "consent",
+    app,
+    subject,
+    ...(person === undefined ? {} : { actor: person, authority: ["consent.manage"] }),
+    occurredAt: new Date(Date.now() - 1000).toISOString(),
+    origin: "gate",
+    version: version.number,
+    policy: version.root,
+    offered,
+    granted: granted.toSorted(),
+    proof: await hashProof(proof),
+  };
+  const { receipt } = await json<{ receipt: string }>(
+    await fetch(`${STUB_ORIGIN}/__receipt`, { method: "POST", body: JSON.stringify(event) }),
+  );
+  const { id } = await gate<{ id: string }>(
+    `/v1/apps/${app}/consents`,
+    { event, proof, receipt },
+    app,
+  );
+  return id;
 }
 
 /** The link an app gives its user to open the privacy centre: the identity token in the fragment. */
 export async function privacyCentreLink(
   name: string,
-  more: { subject?: string; org?: string; authority?: string[]; path?: string } = {},
+  more: { subject?: string; authority?: string[]; path?: string } = {},
 ): Promise<string> {
   const { path, ...identity } = more;
   const token = await mint("identity", { app: APP, user: name, ...identity });

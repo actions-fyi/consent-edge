@@ -3,7 +3,7 @@
  * interfaces it was written against, its kind, an ID, and a Valibot schema for its configuration,
  * from which the admin dashboard builds its settings form.
  */
-import type { AppSlug, Hash, PurposeId, SubjectId, Timestamp } from "@consentedge/schema";
+import type { AppSlug, DeclarationId, Hash, SubjectId, Tier, Timestamp } from "@consentedge/schema";
 import type * as v from "valibot";
 import type { FactsFacade, PluginContext } from "./facade.ts";
 import type { PluginApiVersion } from "./version.ts";
@@ -53,10 +53,10 @@ export interface StorageAdapter<
   migrate?(bindings: Bindings, config: Config): Promise<void>;
 }
 
-/** Something observed at runtime or in an audit (glossary: Detection). No personal data. */
+/** Something observed at runtime or in an audit (glossary: Finding). No personal data. */
 export interface Detection {
-  kind: "cookie" | "script" | "request";
-  /** The cookie name, script URL or request host. */
+  kind: "cookie" | "storage" | "script" | "host";
+  /** The cookie name, storage key, script path or host. */
   name: string;
   /** The host it was observed on. */
   host?: string;
@@ -64,15 +64,22 @@ export interface Detection {
   observedAt: Timestamp;
 }
 
-/** Detection source: yields detections for the unknown-cookie queue. Runs in core. */
+/** Detection source: yields detections for the findings of the admin dashboard. Runs in core. */
 export interface DetectionSource<Config = unknown> extends PluginBase<"detection", Config> {
   collect(context: PluginContext<Config>): Promise<Detection[]>;
 }
 
-/** What a notifier is told about. Identifiers only: no names, no addresses. */
+/**
+ * What a notifier is told about. Identifiers only: no names, no addresses.
+ *
+ * - `policy.pending`: core saw new policy content of an app and gave it a version number. It
+ *   waits for the privacy contact's decision (protocol §6).
+ * - `policy.in_force`: an approved version came into force.
+ * - `request.created`, `request.overdue`: a data-subject request.
+ */
 export type Notification =
-  | { type: "policy.pending"; app: AppSlug; policy: Hash; document: string }
-  | { type: "policy.published"; app: AppSlug; policy: Hash; document: string; revision: number }
+  | { type: "policy.pending"; app: AppSlug; number: number; root: Hash; tier: Tier }
+  | { type: "policy.in_force"; app: AppSlug; number: number; root: Hash; tier: Tier }
   | { type: "request.created"; app: AppSlug; request: string; deadline: Timestamp }
   | { type: "request.overdue"; app: AppSlug; request: string; deadline: Timestamp };
 
@@ -82,20 +89,22 @@ export interface Notifier<Config = unknown> extends PluginBase<"notifier", Confi
   notify(notification: Notification, context: PluginContext<Config>): Promise<void>;
 }
 
-/** A change of a grant, as a consent sync receives it. */
+/** A change of a party's choice for one declaration, as a consent sync receives it. */
 export interface GrantChange {
   app: AppSlug;
   subject: SubjectId;
-  purpose: PurposeId;
-  state: "granted" | "withdrawn" | "objected";
-  revision: number;
+  declaration: DeclarationId;
+  /** `granted`: a consent allowed it. `declined`: a consent offered it and did not. */
+  state: "granted" | "declined" | "withdrawn";
+  /** The declaration's revision the consent names. Absent for a withdrawal. */
+  revision?: number;
   occurredAt: Timestamp;
 }
 
 /** Consent sync: mirrors grants to a newsletter or CRM tool. Runs in core through the queue. */
 export interface ConsentSync<Config = unknown> extends PluginBase<"consent-sync", Config> {
-  /** The purposes the sync cares about; absent means all. */
-  purposes?(config: Config): readonly PurposeId[];
+  /** The declarations the sync cares about; absent means all. */
+  declarations?(config: Config): readonly DeclarationId[];
   /** Throwing makes the queue retry the change. */
   sync(change: GrantChange, context: PluginContext<Config>): Promise<void>;
 }

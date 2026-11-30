@@ -4,7 +4,13 @@
  */
 export { PLUGIN_API_VERSION } from "./version.ts";
 export type { PluginApiVersion } from "./version.ts";
-export type { DeploymentFacts, FactsFacade, PluginCache, PluginContext } from "./facade.ts";
+export type {
+  DeploymentFacts,
+  FactsFacade,
+  PluginCache,
+  PluginContext,
+  PluginFetch,
+} from "./facade.ts";
 export { PLUGIN_KINDS } from "./plugins.ts";
 export type {
   ConsentSync,

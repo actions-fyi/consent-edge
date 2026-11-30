@@ -1,5 +1,5 @@
 /**
- * Delivery of webhooks to an app (protocol §10: `sync.poke`, `policy.published`,
+ * Delivery of webhooks to an app (protocol §11: `sync.poke`, `policy.in_force`,
  * `request.created`): a signed `POST` to `/webhooks` under the app's base URL.
  */
 import { APP_ROUTES, PROTOCOL_VERSION, toTimestamp, WebhookSchema } from "@consentedge/schema";

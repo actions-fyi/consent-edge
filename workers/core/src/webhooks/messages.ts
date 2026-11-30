@@ -1,8 +1,9 @@
 /**
  * What travels on the webhook queue (architecture: "Queues: webhook delivery, with a dead-letter
  * queue"). A request handler only enqueues; delivery happens in the queue consumer, so no request
- * waits for an app (protocol §10, "Webhooks from core to the app").
+ * waits for an app or for a notifier (protocol §11, "Webhooks").
  */
+import type { Notification } from "@consentedge/plugin-api";
 import type { Webhook } from "@consentedge/schema";
 import * as v from "valibot";
 
@@ -30,8 +31,15 @@ export interface DispatchMessage {
   origin?: string;
 }
 
+/** Tell the notifier plugins about something, e.g. a policy version that awaits approval. */
+export interface NotifyMessage {
+  kind: "notify";
+  notification: Notification;
+  origin?: string;
+}
+
 /** Any message on the webhook queue. */
-export type QueueMessage = WebhookMessage | DispatchMessage;
+export type QueueMessage = WebhookMessage | DispatchMessage | NotifyMessage;
 
 /** Valibot schema for the outer shape of a queue message; the payload is checked on delivery. */
 export const QueueMessageSchema = v.variant("kind", [
@@ -45,6 +53,11 @@ export const QueueMessageSchema = v.variant("kind", [
   v.object({
     kind: v.literal("request.dispatch"),
     request: v.string(),
+    origin: v.exactOptional(v.string()),
+  }),
+  v.object({
+    kind: v.literal("notify"),
+    notification: v.looseObject({ type: v.string(), app: v.string() }),
     origin: v.exactOptional(v.string()),
   }),
 ]);
@@ -80,6 +93,19 @@ export async function enqueueDispatch(
   await queue.send({
     kind: "request.dispatch",
     request,
+    ...(origin === undefined ? {} : { origin }),
+  });
+}
+
+/** Enqueues a notification for the notifier plugins of the deployment. */
+export async function enqueueNotification(
+  queue: WebhookQueue,
+  notification: Notification,
+  origin?: string,
+): Promise<void> {
+  await queue.send({
+    kind: "notify",
+    notification,
     ...(origin === undefined ? {} : { origin }),
   });
 }

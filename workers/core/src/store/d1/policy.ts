@@ -1,408 +1,229 @@
 /**
- * Manifests, sections and policy versions in D1 (architecture: `manifests`, `sections`,
- * `policy_versions`; plus `purposes`, the index of every purpose an app declared).
+ * Policy versions in D1 (architecture: `policies`; protocol §6). Rows are only ever added and
+ * moved through their lifecycle; nothing is deleted and no content is changed.
  */
-import type { Hash, Manifest, PolicyVersion, PolicyVersionState, Tier } from "@consentedge/schema";
-import { and, asc, desc, eq, isNotNull, isNull, lte, sql } from "drizzle-orm";
-import { manifests, policyVersions, purposes, sectionPlacements, sections } from "../schema.ts";
+import type { PolicyVersion } from "@consentedge/schema";
+import { PROTOCOL_VERSION } from "@consentedge/schema";
+import { and, asc, desc, eq, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
+import { policies } from "../schema.ts";
 import type { PolicyStore } from "../store.ts";
-import type {
-  ManifestRecord,
-  PlacementRecord,
-  PolicyVersionRow,
-  SectionOwner,
-  SectionRecord,
-} from "../types.ts";
-import { jsonList, jsonRows, statement, type Db } from "./db.ts";
+import type { PolicyRow, StoredComparison } from "../types.ts";
+import { isUniqueViolation, type Db } from "./db.ts";
 
-function toManifest(row: typeof manifests.$inferSelect): ManifestRecord {
-  return {
-    hash: row.hash as Hash,
+function toRow(row: typeof policies.$inferSelect): PolicyRow {
+  const version: PolicyVersion = {
+    v: PROTOCOL_VERSION,
     app: row.app,
-    manifest: JSON.parse(row.body) as Manifest,
-    tier: row.tier as Tier | null,
-    minimumTier: row.minimumTier as Tier | null,
-    submittedAt: row.submittedAt,
-    publishedAt: row.publishedAt,
-  };
-}
-
-function toSection(row: typeof sections.$inferSelect): SectionRecord {
-  return {
-    hash: row.hash as Hash,
-    text: row.text,
-    owner: row.owner as SectionOwner,
-    app: row.app,
-    source: row.source as Hash | null,
-    createdAt: row.createdAt,
-  };
-}
-
-function toPlacement(row: typeof sectionPlacements.$inferSelect): PlacementRecord {
-  return {
-    id: row.id,
-    owner: row.owner as PlacementRecord["owner"],
-    app: row.app,
-    document: row.document,
+    number: row.number,
+    source: row.source as PolicyVersion["source"],
     locale: row.locale,
-    regions: row.regions === null ? null : (JSON.parse(row.regions) as string[]),
-    position: row.position as PlacementRecord["position"],
-    sort: row.sort,
-    hash: row.hash as Hash,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
-
-function toPolicyVersion(row: typeof policyVersions.$inferSelect): PolicyVersionRow {
-  return {
-    id: row.id as Hash,
-    app: row.app,
-    version: JSON.parse(row.body) as PolicyVersion,
-    state: row.state as PolicyVersionState,
-    tier: row.tier as Tier,
-    revision: row.revision,
+    root: row.root as PolicyVersion["root"],
+    categories: JSON.parse(row.categories) as PolicyVersion["categories"],
+    declarations: JSON.parse(row.declarations) as PolicyVersion["declarations"],
+    ownSection: row.ownSection,
+    variables:
+      row.variables === null ? null : (JSON.parse(row.variables) as Record<string, string>),
+    state: row.state as PolicyVersion["state"],
+    tier: row.tier as PolicyVersion["tier"],
+    comparedWith: row.comparedWith,
     createdAt: row.createdAt,
     approvedAt: row.approvedAt,
+    effectiveAt: row.effectiveAt,
+  };
+  return {
+    version,
+    content: row.content,
+    comparison: JSON.parse(row.comparison) as StoredComparison,
     approvedBy: row.approvedBy,
-    publishedAt: row.publishedAt,
+    inForceAt: row.inForceAt,
     rejectedAt: row.rejectedAt,
     rejectedBy: row.rejectedBy,
+    supersededAt: row.supersededAt,
     announcedAt: row.announcedAt,
   };
 }
 
-/** The manifest and policy part of the store on D1. */
+/** The condition that selects one version of one app. */
+function one(app: string, number: number) {
+  return and(eq(policies.app, app), eq(policies.number, number));
+}
+
+/** The policy part of the store on D1. */
 export function policyStore(db: Db): PolicyStore {
   return {
-    async saveManifest(input) {
-      const { manifest } = input;
-      const declared = manifest.purposes.map((purpose) => ({ purpose: purpose.id }));
-      await db.$client.batch([
-        statement(
-          db,
-          `INSERT INTO manifests (hash, app, "commit", body, tier, minimum_tier, submitted_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (hash) DO NOTHING`,
-          input.hash,
-          manifest.app,
-          manifest.commit,
-          JSON.stringify(manifest),
-          input.tier ?? null,
-          input.minimumTier ?? null,
-          input.submittedAt,
-        ),
-        statement(
-          db,
-          `INSERT INTO purposes (app, purpose, first_manifest, created_at)
-           SELECT ?, value ->> 'purpose', ?, ? FROM json_each(?) WHERE true
-           ON CONFLICT (app, purpose) DO NOTHING`,
-          manifest.app,
-          input.hash,
-          input.submittedAt,
-          JSON.stringify(declared),
-        ),
-      ]);
+    async createPolicy(input) {
+      try {
+        await db.batch([
+          db.insert(policies).values({
+            app: input.app,
+            number: input.number,
+            root: input.root,
+            source: input.source,
+            locale: input.locale,
+            content: input.content,
+            categories: JSON.stringify(input.categories),
+            declarations: JSON.stringify(input.declarations),
+            ownSection: input.ownSection,
+            state: "pending",
+            tier: input.tier,
+            comparedWith: input.comparedWith,
+            comparison: JSON.stringify(input.comparison),
+            createdAt: input.createdAt,
+          }),
+          // A later version takes the place of the ones that still waited (protocol §6).
+          db
+            .update(policies)
+            .set({ state: "superseded", supersededAt: input.createdAt })
+            .where(
+              and(
+                eq(policies.app, input.app),
+                eq(policies.state, "pending"),
+                lt(policies.number, input.number),
+              ),
+            ),
+        ]);
+        return true;
+      } catch (error) {
+        if (isUniqueViolation(error)) return false;
+        throw error;
+      }
     },
 
-    async getManifest(hash) {
-      const row = await db.select().from(manifests).where(eq(manifests.hash, hash)).get();
-      return row ? toManifest(row) : null;
+    async getPolicy(app, number) {
+      const row = await db.select().from(policies).where(one(app, number)).get();
+      return row ? toRow(row) : null;
     },
 
-    async publishManifest(app, hash, at) {
-      const updated = await db
-        .update(manifests)
-        .set({ publishedAt: at })
-        .where(and(eq(manifests.hash, hash), eq(manifests.app, app)))
-        .returning({ hash: manifests.hash })
-        .all();
-      return updated.length > 0;
-    },
-
-    async getPublishedManifest(app) {
+    async latestPolicy(app) {
       const row = await db
         .select()
-        .from(manifests)
-        .where(and(eq(manifests.app, app), isNotNull(manifests.publishedAt)))
-        .orderBy(desc(manifests.publishedAt), desc(manifests.submittedAt), desc(manifests.hash))
+        .from(policies)
+        .where(eq(policies.app, app))
+        .orderBy(desc(policies.number))
         .limit(1)
         .get();
-      return row ? toManifest(row) : null;
+      return row ? toRow(row) : null;
     },
 
-    async putSections(rows) {
-      if (rows.length === 0) return;
-      await db.run(sql`
-        INSERT INTO sections (hash, text, owner, app, source, created_at)
-        SELECT value ->> 'hash', value ->> 'text', value ->> 'owner', value ->> 'app',
-               value ->> 'source', value ->> 'createdAt'
-        FROM ${jsonRows(rows)} WHERE true
-        ON CONFLICT (hash) DO NOTHING`);
+    async policyInForce(app) {
+      const row = await db
+        .select()
+        .from(policies)
+        .where(and(eq(policies.app, app), eq(policies.state, "in_force")))
+        .orderBy(desc(policies.number))
+        .limit(1)
+        .get();
+      return row ? toRow(row) : null;
     },
 
-    async getSections(hashes) {
-      if (hashes.length === 0) return [];
+    async listPolicies(app) {
       const rows = await db
         .select()
-        .from(sections)
-        .where(sql`${sections.hash} IN ${jsonList(hashes)}`)
-        .orderBy(asc(sections.hash))
+        .from(policies)
+        .where(eq(policies.app, app))
+        .orderBy(desc(policies.number))
         .all();
-      return rows.map(toSection);
+      return rows.map(toRow);
     },
 
-    async createPolicyVersion(row) {
-      const created = await db
-        .insert(policyVersions)
-        .values({
-          id: row.id,
-          app: row.app,
-          document: row.version.document,
-          locale: row.version.locale,
-          region: row.version.region,
-          manifest: row.version.manifest,
-          body: JSON.stringify(row.version),
-          effectiveAt: row.version.effectiveAt,
-          createdAt: row.createdAt,
-          state: row.state,
-          tier: row.tier,
-          revision: row.revision,
-          approvedAt: row.approvedAt,
-          approvedBy: row.approvedBy,
-          publishedAt: row.publishedAt,
-          rejectedAt: row.rejectedAt,
-          rejectedBy: row.rejectedBy ?? null,
-          announcedAt: row.announcedAt ?? null,
-        })
-        .onConflictDoNothing({ target: policyVersions.id })
-        .returning({ id: policyVersions.id })
-        .all();
-      return created.length > 0;
-    },
-
-    async publishBatch(publication) {
-      const moves = publication.versions.map((version) =>
-        statement(
-          db,
-          `UPDATE policy_versions SET state = 'published', published_at = ?, revision = ?
-           WHERE id = ? AND app = ? AND state = 'approved' RETURNING id`,
-          publication.publishedAt,
-          version.revision,
-          version.id,
-          publication.app,
-        ),
-      );
-      const more: D1PreparedStatement[] = [];
-      if (publication.manifest) {
-        more.push(
-          statement(
-            db,
-            `UPDATE manifests SET published_at = ? WHERE hash = ? AND app = ?`,
-            publication.manifest.at,
-            publication.manifest.hash,
-            publication.app,
-          ),
-        );
-      }
-      if (publication.purposeSettings.length > 0) {
-        more.push(
-          statement(
-            db,
-            `INSERT INTO purpose_settings (purpose, enabled, updated_at)
-             SELECT value ->> 'purpose', value ->> 'enabled', ? FROM json_each(?) WHERE true
-             ON CONFLICT (purpose) DO NOTHING`,
-            publication.manifest?.at ?? publication.publishedAt,
-            JSON.stringify(publication.purposeSettings),
-          ),
-        );
-      }
-      const results = await db.$client.batch<{ id: string }>([...moves, ...more]);
-      return results
-        .slice(0, moves.length)
-        .flatMap((result) => result.results.map((row) => row.id as Hash));
-    },
-
-    async markAnnounced(id, at) {
-      const updated = await db
-        .update(policyVersions)
-        .set({ announcedAt: at })
-        .where(and(eq(policyVersions.id, id), isNull(policyVersions.announcedAt)))
-        .returning({ id: policyVersions.id })
-        .all();
-      return updated.length > 0;
-    },
-
-    async clearAnnounced(id) {
-      await db
-        .update(policyVersions)
-        .set({ announcedAt: null })
-        .where(eq(policyVersions.id, id))
-        .run();
-    },
-
-    async publishedRevisions(app) {
-      const rows = await db.all<{ purpose: string; revision: number }>(sql`
-        SELECT purpose.value ->> 'id' AS purpose, MAX(purpose.value ->> 'revision') AS revision
-        FROM manifests, json_each(manifests.body, '$.purposes') AS purpose
-        WHERE manifests.app = ${app} AND manifests.published_at IS NOT NULL
-        GROUP BY 1`);
-      return Object.fromEntries(rows.map((row) => [row.purpose, Number(row.revision)]));
-    },
-
-    async getPolicyVersion(id) {
-      const row = await db.select().from(policyVersions).where(eq(policyVersions.id, id)).get();
-      return row ? toPolicyVersion(row) : null;
-    },
-
-    async listPolicyVersions(app, filter = {}) {
+    async findPolicies(search = {}) {
       const rows = await db
         .select()
-        .from(policyVersions)
+        .from(policies)
         .where(
           and(
-            eq(policyVersions.app, app),
-            filter.document === undefined
+            search.app === undefined ? undefined : eq(policies.app, search.app),
+            search.state === undefined ? undefined : eq(policies.state, search.state),
+            search.effectiveUntil === undefined
               ? undefined
-              : eq(policyVersions.document, filter.document),
-            filter.state === undefined ? undefined : eq(policyVersions.state, filter.state),
-          ),
-        )
-        .orderBy(asc(policyVersions.effectiveAt), asc(policyVersions.id))
-        .all();
-      return rows.map(toPolicyVersion);
-    },
-
-    async findPolicyVersions(filter = {}) {
-      const rows = await db
-        .select()
-        .from(policyVersions)
-        .where(
-          and(
-            filter.app === undefined ? undefined : eq(policyVersions.app, filter.app),
-            filter.document === undefined
-              ? undefined
-              : eq(policyVersions.document, filter.document),
-            filter.state === undefined ? undefined : eq(policyVersions.state, filter.state),
-            filter.manifest === undefined
-              ? undefined
-              : eq(policyVersions.manifest, filter.manifest),
-            filter.effectiveUntil === undefined
-              ? undefined
-              : lte(policyVersions.effectiveAt, filter.effectiveUntil),
-            filter.unannounced === true
-              ? and(eq(policyVersions.state, "published"), isNull(policyVersions.announcedAt))
+              : lte(policies.effectiveAt, search.effectiveUntil),
+            search.unannounced === true
+              ? and(eq(policies.state, "in_force"), isNull(policies.announcedAt))
               : undefined,
           ),
         )
-        .orderBy(
-          asc(policyVersions.effectiveAt),
-          asc(policyVersions.createdAt),
-          asc(policyVersions.id),
-        )
+        .orderBy(asc(policies.effectiveAt), asc(policies.app), asc(policies.number))
         .all();
-      return rows.map(toPolicyVersion);
+      return rows.map(toRow);
     },
 
-    async transitionPolicyVersion(id, from, to) {
-      const updated = await db
-        .update(policyVersions)
+    async approvePolicy(app, number, approval) {
+      const moved = await db
+        .update(policies)
         .set({
-          state: to.state,
-          ...(to.revision === undefined ? {} : { revision: to.revision }),
-          ...(to.approvedAt === undefined ? {} : { approvedAt: to.approvedAt }),
-          ...(to.approvedBy === undefined ? {} : { approvedBy: to.approvedBy }),
-          ...(to.publishedAt === undefined ? {} : { publishedAt: to.publishedAt }),
-          ...(to.rejectedAt === undefined ? {} : { rejectedAt: to.rejectedAt }),
-          ...(to.rejectedBy === undefined ? {} : { rejectedBy: to.rejectedBy }),
+          state: "approved",
+          variables: JSON.stringify(approval.variables),
+          approvedBy: approval.approvedBy,
+          approvedAt: approval.approvedAt,
+          effectiveAt: approval.effectiveAt,
         })
-        .where(and(eq(policyVersions.id, id), eq(policyVersions.state, from)))
-        .returning({ id: policyVersions.id })
+        .where(and(one(app, number), eq(policies.state, "pending")))
+        .returning({ number: policies.number })
         .all();
-      return updated.length > 0;
+      return moved.length > 0;
     },
 
-    async getSectionsBySource(sources) {
-      if (sources.length === 0) return [];
-      const rows = await db
-        .select()
-        .from(sections)
-        .where(sql`${sections.source} IN ${jsonList(sources)}`)
-        .orderBy(asc(sections.hash))
+    async rejectPolicy(app, number, by, at) {
+      const moved = await db
+        .update(policies)
+        .set({ state: "rejected", rejectedBy: by, rejectedAt: at })
+        .where(and(one(app, number), eq(policies.state, "pending")))
+        .returning({ number: policies.number })
         .all();
-      return rows.map(toSection);
+      return moved.length > 0;
     },
 
-    async listPlacements() {
-      const rows = await db
-        .select()
-        .from(sectionPlacements)
-        .orderBy(
-          asc(sectionPlacements.document),
-          desc(sectionPlacements.position),
-          asc(sectionPlacements.sort),
-          asc(sectionPlacements.id),
-        )
+    async enforcePolicy(app, number, at) {
+      const [moved] = await db.batch([
+        db
+          .update(policies)
+          .set({ state: "in_force", inForceAt: at })
+          .where(and(one(app, number), eq(policies.state, "approved")))
+          .returning({ number: policies.number }),
+        // Runs in the same transaction, after the statement above: it sees its result.
+        db
+          .update(policies)
+          .set({ state: "superseded", supersededAt: at })
+          .where(
+            and(
+              eq(policies.app, app),
+              ne(policies.number, number),
+              or(
+                eq(policies.state, "in_force"),
+                and(inArray(policies.state, ["pending", "approved"]), lt(policies.number, number)),
+              ),
+              // Only when the version did come into force.
+              sql`EXISTS (SELECT 1 FROM policies AS target
+                          WHERE target.app = ${app} AND target.number = ${number}
+                            AND target.state = 'in_force')`,
+            ),
+          ),
+      ]);
+      return moved.length > 0;
+    },
+
+    async supersedePolicy(app, number, at) {
+      const moved = await db
+        .update(policies)
+        .set({ state: "superseded", supersededAt: at })
+        .where(and(one(app, number), inArray(policies.state, ["pending", "approved"])))
+        .returning({ number: policies.number })
         .all();
-      return rows.map(toPlacement);
+      return moved.length > 0;
     },
 
-    async getPlacement(id) {
-      const row = await db
-        .select()
-        .from(sectionPlacements)
-        .where(eq(sectionPlacements.id, id))
-        .get();
-      return row ? toPlacement(row) : null;
-    },
-
-    async putPlacement(placement) {
-      const values = {
-        owner: placement.owner,
-        app: placement.app,
-        document: placement.document,
-        locale: placement.locale,
-        regions: placement.regions === null ? null : JSON.stringify(placement.regions),
-        position: placement.position,
-        sort: placement.sort,
-        hash: placement.hash,
-        updatedAt: placement.updatedAt,
-      };
-      await db
-        .insert(sectionPlacements)
-        .values({ id: placement.id, createdAt: placement.createdAt, ...values })
-        .onConflictDoUpdate({ target: sectionPlacements.id, set: values })
-        .run();
-    },
-
-    async deletePlacement(id) {
-      const removed = await db
-        .delete(sectionPlacements)
-        .where(eq(sectionPlacements.id, id))
-        .returning({ id: sectionPlacements.id })
+    async markAnnounced(app, number, at) {
+      const marked = await db
+        .update(policies)
+        .set({ announcedAt: at })
+        .where(and(one(app, number), isNull(policies.announcedAt)))
+        .returning({ number: policies.number })
         .all();
-      return removed.length > 0;
+      return marked.length > 0;
     },
 
-    async knownPurposes(app, names) {
-      if (names.length === 0) return new Set();
-      const rows = await db
-        .select({ purpose: purposes.purpose })
-        .from(purposes)
-        .where(and(eq(purposes.app, app), sql`${purposes.purpose} IN ${jsonList(names)}`))
-        .all();
-      return new Set(rows.map((row) => row.purpose));
-    },
-
-    async knownDocuments(app, names) {
-      if (names.length === 0) return new Set();
-      const rows = await db
-        .selectDistinct({ document: policyVersions.document })
-        .from(policyVersions)
-        .where(
-          and(eq(policyVersions.app, app), sql`${policyVersions.document} IN ${jsonList(names)}`),
-        )
-        .all();
-      return new Set(rows.map((row) => row.document));
+    async clearAnnounced(app, number) {
+      await db.update(policies).set({ announcedAt: null }).where(one(app, number)).run();
     },
   };
 }

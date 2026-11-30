@@ -14,6 +14,7 @@ import type { Jwks, Problem } from "@consentedge/schema";
 import { env } from "cloudflare:workers";
 import { beforeAll, expect, test } from "vitest";
 import { createApp } from "../src/app.ts";
+import { SESSION_TOKEN_TYPE } from "../src/auth/user.ts";
 import {
   appToken,
   call,
@@ -23,6 +24,7 @@ import {
   ORIGIN,
   registerApp,
   testStore,
+  userSession,
 } from "./support/harness.ts";
 
 beforeAll(async () => {
@@ -63,13 +65,31 @@ test("every protected endpoint requires the token", async () => {
     "/v1/sync/root",
     "/v1/sync/buckets/3",
     "/v1/subjects/person%3Aapp-a%2F1/events",
-    "/v1/entitlements?subject=person%3Aapp-a%2F1",
-    "/v1/entitlements/token?subject=person%3Aapp-a%2F1",
+    "/v1/apps/app-a/policy",
+    "/v1/apps/app-a/policy/versions",
+    "/v1/apps/app-a/policy/versions/1",
+    "/v1/apps/app-a/subjects/person%3Aapp-a%2F1/consent",
+    `/v1/apps/app-a/consents/sha256:${"a".repeat(64)}/proof`,
   ];
   for (const path of paths) {
-    expect(await refusal(await call(path))).toBe("missing_token");
+    expect(await refusal(await call(path)), path).toBe("missing_token");
   }
-  expect(await refusal(await call("/v1/events", { body: { events: [] } }))).toBe("missing_token");
+  const posts = [
+    "/v1/events",
+    "/v1/apps/app-a/policy/observed",
+    "/v1/apps/app-a/policy/authored",
+    "/v1/apps/app-a/policy/versions/1/approve",
+    "/v1/apps/app-a/policy/versions/1/reject",
+    "/v1/apps/app-a/consents",
+    "/v1/apps/app-a/merges",
+    "/v1/apps/app-a/findings",
+    "/v1/apps/app-a/drift",
+    "/v1/apps/app-a/csp-reports",
+    "/v1/requests/r1/status",
+  ];
+  for (const path of posts) {
+    expect(await refusal(await call(path, { body: {} })), path).toBe("missing_token");
+  }
 });
 
 test("a token that is not a JWT, or names no app, is refused", async () => {
@@ -277,12 +297,10 @@ test("retired keys stay published; a missing signing key is an error without det
 test("what core signs verifies against the key set it publishes", async () => {
   const store = await testStore();
   expect(await store.getApp("app-a")).not.toBeNull();
-  const { body } = await callJson<{ token: string }>(
-    "/v1/entitlements/token?subject=person%3Aapp-a%2F1",
-    { as: "app-a" },
-  );
+  // Core signs the session it issues for an app's identity token.
+  const token = await userSession({ app: "app-a", user: "1" });
   const jwks = (await (await call(JWKS_PATH, { protocol: null })).json()) as Jwks;
-  const { header, claims } = await verifyWithJwks(body.token, jwks);
+  const { header, claims } = await verifyWithJwks(token, jwks, { typ: SESSION_TOKEN_TYPE });
   expect(header.kid).toBe(jwks.keys[0]?.kid);
-  expect(claims).toMatchObject({ iss: ORIGIN, aud: "app-a", sub: "person:app-a/1" });
+  expect(claims).toMatchObject({ iss: ORIGIN, app: "app-a", sub: "person:app-a/1" });
 });

@@ -1,10 +1,12 @@
 /**
  * Everything outside core that the end-to-end tests need, as one small HTTP server:
  *
- * - the admin sign-in (stands in for Cloudflare Access) and the CI token issuer (stands in for
- *   GitHub Actions): each publishes a key set, and mints tokens for the tests under `/__mint/`;
+ * - the admin sign-in (stands in for Cloudflare Access): it publishes a key set, and mints tokens
+ *   for the tests under `/__mint/`;
  * - an app: its key set, the endpoints an app implements (webhooks, export, erase, request
- *   status), and identity tokens for its users.
+ *   status), and identity tokens for its users;
+ * - the middleware of the site: one key set for the stub's origin, gate tokens for an app, and
+ *   receipts over consent records (`POST /__receipt`).
  *
  * Keys are made fresh on every start and never leave the process. Core itself is the real Worker
  * with real local bindings; only the network around it is played here.
@@ -14,13 +16,16 @@ import {
   base64UrlEncode,
   generateEd25519KeyPair,
   exportPublicJwk,
+  GATE_WELL_KNOWN,
   signAppToken,
+  signConsentReceipt,
+  signGateToken,
   signIdentityToken,
 } from "@consentedge/schema";
-import type { AuthorityScope } from "@consentedge/schema";
+import type { AuthorityScope, EventInput } from "@consentedge/schema";
 import { ADMIN_AUDIENCE, CORE_ORIGIN, STUB_ORIGIN } from "./ports.ts";
 
-/** A token issuer with an RS256 key, as Access and GitHub Actions have. */
+/** A token issuer with an RS256 key, as Cloudflare Access has. */
 interface Issuer {
   issuer: string;
   key: CryptoKey;
@@ -94,8 +99,11 @@ function send(response: ServerResponse, status: number, body?: unknown): void {
 /** Starts the stub on `port`. */
 export async function startStub(port: number): Promise<Server> {
   const admin = await rsaIssuer("admin");
-  const ci = await rsaIssuer("ci");
   const apps = new Map<string, StubApp>();
+  // The middleware of the stub's site: one key for every app registered with this origin.
+  const gatePair = await generateEd25519KeyPair();
+  const gateJwk = await exportPublicJwk(gatePair.publicKey);
+  const gate = { privateKey: gatePair.privateKey, kid: gateJwk.kid ?? "gate-key" };
 
   async function appOf(id: string): Promise<StubApp> {
     let app = apps.get(id);
@@ -125,21 +133,14 @@ export async function startStub(port: number): Promise<Server> {
         exp: inSeconds(3600),
       });
     }
-    if (kind === "ci") {
-      return rs256(ci, "ci-key", {
-        iss: ci.issuer,
-        aud: CORE_ORIGIN,
-        sub: `repo:${String(body["repository"])}:ref:${String(body["ref"])}`,
-        repository: body["repository"],
-        ref: body["ref"],
-        exp: inSeconds(300),
-      });
-    }
     const id = String(body["app"]);
     const app = await appOf(id);
     const signer = { privateKey: app.privateKey, kid: app.kid };
     if (kind === "app") {
       return signAppToken({ iss: id, aud: CORE_ORIGIN, exp: inSeconds(120) }, signer);
+    }
+    if (kind === "gate") {
+      return signGateToken({ iss: id, aud: CORE_ORIGIN, exp: inSeconds(120) }, gate);
     }
     const person = `person:${id}/${String(body["user"])}`;
     return signIdentityToken(
@@ -150,10 +151,8 @@ export async function startStub(port: number): Promise<Server> {
         sbj: typeof body["subject"] === "string" ? body["subject"] : person,
         auth: (body["authority"] as AuthorityScope[] | undefined) ?? [
           "consent.manage",
-          "terms.accept",
           "data.request",
         ],
-        ...(typeof body["org"] === "string" ? { org: body["org"] } : {}),
         exp: inSeconds(240),
         jti: crypto.randomUUID(),
       },
@@ -166,9 +165,16 @@ export async function startStub(port: number): Promise<Server> {
     const path = url.pathname;
     if (path === "/") return send(response, 200, { name: "consentedge-e2e-stub" });
     if (path === "/idp/admin/jwks") return send(response, 200, admin.jwks);
-    if (path === "/idp/ci/jwks") return send(response, 200, ci.jwks);
+    if (path === GATE_WELL_KNOWN.jwks) return send(response, 200, { keys: [gateJwk] });
+    // The middleware's signature over a consent record the test built.
+    if (path === "/__receipt" && request.method === "POST") {
+      const event = (await readJson(request)) as unknown as EventInput;
+      return send(response, 200, {
+        receipt: await signConsentReceipt(event, { ...gate, issuer: STUB_ORIGIN }),
+      });
+    }
 
-    const minting = /^\/__mint\/(admin|ci|app|identity)$/.exec(path);
+    const minting = /^\/__mint\/(admin|app|gate|identity)$/.exec(path);
     if (minting?.[1] && request.method === "POST") {
       return send(response, 200, { token: await mint(minting[1], await readJson(request)) });
     }

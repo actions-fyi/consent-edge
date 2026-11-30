@@ -1,12 +1,11 @@
 /**
- * The synchronisation endpoints (protocol §7), scoped to the calling app.
+ * The synchronisation endpoints (protocol §9), scoped to the calling app.
  */
 import {
   BucketParamSchema,
   hashString,
   ROUTES,
   rootDigest,
-  subjectApp,
   SubjectSchema,
 } from "@consentedge/schema";
 import type {
@@ -15,27 +14,16 @@ import type {
   SyncRootResponse,
 } from "@consentedge/schema";
 import { Hono } from "hono";
-import { requireApp } from "../auth/app-token.ts";
+import { requireCaller } from "../auth/app-token.ts";
+import { assertOwnSubject } from "./consents.ts";
 import type { CoreEnv } from "../env.ts";
-import { HttpProblem } from "../http/problem.ts";
 import { parseInput } from "../http/validate.ts";
-
-/**
- * Answers `forbidden` unless the subject is one the app may see: its own persons and
- * organisations, and devices (which have no app; core keeps them per app).
- */
-export function assertOwnSubject(app: string, subject: string): void {
-  const owner = subjectApp(subject);
-  if (owner !== undefined && owner !== app) {
-    throw new HttpProblem("forbidden", { detail: "The subject belongs to another app." });
-  }
-}
 
 /** Sync for app servers: root, bucket, and a subject's events. */
 export function syncRoutes(): Hono<CoreEnv> {
   const routes = new Hono<CoreEnv>();
-  routes.use("/v1/sync/*", requireApp());
-  routes.use("/v1/subjects/*", requireApp());
+  routes.use("/v1/sync/*", requireCaller("app"));
+  routes.use("/v1/subjects/*", requireCaller("app"));
 
   routes.get(ROUTES.syncRoot.path, async (c) => {
     const buckets = await c.var.store.bucketDigests(c.var.caller.app.id);

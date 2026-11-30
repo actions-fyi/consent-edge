@@ -1,28 +1,44 @@
 /**
- * Setup of a deployment (scope: "Privacy contact: named in setup; required before the setup
- * banner clears").
+ * Setup of a deployment: the privacy contact, the template variable values and the rights
+ * sections (protocol §4, §6; glossary: Privacy contact).
  */
-import { LocaleSchema, RegionSchema } from "@consentedge/schema";
+import {
+  JurisdictionSelectorSchema,
+  LocaleSchema,
+  parseTemplate,
+  toTimestamp,
+  VariableValuesSchema,
+} from "@consentedge/schema";
 import { Hono } from "hono";
 import * as v from "valibot";
 import { forbidden } from "../auth/refusal.ts";
 import type { AdminCaller, CoreEnv } from "../env.ts";
 import { jsonBody, parseInput } from "../http/validate.ts";
-import { isPrivacyContact, loadSettings } from "../policy/settings.ts";
-import { VARIABLE_NAME } from "../policy/template.ts";
+import { isContact, loadSettings } from "../policy/settings.ts";
 import type { Store } from "../store/index.ts";
 import type { SetupCheck, SetupStatus } from "./types.ts";
 
 export type { SetupCheck, SetupStatus } from "./types.ts";
 
-function distinctList<S extends v.GenericSchema<string>>(item: S) {
-  return v.pipe(
-    v.array(item),
+/** Valibot schema for the identity of a privacy contact: an email address or `sub:<subject>`. */
+export const ContactSchema = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(320));
+
+/** Valibot schema for template variable values in settings: at most 200. */
+export const VariablesSchema = v.pipe(
+  VariableValuesSchema,
+  v.check((value) => Object.keys(value).length <= 200, "At most 200 variables"),
+);
+
+const RightsSectionSchema = v.strictObject({
+  jurisdiction: v.pipe(v.array(JurisdictionSelectorSchema), v.maxLength(100)),
+  locale: v.nullable(LocaleSchema),
+  markdown: v.pipe(
+    v.string(),
     v.minLength(1),
-    v.maxLength(50),
-    v.check((values: string[]) => new Set(values).size === values.length, "Must be distinct"),
-  );
-}
+    v.maxLength(20_000),
+    v.check((text) => parseTemplate(text).issues.length === 0, "Malformed template tag"),
+  ),
+});
 
 /**
  * Valibot schema for the body of `PUT /admin/api/setup`. The privacy contact is required: the
@@ -30,19 +46,9 @@ function distinctList<S extends v.GenericSchema<string>>(item: S) {
  * provider sends no verified email, the token's subject written `sub:<subject>`.
  */
 export const SetupSchema = v.strictObject({
-  privacyContact: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(320)),
-  locales: v.exactOptional(distinctList(LocaleSchema)),
-  regions: v.exactOptional(distinctList(RegionSchema)),
-  variables: v.exactOptional(
-    v.pipe(
-      v.record(
-        v.pipe(v.string(), v.regex(VARIABLE_NAME, "Expected a name such as controller.name")),
-        v.pipe(v.string(), v.maxLength(2000)),
-      ),
-      v.check((value) => Object.keys(value).length <= 200, "At most 200 variables"),
-      v.check((value) => !("app.id" in value), "app.id is set by core"),
-    ),
-  ),
+  privacyContact: ContactSchema,
+  variables: v.exactOptional(VariablesSchema),
+  rightsSections: v.exactOptional(v.pipe(v.array(RightsSectionSchema), v.maxLength(100))),
 });
 
 /** Computes the setup status. */
@@ -51,7 +57,6 @@ export async function setupStatus(
   env: Pick<Env, "CORE_ORIGIN">,
   admin: AdminCaller,
 ): Promise<SetupStatus> {
-  const { identity } = admin;
   const [settings, apps] = await Promise.all([loadSettings(store), store.listApps()]);
   const checks: SetupCheck[] = [
     {
@@ -65,7 +70,7 @@ export async function setupStatus(
       ok: (env.CORE_ORIGIN ?? "").trim() !== "",
       required: false,
       detail:
-        "Set the variable CORE_ORIGIN to core's public origin. Webhooks for scheduled publications cannot be signed without it.",
+        "Set the variable CORE_ORIGIN to core's public origin. Webhooks for versions that come into force on a schedule cannot be signed without it.",
     },
     { id: "apps", ok: apps.length > 0, required: false, detail: "Register an app." },
   ];
@@ -75,8 +80,8 @@ export async function setupStatus(
     missing,
     checks,
     settings,
-    identity,
-    isPrivacyContact: isPrivacyContact(settings, admin),
+    identity: admin.identity,
+    isPrivacyContact: isContact(settings.privacyContact, admin),
   };
 }
 
@@ -92,38 +97,38 @@ export function setupRoutes(): Hono<CoreEnv> {
 
   routes.put("/setup", async (c) => {
     const input = parseInput(SetupSchema, await jsonBody(c), "settings");
-    const { store } = c.var;
-    const { admin } = c.var;
+    const { store, admin } = c.var;
     const current = await loadSettings(store);
+    const contact = isContact(current.privacyContact, admin);
     // Naming the first privacy contact is open to any administrator. Replacing one is up to the
     // privacy contact, or approval would be worth no more than admin access.
     if (
       current.privacyContact !== null &&
       current.privacyContact.toLowerCase() !== input.privacyContact.toLowerCase() &&
-      !isPrivacyContact(current, admin)
+      !contact
     ) {
       throw forbidden(
         "not_privacy_contact",
         "Only the current privacy contact can name another one.",
       );
     }
-    // Locales, regions and template variables decide what the next policy versions say and
-    // which exist. Once there is a privacy contact, changing them is theirs as well.
+    // Variable values and rights sections decide what the next approved versions say. Once
+    // there is a privacy contact, changing them is theirs as well.
     const changesText =
-      (input.locales !== undefined && !same(input.locales, current.locales)) ||
-      (input.regions !== undefined && !same(input.regions, current.regions)) ||
-      (input.variables !== undefined && !same(input.variables, current.variables));
-    if (current.privacyContact !== null && changesText && !isPrivacyContact(current, admin)) {
+      (input.variables !== undefined && !same(input.variables, current.variables)) ||
+      (input.rightsSections !== undefined && !same(input.rightsSections, current.rightsSections));
+    if (current.privacyContact !== null && changesText && !contact) {
       throw forbidden(
         "not_privacy_contact",
-        "Only the privacy contact changes locales, regions and template variables.",
+        "Only the privacy contact changes template variables and rights sections.",
       );
     }
-    const now = new Date(c.var.deps.now()).toISOString();
+    const now = toTimestamp(c.var.deps.now());
     await store.putSetting("privacy_contact", input.privacyContact, now);
-    if (input.locales !== undefined) await store.putSetting("locales", input.locales, now);
-    if (input.regions !== undefined) await store.putSetting("regions", input.regions, now);
     if (input.variables !== undefined) await store.putSetting("variables", input.variables, now);
+    if (input.rightsSections !== undefined) {
+      await store.putSetting("rights_sections", input.rightsSections, now);
+    }
     return c.json(await setupStatus(store, c.env, admin));
   });
 

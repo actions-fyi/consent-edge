@@ -22,6 +22,20 @@
       "when": 1795964607217,
       "tag": "0002_announcements_budgets",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796005489363,
+      "tag": "0003_app_owned_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796005499211,
+      "tag": "0004_remove_old_model",
+      "breakpoints": true
     }
   ]
 }

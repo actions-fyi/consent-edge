@@ -13,6 +13,7 @@ import {
   ORIGIN,
   received,
   registerApp,
+  testStore,
   waitForReceived,
 } from "./support/harness.ts";
 
@@ -63,7 +64,6 @@ test("the bindings core declares are present", () => {
   expect(env.WEBHOOK_QUEUE).toBeDefined();
   expect(env.WEBHOOK_DLQ).toBeDefined();
   expect(env.MIGRATION_LOCK).toBeDefined();
-  expect(env.PUBLISH_LOCK).toBeDefined();
 });
 
 test("a webhook is a signed POST the app can verify against core's published keys", async () => {
@@ -202,4 +202,47 @@ test("an enqueued webhook travels through the queue to the app, which finds the 
   // Delivered once.
   await new Promise((resolve) => setTimeout(resolve, 200));
   expect(await received(APP)).toHaveLength(1);
+});
+
+const NOTIFY: QueueMessage = {
+  kind: "notify",
+  notification: {
+    type: "policy.pending",
+    app: APP,
+    number: 3,
+    root: `sha256:${"a".repeat(64)}` as never,
+    tier: "breaking",
+  },
+};
+
+test("a notification goes to the notifier plugins; one that fails is tried again", async () => {
+  // Without a configured URL the built-in notifier does nothing, and the message is settled.
+  const silent = await consume([NOTIFY]);
+  expect(silent.sent).toEqual([]);
+  expect(silent.result.explicitAcks).toEqual(["m0"]);
+
+  const store = await testStore();
+  await store.putSetting(
+    "plugin_config",
+    { "core.notify-webhook": { url: "https://notify.example/hook" } },
+    new Date().toISOString(),
+  );
+  const delivered = await consume([NOTIFY]);
+  expect(delivered.result.explicitAcks).toEqual(["m0"]);
+  expect(delivered.sent).toHaveLength(1);
+  expect(delivered.sent[0]?.request.url).toBe("https://notify.example/hook");
+  expect(delivered.sent[0]?.request.method).toBe("POST");
+  // Identifiers only: nothing about a person, and nothing of the policy's text.
+  expect(JSON.parse(delivered.sent[0]!.body)).toEqual(NOTIFY.notification);
+
+  const refused = await consume([NOTIFY], () => new Response("busy", { status: 503 }));
+  expect(refused.result.retryMessages.map((message) => message.msgId)).toEqual(["m0"]);
+  const unreachable = await consume([NOTIFY], () => {
+    throw new TypeError("network");
+  });
+  expect(unreachable.result.retryMessages).toHaveLength(1);
+
+  // A notification needs no origin: nothing is signed for a notifier.
+  const noOrigin = await consume([NOTIFY], undefined, { CORE_ORIGIN: "" });
+  expect(noOrigin.result.explicitAcks).toEqual(["m0"]);
 });

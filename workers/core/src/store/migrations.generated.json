@@ -51,5 +51,48 @@
       "ALTER TABLE `policy_versions` ADD `announced_at` text;",
       "UPDATE `policy_versions` SET `announced_at` = `published_at` WHERE `state` = 'published' AND `announced_at` IS NULL;"
     ]
+  },
+  {
+    "tag": "0003_app_owned_policy",
+    "when": 1796005489363,
+    "hash": "eef18b97b234509ea2e194ac66ab708bef128f5a5a42f8288ba26b207db7eb9a",
+    "statements": [
+      "CREATE TABLE `consent_proofs` (\n\t`app` text NOT NULL,\n\t`event` text NOT NULL,\n\t`subject` text NOT NULL,\n\t`proof` text NOT NULL,\n\t`receipt` text NOT NULL,\n\t`created_at` text NOT NULL,\n\tPRIMARY KEY(`app`, `event`)\n);",
+      "CREATE INDEX `consent_proofs_subject` ON `consent_proofs` (`app`,`subject`);",
+      "CREATE TABLE `csp_violations` (\n\t`key` text PRIMARY KEY NOT NULL,\n\t`app` text NOT NULL,\n\t`directive` text NOT NULL,\n\t`host` text,\n\t`path` text,\n\t`keyword` text,\n\t`page` text NOT NULL,\n\t`enforced` integer NOT NULL,\n\t`count` integer NOT NULL,\n\t`first_seen_at` text NOT NULL,\n\t`last_seen_at` text NOT NULL\n);",
+      "CREATE INDEX `csp_violations_app` ON `csp_violations` (`app`,`last_seen_at`);",
+      "CREATE TABLE `drift_reports` (\n\t`key` text PRIMARY KEY NOT NULL,\n\t`app` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`method` text NOT NULL,\n\t`path` text NOT NULL,\n\t`declarations` text NOT NULL,\n\t`policy_version` integer,\n\t`count` integer NOT NULL,\n\t`first_seen_at` text NOT NULL,\n\t`last_seen_at` text NOT NULL\n);",
+      "CREATE INDEX `drift_reports_app` ON `drift_reports` (`app`,`last_seen_at`);",
+      "CREATE TABLE `findings` (\n\t`key` text PRIMARY KEY NOT NULL,\n\t`app` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`decision` text NOT NULL,\n\t`name` text,\n\t`pattern` text,\n\t`declaration` text,\n\t`host` text,\n\t`path` text NOT NULL,\n\t`source` text NOT NULL,\n\t`directive` text,\n\t`count` integer NOT NULL,\n\t`first_seen_at` text NOT NULL,\n\t`last_seen_at` text NOT NULL\n);",
+      "CREATE INDEX `findings_app` ON `findings` (`app`,`kind`,`last_seen_at`);",
+      "CREATE TABLE `policies` (\n\t`app` text NOT NULL,\n\t`number` integer NOT NULL,\n\t`root` text NOT NULL,\n\t`source` text NOT NULL,\n\t`locale` text NOT NULL,\n\t`content` text NOT NULL,\n\t`categories` text NOT NULL,\n\t`declarations` text NOT NULL,\n\t`own_section` integer NOT NULL,\n\t`variables` text,\n\t`state` text NOT NULL,\n\t`tier` text NOT NULL,\n\t`compared_with` integer,\n\t`comparison` text NOT NULL,\n\t`created_at` text NOT NULL,\n\t`approved_at` text,\n\t`approved_by` text,\n\t`effective_at` text,\n\t`in_force_at` text,\n\t`rejected_at` text,\n\t`rejected_by` text,\n\t`superseded_at` text,\n\t`announced_at` text,\n\tPRIMARY KEY(`app`, `number`)\n);",
+      "CREATE INDEX `policies_state_effective` ON `policies` (`state`,`effective_at`);",
+      "CREATE INDEX `policies_app_state` ON `policies` (`app`,`state`);",
+      "ALTER TABLE `apps` ADD `gate_origin` text;",
+      "ALTER TABLE `apps` ADD `validity` text DEFAULT 'P1Y' NOT NULL;",
+      "ALTER TABLE `apps` ADD `csp_mode` text DEFAULT 'report-only' NOT NULL;",
+      "ALTER TABLE `apps` ADD `region_rules` text;",
+      "ALTER TABLE `apps` ADD `variables` text DEFAULT '{}' NOT NULL;",
+      "ALTER TABLE `apps` ADD `privacy_contact` text;",
+      "ALTER TABLE `requests` ADD `declaration` text;"
+    ]
+  },
+  {
+    "tag": "0004_remove_old_model",
+    "when": 1796005499211,
+    "hash": "66210af66b7596569336285019f0c555661b94fbf655fd27ff85d3ed8a56e630",
+    "statements": [
+      "DROP TABLE `grants`;",
+      "DROP TABLE `manifests`;",
+      "DROP TABLE `policy_versions`;",
+      "DROP TABLE `purpose_settings`;",
+      "DROP TABLE `purposes`;",
+      "DROP TABLE `section_placements`;",
+      "DROP TABLE `sections`;",
+      "ALTER TABLE `apps` DROP COLUMN `ci_trust`;",
+      "ALTER TABLE `events` DROP COLUMN `purpose`;",
+      "ALTER TABLE `events` DROP COLUMN `document`;",
+      "ALTER TABLE `requests` DROP COLUMN `purpose`;"
+    ]
   }
 ]

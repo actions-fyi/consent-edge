@@ -7,34 +7,32 @@ import type { Hash, StoredEvent } from "@consentedge/schema";
 import type { LogAnchor } from "../log/chain.ts";
 import type { LogEntry } from "../log/chain.ts";
 import type {
-  ArchiveSegment,
-  BatchPublication,
-  EventPage,
-  EventSearch,
-  PlacementRecord,
-  PolicyVersionSearch,
-  PolicyVersionTransition,
-  PurposeSetting,
-  RequestFilter,
-  RequestInput,
-  RequestPatch,
-  RequestRecord,
   AppendOptions,
   AppendResult,
   AppInput,
   AppRecord,
+  ArchiveSegment,
   BucketContent,
+  CspViolationRecord,
   DeploymentSettings,
-  GrantRecord,
+  DriftRecord,
+  EventPage,
+  EventSearch,
+  FindingRecord,
   LogVerification,
-  ManifestRecord,
-  ManifestSave,
-  PolicyVersionFilter,
-  PolicyVersionRow,
-  SectionInput,
-  SectionRecord,
+  PolicyCreate,
+  PolicyRow,
+  PolicySearch,
+  ProofRecord,
+  ReportFilter,
+  RequestFilter,
+  RequestInput,
+  RequestPatch,
+  RequestRecord,
+  Seen,
   VerifyLogOptions,
 } from "./types.ts";
+import type { CspViolation, DriftReport, Finding, VariableValues } from "@consentedge/schema";
 
 /** Apps (architecture: `apps`). */
 export interface AppStore {
@@ -48,88 +46,105 @@ export interface AppStore {
   deleteApp(id: string): Promise<boolean>;
   /**
    * True when the store holds anything recorded under the app's slug: events, requests, or a
-   * manifest. Whoever registers the slug next would read it.
+   * policy version. Whoever registers the slug next would read it.
    */
   appHasRecords(id: string): Promise<boolean>;
 }
 
-/** Manifests, sections and policy versions (protocol §3, §5, §10). */
+/** Policy versions (protocol §6). No version is ever deleted, and no content ever changes. */
 export interface PolicyStore {
   /**
-   * Stores a manifest by hash and records its purposes as known for the app. Storing the same
-   * hash again changes nothing.
+   * Stores a new, pending version under the number the caller computed, and supersedes the
+   * app's earlier pending versions, in one transaction. False if the number is already taken:
+   * another request created a version in between, and the caller reads the latest again.
    */
-  saveManifest(input: ManifestSave): Promise<void>;
-  /** The manifest with this hash, or null. */
-  getManifest(hash: Hash): Promise<ManifestRecord | null>;
-  /** Marks a stored manifest of the app as in force from `at`. False if there is no such manifest. */
-  publishManifest(app: string, hash: Hash, at: string): Promise<boolean>;
-  /** The app's published manifest: the one that came into force last. Null if none did. */
-  getPublishedManifest(app: string): Promise<ManifestRecord | null>;
-  /** Stores section texts by hash. A hash that is already stored is left as it is. */
-  putSections(sections: readonly SectionInput[]): Promise<void>;
-  /** The stored sections among the given hashes. */
-  getSections(hashes: readonly Hash[]): Promise<SectionRecord[]>;
+  createPolicy(input: PolicyCreate): Promise<boolean>;
+  /** The app's version with this number, or null. */
+  getPolicy(app: string, number: number): Promise<PolicyRow | null>;
+  /** The app's version with the highest number, whatever its state, or null. */
+  latestPolicy(app: string): Promise<PolicyRow | null>;
+  /** The app's version in force, or null. */
+  policyInForce(app: string): Promise<PolicyRow | null>;
+  /** The app's versions, newest first. */
+  listPolicies(app: string): Promise<PolicyRow[]>;
+  /** Versions across apps, sorted by effective date, app and number. */
+  findPolicies(search?: PolicySearch): Promise<PolicyRow[]>;
   /**
-   * Stores a new policy version. A version whose ID is already stored is left exactly as it is
-   * ("A published version never changes"; its lifecycle moves through
-   * {@link transitionPolicyVersion} only). False if it was already stored.
+   * Approves a pending version (compare and set): records the variable values, who approved it,
+   * when, and from when it is in force. False if it was not pending.
    */
-  createPolicyVersion(row: PolicyVersionRow): Promise<boolean>;
-  /**
-   * Publishes a batch in one transaction: its versions become `published` (each only if it is
-   * still `approved`), its manifest comes into force, and purposes without a setting get one.
-   * Returns the IDs of the versions that were moved.
-   */
-  publishBatch(publication: BatchPublication): Promise<Hash[]>;
-  /**
-   * Records that a published version was announced, only if it was not before (compare and set).
-   * False if it already was.
-   */
-  markAnnounced(id: Hash, at: string): Promise<boolean>;
-  /** Takes the announcement mark back, after enqueuing the webhook failed. */
-  clearAnnounced(id: Hash): Promise<void>;
-  /**
-   * The highest revision each purpose of the app ever had in a manifest that came into force,
-   * including purposes no manifest declares any more.
-   */
-  publishedRevisions(app: string): Promise<Record<string, number>>;
-  /** The policy version with this ID, or null. */
-  getPolicyVersion(id: Hash): Promise<PolicyVersionRow | null>;
-  /** The app's policy versions, sorted by effective date and ID. */
-  listPolicyVersions(app: string, filter?: PolicyVersionFilter): Promise<PolicyVersionRow[]>;
-  /** Policy versions across apps, sorted by effective date, creation time and ID. */
-  findPolicyVersions(filter?: PolicyVersionSearch): Promise<PolicyVersionRow[]>;
-  /**
-   * Moves a policy version from one lifecycle state to another and sets the given fields, only if
-   * it is still in state `from` (compare and set). False if it was not.
-   */
-  transitionPolicyVersion(
-    id: Hash,
-    from: PolicyVersionRow["state"],
-    to: PolicyVersionTransition,
+  approvePolicy(
+    app: string,
+    number: number,
+    approval: {
+      variables: VariableValues;
+      approvedBy: string;
+      approvedAt: string;
+      effectiveAt: string;
+    },
   ): Promise<boolean>;
-  /** The rendered sections whose `source` is among the given hashes. */
-  getSectionsBySource(sources: readonly Hash[]): Promise<SectionRecord[]>;
-  /** All placements of deployer and catalogue sections, sorted by document, position and order. */
-  listPlacements(): Promise<PlacementRecord[]>;
-  /** The placement with this ID, or null. */
-  getPlacement(id: string): Promise<PlacementRecord | null>;
-  /** Creates or replaces a placement. */
-  putPlacement(placement: PlacementRecord): Promise<void>;
-  /** Removes a placement. The section text stays. False if there was none. */
-  deletePlacement(id: string): Promise<boolean>;
-  /** Which of the given purposes any manifest of the app ever declared. */
-  knownPurposes(app: string, purposes: readonly string[]): Promise<Set<string>>;
-  /** Which of the given documents the app has a policy version for, in any state. */
-  knownDocuments(app: string, documents: readonly string[]): Promise<Set<string>>;
+  /** Rejects a pending version (compare and set). False if it was not pending. */
+  rejectPolicy(app: string, number: number, by: string, at: string): Promise<boolean>;
+  /**
+   * Brings an approved version into force, in one transaction: it becomes `in_force` (only if it
+   * is still `approved`), and every other version of the app that is in force, or that is
+   * pending or approved with a lower number, becomes `superseded`. False if it was not approved.
+   */
+  enforcePolicy(app: string, number: number, at: string): Promise<boolean>;
+  /** Supersedes a pending or approved version (compare and set). False if it was neither. */
+  supersedePolicy(app: string, number: number, at: string): Promise<boolean>;
+  /**
+   * Records that the `policy.in_force` webhook of a version was enqueued, only if it was not
+   * before (compare and set). False if it already was.
+   */
+  markAnnounced(app: string, number: number, at: string): Promise<boolean>;
+  /** Takes the announcement mark back, after enqueuing the webhook failed. */
+  clearAnnounced(app: string, number: number): Promise<void>;
 }
 
-/** The event log, grants and digests (protocol §6, §7). */
+/** Proofs of consent, kept beside the consent records (protocol §7). */
+export interface ProofStore {
+  /** Stores a proof by the ID of its consent record. A proof already stored is left as it is. */
+  putProof(proof: ProofRecord): Promise<void>;
+  /** The proof of a consent record of the app, or null. */
+  getProof(app: string, event: string): Promise<ProofRecord | null>;
+  /** Which of the given consent records of the app have a proof stored. */
+  proofsOf(app: string, events: readonly string[]): Promise<Set<string>>;
+  /** Removes every proof of a subject of the app (erasure). Returns how many. */
+  deleteProofs(app: string, subject: string): Promise<number>;
+}
+
+/** What the middleware reports: findings, drift, Content-Security-Policy violations (§12). */
+export interface ReportStore {
+  /** Adds findings, or counts up the ones already known by their key. */
+  recordFindings(
+    app: string,
+    findings: readonly Seen<Omit<Finding, "count" | "seenAt">>[],
+  ): Promise<void>;
+  /** Adds drift reports, or counts up the ones already known. */
+  recordDrift(
+    app: string,
+    reports: readonly Seen<Omit<DriftReport, "count" | "seenAt">>[],
+  ): Promise<void>;
+  /** Adds violations, or counts up the ones already known. */
+  recordCspViolations(app: string, violations: readonly Seen<CspViolation>[]): Promise<void>;
+  /** Findings, last seen first. */
+  listFindings(filter?: ReportFilter): Promise<FindingRecord[]>;
+  /** Drift reports, last seen first. */
+  listDrift(filter?: ReportFilter): Promise<DriftRecord[]>;
+  /** Violations, last seen first. */
+  listCspViolations(filter?: ReportFilter): Promise<CspViolationRecord[]>;
+  /** Removes a finding the administrator has dealt with. It comes back when it is seen again. */
+  deleteFinding(key: string): Promise<boolean>;
+  /** Removes a drift report the administrator has dealt with. */
+  deleteDrift(key: string): Promise<boolean>;
+}
+
+/** The event log and the digests (protocol §7, §9). */
 export interface EventStore {
   /**
-   * Appends events of one app to the log, in one transaction with the grants and digests that
-   * follow from them. Idempotent by event ID: an event the app already stored is a `duplicate`.
+   * Appends events of one app to the log, in one transaction with the digests that follow from
+   * them. Idempotent by event ID: an event the app already stored is a `duplicate`.
    * The caller has validated the events and computed their IDs.
    */
   appendEvents(
@@ -139,15 +154,11 @@ export interface EventStore {
   ): Promise<AppendResult>;
   /** All events of one subject of the app, ordered by `occurredAt`, then `id`. */
   subjectEvents(app: string, subject: string): Promise<StoredEvent[]>;
-  /** The subject's `accepted` and `notice_shown` events, ordered by `occurredAt`, then `id`. */
-  subjectDocumentEvents(app: string, subject: string): Promise<StoredEvent[]>;
   /** The subject's digest, or null if the app stored no event for it. */
   subjectDigest(app: string, subject: string): Promise<Hash | null>;
-  /** The stored grants of one subject, sorted by purpose. */
-  getGrants(app: string, subject: string): Promise<GrantRecord[]>;
-  /** The app's 256 bucket digests in bucket order (protocol §7). Never reads events. */
+  /** The app's 256 bucket digests in bucket order (protocol §9). Never reads events. */
   bucketDigests(app: string): Promise<Hash[]>;
-  /** One bucket of the app: its digest and its subjects with theirs (protocol §7). */
+  /** One bucket of the app: its digest and its subjects with theirs (protocol §9). */
   bucket(app: string, bucket: number): Promise<BucketContent>;
   /** The last entry of the log; position 0 while the log is empty. */
   logHead(): Promise<LogAnchor>;
@@ -164,7 +175,7 @@ export interface EventStore {
   entryHash(seq: number): Promise<Hash | null>;
 }
 
-/** Data-subject requests (protocol §10; legal rule R1). */
+/** Data-subject requests (protocol §11). */
 export interface RequestStore {
   /** Stores a new request in state `pending`. */
   createRequest(request: RequestInput): Promise<RequestRecord>;
@@ -183,7 +194,7 @@ export interface RequestStore {
   listRequests(filter?: RequestFilter): Promise<RequestRecord[]>;
 }
 
-/** Replay protection for single-use tokens (protocol §9: `jti`). */
+/** Replay protection for single-use tokens (protocol §10: `jti`). */
 export interface TokenStore {
   /** Remembers a token ID until `expiresAt`. False if it was already remembered: a replay. */
   rememberToken(key: string, expiresAt: string): Promise<boolean>;
@@ -206,7 +217,7 @@ export interface ArchiveStore {
   addArchiveSegment(segment: ArchiveSegment): Promise<void>;
 }
 
-/** Deployment settings (protocol §8: "the deployment has the purpose enabled"). */
+/** Deployment settings: the privacy contact, template variables, rights sections, plugins. */
 export interface SettingsStore {
   /** A deployment setting, or null if it was never set. */
   getSetting<K extends keyof DeploymentSettings>(key: K): Promise<DeploymentSettings[K] | null>;
@@ -216,22 +227,20 @@ export interface SettingsStore {
     value: DeploymentSettings[K],
     now: string,
   ): Promise<void>;
-  /** Which of the given purposes the deployment has enabled. A purpose never set is not enabled. */
-  enabledPurposes(purposes: readonly string[]): Promise<Set<string>>;
-  /** Enables or disables a purpose for the deployment. */
-  setPurposeEnabled(purpose: string, enabled: boolean, now: string): Promise<void>;
-  /** Sets the purposes that have no setting yet; existing settings are left as they are. */
-  initPurposeSettings(
-    purposes: readonly { purpose: string; enabled: boolean }[],
-    now: string,
-  ): Promise<void>;
-  /** The settings of the given purposes that have one. */
-  purposeSettings(purposes: readonly string[]): Promise<PurposeSetting[]>;
 }
 
 /** A handle on the deployment's store. */
 export interface Store
-  extends AppStore, PolicyStore, EventStore, SettingsStore, RequestStore, TokenStore, ArchiveStore {
+  extends
+    AppStore,
+    PolicyStore,
+    ProofStore,
+    ReportStore,
+    EventStore,
+    SettingsStore,
+    RequestStore,
+    TokenStore,
+    ArchiveStore {
   /** Resolves to true when the database answers. */
   ping(): Promise<boolean>;
 }

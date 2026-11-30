@@ -124,16 +124,10 @@ test("core has a default for every variable the deployment leaves unset", () => 
   expect(config).toEqual({
     origin: "https://consent.example.org",
     skewWindowMs: 300_000,
-    entitlementTokenTtlSec: 60,
     jwksCacheTtlSec: 300,
     userSessionTtlSec: 900,
     admin: null,
     adminHostname: null,
-    ci: {
-      issuer: "https://token.actions.githubusercontent.com",
-      audience: "https://consent.example.org",
-      jwksUrl: "https://token.actions.githubusercontent.com/.well-known/jwks",
-    },
     archiveAfterDays: 0,
   });
   expect(
@@ -141,14 +135,11 @@ test("core has a default for every variable the deployment leaves unset", () => 
       {
         CORE_ORIGIN: "",
         SKEW_WINDOW_SECONDS: "",
-        ENTITLEMENT_TOKEN_TTL_SECONDS: "",
         JWKS_CACHE_TTL_SECONDS: "",
         ADMIN_JWT_ISSUER: "https://team.cloudflareaccess.com/",
         ADMIN_JWT_AUDIENCE: "aud-tag",
         ADMIN_JWKS_URL: "https://team.cloudflareaccess.com/cdn-cgi/access/certs",
         ADMIN_HOSTNAME: "Admin.Example.org",
-        CI_OIDC_ISSUER: "https://ghe.example/_services/token",
-        CI_OIDC_AUDIENCE: "consentedge",
         ARCHIVE_AFTER_DAYS: "365",
         USER_SESSION_TTL_SECONDS: "5",
       },
@@ -161,11 +152,6 @@ test("core has a default for every variable the deployment leaves unset", () => 
       jwksUrl: "https://team.cloudflareaccess.com/cdn-cgi/access/certs",
     },
     adminHostname: "admin.example.org",
-    ci: {
-      issuer: "https://ghe.example/_services/token",
-      audience: "consentedge",
-      jwksUrl: "https://ghe.example/_services/token/.well-known/jwks",
-    },
     archiveAfterDays: 365,
     // Never shorter than a minute.
     userSessionTtlSec: 60,

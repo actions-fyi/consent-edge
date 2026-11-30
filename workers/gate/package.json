@@ -1,0 +1,31 @@
+{
+  "name": "@consentedge/gate",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The consentedge middleware: a Worker in front of a site that serves the consent page and enforces consent",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "types": "wrangler types --strict-vars false",
+    "page": "node scripts/build-page.mjs && pnpm -w exec oxfmt workers/gate/src/pages/assets.generated.ts",
+    "page:check": "node scripts/build-page.mjs --check",
+    "typecheck": "wrangler types --strict-vars false && tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p page/tsconfig.json && tsgo --noEmit -p e2e/tsconfig.json",
+    "test": "node scripts/build-page.mjs --check && vitest run",
+    "test:e2e": "playwright test --trace off"
+  },
+  "dependencies": {
+    "@consentedge/schema": "workspace:*",
+    "valibot": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
+    "@playwright/test": "catalog:",
+    "@types/node": "catalog:",
+    "@typescript/native-preview": "catalog:",
+    "esbuild": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
+  }
+}

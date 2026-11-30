@@ -1,6 +1,6 @@
 /**
- * Verification of tokens from an OpenID Connect issuer core trusts: GitHub Actions for CI, and
- * Cloudflare Access or another identity provider for the admin API (protocol §9).
+ * Verification of tokens from the OpenID Connect issuer core trusts for the admin API: Cloudflare
+ * Access or another identity provider (protocol §10).
  */
 import { AuthError, verifyWithJwks } from "@consentedge/schema";
 import type { FetchLike } from "@consentedge/schema";

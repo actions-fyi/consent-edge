@@ -1,6 +1,6 @@
 /**
- * Core's hash-chained log (protocol §7: "each stored entry includes the hash of the previous one.
- * This is for tamper evidence, not for sync"). Pure functions; the store keeps the entries.
+ * Core's hash-chained log (architecture, "Tamper evidence": each stored entry includes the hash of the
+ * previous one. This is for tamper evidence, not for sync). Pure functions; the store keeps the entries.
  */
 import { canonicalize, hashCanonical, hashString, PROTOCOL_VERSION } from "@consentedge/schema";
 import type { Hash, Timestamp } from "@consentedge/schema";
@@ -29,8 +29,8 @@ export interface LogEntry extends EntryContent {
   /** This entry's hash. */
   hash: Hash;
   /**
-   * The columns the store keeps beside the body to find events by: grants, digests and searches
-   * read these, not the body, so verification compares them with it.
+   * The columns the store keeps beside the body to find events by: digests and searches read
+   * these, not the body, so verification compares them with it.
    */
   columns?: EntryColumns;
 }
@@ -39,8 +39,6 @@ export interface LogEntry extends EntryContent {
 export interface EntryColumns {
   subject: string;
   type: string;
-  purpose: string | null;
-  document: string | null;
   request: string | null;
   occurredAt: string;
 }
@@ -56,8 +54,6 @@ export function columnsMatch(body: string, columns: EntryColumns): boolean {
   return (
     event["subject"] === columns.subject &&
     event["type"] === columns.type &&
-    (event["purpose"] ?? null) === columns.purpose &&
-    (event["document"] ?? null) === columns.document &&
     (event["request"] ?? null) === columns.request &&
     event["occurredAt"] === columns.occurredAt
   );

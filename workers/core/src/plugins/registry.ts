@@ -16,13 +16,14 @@ import type { CoreConfig } from "../config.ts";
 import type { Deps } from "../env.ts";
 import type { Store } from "../store/index.ts";
 import { plugins } from "./plugins.generated.ts";
+import { webhookNotifier } from "./notify-webhook.ts";
 import { sdmEvidenceExport } from "./sdm.ts";
 
 let registry: PluginRegistry | undefined;
 
 /** The registry of this build. Built once per isolate; a plugin that cannot register throws. */
 export function pluginRegistry(): PluginRegistry {
-  registry ??= createRegistry([sdmEvidenceExport, ...plugins]);
+  registry ??= createRegistry([sdmEvidenceExport, webhookNotifier, ...plugins]);
   return registry;
 }
 
@@ -37,14 +38,22 @@ export function pluginCache(cache: KVNamespace, plugin: string): PluginCache {
   };
 }
 
-/** The context a plugin function receives. */
+/**
+ * The context a plugin function receives. Its `fetch` goes out the way core's calls to apps do:
+ * no redirects are followed, and the other side gets ten seconds.
+ */
 export function pluginContext<Config>(
   plugin: string,
   config: Config,
-  deps: Pick<Deps, "fetch" | "now">,
+  deps: Pick<Deps, "send" | "now">,
   cache: KVNamespace,
 ): PluginContext<Config> {
-  return { config, now: deps.now, fetch: deps.fetch, cache: pluginCache(cache, plugin) };
+  return {
+    config,
+    now: deps.now,
+    fetch: (url, init) => deps.send(new Request(url, init)),
+    cache: pluginCache(cache, plugin),
+  };
 }
 
 /** The read access evidence exports and dashboard panels get: counts and checks, no records. */
@@ -56,10 +65,11 @@ export function factsFacade(
 ): FactsFacade {
   return {
     async facts(): Promise<DeploymentFacts> {
-      const [contact, apps, published, log, archive, open, overdue] = await Promise.all([
+      const [contact, apps, inForce, pending, log, archive, open, overdue] = await Promise.all([
         store.getSetting("privacy_contact"),
         store.listApps(),
-        store.findPolicyVersions({ state: "published" }),
+        store.findPolicies({ state: "in_force" }),
+        store.findPolicies({ state: "pending" }),
         store.verifyLog({ limit: 5000 }),
         checkArchive(store, bucket),
         store.listRequests({ open: true, limit: 500 }),
@@ -69,7 +79,8 @@ export function factsFacade(
         privacyContactNamed: contact !== null,
         adminSignInConfigured: config.admin !== null,
         apps: apps.length,
-        publishedPolicyVersions: published.length,
+        policiesInForce: inForce.length,
+        pendingPolicyVersions: pending.length,
         log: { ok: log.ok, checked: log.checked, complete: log.ok && log.complete },
         archive: { ok: archive.ok, segments: archive.segments },
         requests: { open: open.length, overdue: overdue.length },

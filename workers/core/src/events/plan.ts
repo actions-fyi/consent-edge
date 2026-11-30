@@ -1,27 +1,16 @@
 /**
- * Planning an append to the log (protocol §6, §7): given what the store holds for the subjects
+ * Planning an append to the log (protocol §7, §9): given what the store holds for the subjects
  * and buckets a batch touches, computes every row to write. Pure, so any storage adapter can use
  * it; the adapter's job is to read the snapshot and write the plan in one transaction.
  */
-import {
-  bucketDigest,
-  bucketOf,
-  computeGrant,
-  isGrantEvent,
-  subjectDigest,
-} from "@consentedge/schema";
+import { bucketDigest, bucketOf, subjectDigest } from "@consentedge/schema";
 import type { Hash, StoredEvent, Timestamp } from "@consentedge/schema";
 import { entryHash, eventBody, type LogAnchor } from "../log/chain.ts";
 
-/** What is known of an event that is already stored: enough for digests and grants. */
+/** What is known of an event that is already stored: enough for the digests. */
 export interface KnownEvent {
   id: Hash;
   subject: string;
-  type: StoredEvent["type"];
-  purpose: string | null;
-  occurredAt: Timestamp;
-  /** The revision a purpose-level event names; null for other events. */
-  revision: number | null;
 }
 
 /** The state an append is planned against. All of it must come from one consistent read. */
@@ -41,24 +30,12 @@ export interface EventRow {
   app: string;
   subject: string;
   type: string;
-  purpose: string | null;
-  document: string | null;
   request: string | null;
   occurredAt: Timestamp;
   receivedAt: Timestamp;
   body: string;
   prevHash: Hash;
   entryHash: Hash;
-}
-
-/** A row of the `grants` table to insert or replace. */
-export interface GrantRow {
-  subject: string;
-  purpose: string;
-  state: "granted" | "withdrawn" | "objected";
-  revision: number;
-  event: Hash;
-  occurredAt: Timestamp;
 }
 
 /** A row of the `digests` table to insert or replace. */
@@ -81,14 +58,13 @@ export interface AppendPlan {
   /** Outcome per submitted event, in order. `duplicate`: already stored, or repeated in the batch. */
   outcomes: ("stored" | "duplicate")[];
   events: EventRow[];
-  grants: GrantRow[];
   digests: DigestRow[];
   buckets: BucketRow[];
   /** The log's last entry after the append. */
   head: LogAnchor;
 }
 
-/** The bucket of each distinct subject (protocol §7). */
+/** The bucket of each distinct subject (protocol §9). */
 export async function bucketsOf(subjects: Iterable<string>): Promise<Map<string, number>> {
   const result = new Map<string, number>();
   for (const subject of new Set(subjects)) result.set(subject, await bucketOf(subject));
@@ -100,33 +76,22 @@ function member<K extends string>(event: StoredEvent, key: K): string | null {
   return typeof value === "string" ? value : null;
 }
 
-function known(event: StoredEvent): KnownEvent {
-  return {
-    id: event.id,
-    subject: event.subject,
-    type: event.type,
-    purpose: member(event, "purpose"),
-    occurredAt: event.occurredAt,
-    revision: isGrantEvent(event) ? event.revision : null,
-  };
-}
-
 /**
  * Plans the append of `submitted` (events with their IDs, all of one app) to the log.
  *
  * - An event whose ID the snapshot already holds, or that occurs earlier in the batch, is a
- *   `duplicate` and writes nothing (idempotency by event ID, protocol §7).
- * - Each new event becomes the next log entry, chained to the one before (protocol §7).
- * - For each subject that gained an event: its digest, and the digest of its bucket (protocol §7).
- * - For each subject and purpose that gained a `granted`, `withdrawn` or `objected` event: the
- *   grant, computed from all of the pair's events (protocol §6, State). The stored state is the
- *   deciding event's type; whether a grant is for the current revision is decided on reading.
+ *   `duplicate` and writes nothing (idempotency by event ID, protocol §9).
+ * - Each new event becomes the next log entry, chained to the one before.
+ * - For each subject that gained an event: its digest, and the digest of its bucket (protocol §9).
+ *
+ * Grants are not stored: the state of a party is computed from its events when it is read
+ * (protocol §7, "State"), because it depends on the policy version in force and on the time.
  */
 export async function planAppend(
   app: string,
   submitted: readonly StoredEvent[],
   snapshot: AppendSnapshot,
-  options: { receivedAt: Timestamp; skewWindowMs: number },
+  options: { receivedAt: Timestamp },
 ): Promise<AppendPlan> {
   const bySubject = new Map<string, Map<Hash, KnownEvent>>();
   const eventsOf = (subject: string): Map<Hash, KnownEvent> => {
@@ -142,7 +107,6 @@ export async function planAppend(
   const outcomes: AppendPlan["outcomes"] = [];
   const rows: EventRow[] = [];
   const touchedSubjects = new Set<string>();
-  const touchedPairs = new Map<string, { subject: string; purpose: string }>();
   let head = snapshot.head;
 
   for (const event of submitted) {
@@ -159,8 +123,6 @@ export async function planAppend(
       app,
       subject: event.subject,
       type: event.type,
-      purpose: member(event, "purpose"),
-      document: member(event, "document"),
       request: member(event, "request"),
       occurredAt: event.occurredAt,
       receivedAt: options.receivedAt,
@@ -169,37 +131,9 @@ export async function planAppend(
       entryHash: hash,
     });
     head = { seq: entry.seq, hash };
-    events.set(event.id, known(event));
+    events.set(event.id, { id: event.id, subject: event.subject });
     outcomes.push("stored");
     touchedSubjects.add(event.subject);
-    if (isGrantEvent(event)) {
-      touchedPairs.set(`${event.subject}\n${event.purpose}`, {
-        subject: event.subject,
-        purpose: event.purpose,
-      });
-    }
-  }
-
-  const grants: GrantRow[] = [];
-  for (const { subject, purpose } of touchedPairs.values()) {
-    const pairEvents = [...eventsOf(subject).values()].filter(
-      (event) => event.purpose === purpose && event.revision !== null,
-    );
-    // Only id, type, occurredAt and revision are read. No revision is "current" here, so a
-    // deciding grant comes back as `outdated`; it is stored as `granted` with its revision.
-    const grant = computeGrant(pairEvents as unknown as StoredEvent[], {
-      currentRevision: 0,
-      skewWindowMs: options.skewWindowMs,
-    });
-    if (grant.state === "none" || !grant.event || !grant.occurredAt || !grant.revision) continue;
-    grants.push({
-      subject,
-      purpose,
-      state: grant.state === "outdated" ? "granted" : grant.state,
-      revision: grant.revision,
-      event: grant.event,
-      occurredAt: grant.occurredAt,
-    });
   }
 
   const subjectBuckets = await bucketsOf(touchedSubjects);
@@ -223,5 +157,5 @@ export async function planAppend(
     buckets.push({ bucket, digest: await bucketDigest(pairs), subjects: pairs.length });
   }
 
-  return { outcomes, events: rows, grants, digests, buckets, head };
+  return { outcomes, events: rows, digests, buckets, head };
 }

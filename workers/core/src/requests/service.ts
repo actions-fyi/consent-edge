@@ -1,7 +1,8 @@
 /**
- * Data-subject requests (protocol §10; legal rule R1). Core records a request, hands it to the
- * app, follows its status and records its completion. The data itself stays in the app (scope,
- * non-goal: "A store for the app's user data").
+ * Data-subject requests (protocol §11). Core records a request, hands it to the app, follows
+ * its status and records its completion. The data itself stays in the app. What core holds of
+ * the party beside the records, the proofs of consent, is removed when an erasure of everything
+ * is completed (protocol §7, "Proof of consent").
  *
  * How the app reports: either way ends in {@link applyStatus}.
  *
@@ -47,13 +48,14 @@ export async function fileRequest(
   context: RecordContext,
   user: UserCaller,
   kind: RequestKind,
-  purpose?: string,
+  declaration?: string,
 ): Promise<RequestRecord> {
   const id = crypto.randomUUID().replaceAll("-", "");
   const createdAt = toTimestamp(context.now);
   const deadline = oneMonthAfter(context.now);
   const common = {
     v: 0,
+    app: user.app.id,
     subject: user.claims.sbj,
     actor: user.claims.sub,
     authority: user.claims.auth,
@@ -67,14 +69,18 @@ export async function fileRequest(
     user.app.id,
     kind === "export"
       ? { ...common, type: "request_export" }
-      : { ...common, type: "request_erasure", ...(purpose === undefined ? {} : { purpose }) },
+      : {
+          ...common,
+          type: "request_erasure",
+          ...(declaration === undefined ? {} : { declaration }),
+        },
   );
   const request = await context.store.createRequest({
     id,
     app: user.app.id,
     subject: user.claims.sbj,
     kind,
-    purpose: purpose ?? null,
+    declaration: declaration ?? null,
     deadline,
     event: event.id,
     createdAt,
@@ -88,7 +94,7 @@ export async function fileRequest(
       request: id,
       kind,
       subject: request.subject,
-      ...(purpose === undefined ? {} : { purpose }),
+      ...(declaration === undefined ? {} : { declaration }),
       deadline,
     },
     context.origin,
@@ -124,8 +130,8 @@ export async function dispatchRequest(
     response = await callApp(context, app, route, route.path, {
       request: request.id,
       subject: request.subject,
-      ...(request.kind === "erasure" && request.purpose !== null
-        ? { purpose: request.purpose }
+      ...(request.kind === "erasure" && request.declaration !== null
+        ? { declaration: request.declaration }
         : {}),
       deadline: request.deadline,
     });
@@ -154,7 +160,8 @@ export async function dispatchRequest(
 
 /**
  * Applies what the app reports about a request. `completed` records `request_completed` (once),
- * marks the request completed and pokes the app's sync; `failed` and `in_progress` update the
+ * marks the request completed, removes the party's proofs of consent after an erasure of
+ * everything, and pokes the app's sync; `failed` and `in_progress` update the
  * status. A completed request never changes again.
  */
 export async function applyStatus(
@@ -183,6 +190,7 @@ export async function applyStatus(
       : updatedAt;
   const event = await recordCoreEvent(context, request.app, {
     v: 0,
+    app: request.app,
     type: "request_completed",
     subject: request.subject,
     request: request.id,
@@ -194,6 +202,10 @@ export async function applyStatus(
     { status: "completed", completionEvent: event.id, completedAt, updatedAt },
     ["pending", "in_progress", "failed"],
   );
+  // An erasure of everything also removes what core keeps beside the party's records.
+  if (request.kind === "erasure" && request.declaration === null) {
+    await context.store.deleteProofs(request.app, request.subject);
+  }
   return updated ?? (await context.store.getRequest(request.id)) ?? request;
 }
 

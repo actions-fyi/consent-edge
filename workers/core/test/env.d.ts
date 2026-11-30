@@ -3,7 +3,9 @@ declare namespace Cloudflare {
   interface Env {
     /** Private JWKs of the test apps, by app slug, as JSON. */
     TEST_APP_KEYS: string;
-    /** Private RSA JWKs of the test identity providers `ci` and `admin`, as JSON. */
+    /** Private JWKs of the middleware in front of each test app, by app slug, as JSON. */
+    TEST_GATE_KEYS: string;
+    /** Private RSA JWK of the test identity provider `admin`, as JSON. */
     TEST_OIDC_KEYS: string;
     /** How many subjects the benchmark loads (bench only). */
     BENCH_SUBJECTS?: string;

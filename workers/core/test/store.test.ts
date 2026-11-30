@@ -1,9 +1,11 @@
-import { hashManifest, hashSection } from "@consentedge/schema";
-import type { Hash } from "@consentedge/schema";
+/**
+ * The store layer on the real local database: what the rest of core relies on.
+ */
 import { env } from "cloudflare:workers";
+import { hashString, rootDigest } from "@consentedge/schema";
 import { beforeEach, expect, test } from "vitest";
-import type { Store } from "../src/store/index.ts";
-import { at, documentRow, h, manifestOf, publishDocument, purpose } from "./support/fixtures.ts";
+import type { PolicyCreate, Store } from "../src/store/index.ts";
+import { at, h, proofOf, stored, withdrawal } from "./support/fixtures.ts";
 import { clearRecords, testStore } from "./support/harness.ts";
 
 let store: Store;
@@ -13,277 +15,224 @@ beforeEach(async () => {
   store = await testStore();
 });
 
+function version(number: number, more: Partial<PolicyCreate> = {}): PolicyCreate {
+  return {
+    app: "app-a",
+    number,
+    source: "served",
+    locale: "en",
+    root: h(String(number)),
+    content: `content ${number}`,
+    categories: [],
+    declarations: [],
+    ownSection: 1,
+    tier: "editorial",
+    comparedWith: null,
+    comparison: { reasons: [], errors: [], askAgain: [], declarations: [], text: "unchanged" },
+    createdAt: at(number),
+    ...more,
+  };
+}
+
+const states = async (app = "app-a") =>
+  (await store.listPolicies(app)).map((row) => [row.version.number, row.version.state]);
+
 test("the store answers", async () => {
   expect(await store.ping()).toBe(true);
 });
 
-test("apps are created, replaced and listed", async () => {
-  expect(await store.getApp("example")).toBeNull();
-  const created = await store.putApp(
-    { id: "example", jwksUrl: "https://example.test/.well-known/jwks.json" },
-    "2026-11-28T10:00:00.000Z",
-  );
-  expect(created).toEqual({
-    id: "example",
-    jwksUrl: "https://example.test/.well-known/jwks.json",
+test("apps are created with defaults, replaced and listed", async () => {
+  const created = await store.putApp({ id: "app-a", jwksUrl: "https://a.example/jwks.json" }, at());
+  expect(created).toMatchObject({
     baseUrl: null,
-    ciTrust: [],
-    createdAt: "2026-11-28T10:00:00.000Z",
-    updatedAt: "2026-11-28T10:00:00.000Z",
+    gateOrigin: null,
+    validity: "P1Y",
+    cspMode: "report-only",
+    regionRules: null,
+    variables: {},
+    privacyContact: null,
   });
-
-  const ciTrust = [
-    { repository: "acme/example", ref: "refs/heads/main", environment: "production" },
-  ];
   const replaced = await store.putApp(
     {
-      id: "example",
-      jwksUrl: "https://example.test/keys.json",
-      baseUrl: "https://example.test/consentedge",
-      ciTrust,
+      id: "app-a",
+      jwksUrl: "https://a.example/keys.json",
+      gateOrigin: "https://www.a.example",
+      validity: "P6M",
+      cspMode: "enforce",
+      regionRules: ["eu-opt-in"],
+      variables: { "contact.name": "A" },
+      privacyContact: "sub:abc",
     },
-    "2026-11-29T10:00:00.000Z",
+    at(1000),
   );
-  expect(replaced).toEqual({
-    id: "example",
-    jwksUrl: "https://example.test/keys.json",
-    baseUrl: "https://example.test/consentedge",
-    ciTrust,
-    createdAt: "2026-11-28T10:00:00.000Z",
-    updatedAt: "2026-11-29T10:00:00.000Z",
-  });
-  expect(await store.getApp("example")).toEqual(replaced);
-
-  await store.putApp({ id: "another", jwksUrl: "https://another.test/jwks.json" }, at());
-  expect((await store.listApps()).map((app) => app.id)).toEqual(["another", "example"]);
+  expect(replaced.createdAt).toBe(created.createdAt);
+  expect(await store.getApp("app-a")).toEqual(replaced);
+  await store.putApp({ id: "app-0", jwksUrl: "https://0.example/jwks.json" }, at());
+  expect((await store.listApps()).map((app) => app.id)).toEqual(["app-0", "app-a"]);
+  expect(await store.appHasRecords("app-a")).toBe(false);
+  await store.createPolicy(version(1));
+  expect(await store.appHasRecords("app-a")).toBe(true);
+  expect(await store.deleteApp("app-0")).toBe(true);
+  expect(await store.deleteApp("app-0")).toBe(false);
 });
 
-test("manifests are stored by hash; the one published last is the published one", async () => {
-  const first = manifestOf("example", [purpose("example", "newsletter", "consent")]);
-  const second = manifestOf(
-    "example",
-    [purpose("example", "newsletter", "consent", 2), purpose("example", "billing", "contract")],
-    "5a2b3c4",
-  );
-  const firstHash = await hashManifest(first);
-  const secondHash = await hashManifest(second);
+test("policy versions are numbered once, never change their content and move by compare and set", async () => {
+  expect(await store.latestPolicy("app-a")).toBeNull();
+  expect(await store.createPolicy(version(1))).toBe(true);
+  // The number is taken: a second writer learns it and reads again.
+  expect(await store.createPolicy(version(1, { content: "another" }))).toBe(false);
+  expect((await store.getPolicy("app-a", 1))?.content).toBe("content 1");
+  // Numbers are per app.
+  expect(await store.createPolicy(version(1, { app: "app-b" }))).toBe(true);
 
-  await store.saveManifest({
-    hash: firstHash,
-    manifest: first,
-    tier: "additive",
-    minimumTier: "additive",
-    submittedAt: "2026-11-01T00:00:00.000Z",
-  });
-  // Saving again, even with other metadata, changes nothing.
-  await store.saveManifest({
-    hash: firstHash,
-    manifest: first,
-    submittedAt: "2026-11-02T00:00:00.000Z",
-  });
-  await store.saveManifest({
-    hash: secondHash,
-    manifest: second,
-    submittedAt: "2026-11-03T00:00:00.000Z",
-  });
-
-  expect(await store.getManifest(firstHash)).toEqual({
-    hash: firstHash,
-    app: "example",
-    manifest: first,
-    tier: "additive",
-    minimumTier: "additive",
-    submittedAt: "2026-11-01T00:00:00.000Z",
-    publishedAt: null,
-  });
-  expect(await store.getManifest(h("0"))).toBeNull();
-  expect(await store.getPublishedManifest("example")).toBeNull();
-
-  expect(await store.publishManifest("example", firstHash, "2026-11-05T00:00:00.000Z")).toBe(true);
-  expect((await store.getPublishedManifest("example"))?.hash).toBe(firstHash);
-  expect(await store.publishManifest("example", secondHash, "2026-11-10T00:00:00.000Z")).toBe(true);
-  expect(await store.getPublishedManifest("example")).toMatchObject({
-    hash: secondHash,
-    manifest: second,
-    publishedAt: "2026-11-10T00:00:00.000Z",
-  });
-
-  // Another app cannot publish it, and an unknown hash publishes nothing.
-  expect(await store.publishManifest("other", secondHash, at())).toBe(false);
-  expect(await store.publishManifest("example", h("0"), at())).toBe(false);
-  expect(await store.getPublishedManifest("other")).toBeNull();
-});
-
-test("every purpose an app ever declared is known, per app", async () => {
-  const first = manifestOf("example", [purpose("example", "newsletter", "consent")]);
-  const second = manifestOf("example", [purpose("example", "billing", "contract")], "5a2b3c4");
-  await store.saveManifest({ hash: await hashManifest(first), manifest: first, submittedAt: at() });
-  await store.saveManifest({
-    hash: await hashManifest(second),
-    manifest: second,
-    submittedAt: at(),
-  });
-
-  const asked = ["example/newsletter", "example/billing", "example/unknown"];
-  expect(await store.knownPurposes("example", asked)).toEqual(
-    new Set(["example/newsletter", "example/billing"]),
-  );
-  expect(await store.knownPurposes("other", asked)).toEqual(new Set());
-  expect(await store.knownPurposes("example", [])).toEqual(new Set());
-});
-
-test("sections are stored once by hash", async () => {
-  const text = "We send a newsletter.";
-  const hash = await hashSection(text);
-  const other = await hashSection("Catalogue text.");
-  await store.putSections([]);
-  await store.putSections([
-    { hash, text, owner: "app", app: "example", createdAt: "2026-11-01T00:00:00.000Z" },
-    {
-      hash: other,
-      text: "Catalogue text.",
-      owner: "catalogue",
-      app: null,
-      createdAt: "2026-11-01T00:00:00.000Z",
-    },
-  ]);
-  await store.putSections([
-    { hash, text: "changed", owner: "deployer", app: null, createdAt: "2026-11-02T00:00:00.000Z" },
-  ]);
-  const found = await store.getSections([hash, other, h("0")]);
-  expect(found).toHaveLength(2);
-  expect(found.find((section) => section.hash === hash)).toEqual({
-    hash,
-    text,
-    owner: "app",
-    app: "example",
-    source: null,
-    createdAt: "2026-11-01T00:00:00.000Z",
-  });
-  expect(found.find((section) => section.hash === other)?.app).toBeNull();
-  expect(await store.getSections([])).toEqual([]);
-});
-
-test("policy versions keep their content and move through their lifecycle", async () => {
-  const published = await publishDocument(store, "example", "terms", {
-    effectiveAt: "2026-11-01T00:00:00.000Z",
-  });
-  expect(await store.getPolicyVersion(published.id)).toEqual(published);
-
-  const pending = {
-    ...(await documentRow("example", "privacy_notice", {
-      effectiveAt: "2026-12-15T00:00:00.000Z",
-      tier: "breaking",
-      revision: 3,
-    })),
-    state: "pending" as const,
-    approvedAt: null,
-    publishedAt: null,
-    announcedAt: null,
+  const approval = {
+    variables: { "contact.name": "A" },
+    approvedBy: "privacy@example.org",
+    approvedAt: at(),
+    effectiveAt: at(),
   };
-  expect(await store.createPolicyVersion(pending)).toBe(true);
-  expect(await store.getPolicyVersion(pending.id)).toEqual(pending);
+  expect(await store.approvePolicy("app-a", 1, approval)).toBe(true);
+  expect(await store.approvePolicy("app-a", 1, approval)).toBe(false);
+  expect(await store.rejectPolicy("app-a", 1, "x", at())).toBe(false);
+  expect(await store.enforcePolicy("app-a", 1, at())).toBe(true);
+  expect(await store.enforcePolicy("app-a", 1, at())).toBe(false);
+  expect((await store.policyInForce("app-a"))?.version).toMatchObject({
+    number: 1,
+    state: "in_force",
+    variables: { "contact.name": "A" },
+  });
 
-  const approved = {
-    ...pending,
-    state: "approved" as const,
-    approvedAt: "2026-12-01T09:00:00.000Z",
-    approvedBy: "privacy@deployer.example",
-  };
-  // Storing a version again never changes it: the lifecycle moves by transition only.
-  expect(await store.createPolicyVersion(approved)).toBe(false);
-  expect(await store.getPolicyVersion(pending.id)).toEqual(pending);
+  // A newer version supersedes the ones that still waited, not the one in force or approved.
+  await store.createPolicy(version(2));
+  await store.createPolicy(version(3));
+  expect(await states()).toEqual([
+    [3, "pending"],
+    [2, "superseded"],
+    [1, "in_force"],
+  ]);
+  await store.approvePolicy("app-a", 3, approval);
+  await store.createPolicy(version(4));
+  expect(await store.rejectPolicy("app-a", 4, "privacy@example.org", at())).toBe(true);
+  await store.createPolicy(version(5));
+  // Coming into force supersedes the version in force and earlier waiting ones, in one step.
+  expect(await store.enforcePolicy("app-a", 5, at())).toBe(false);
+  expect(await store.enforcePolicy("app-a", 3, at())).toBe(true);
+  expect(await states()).toEqual([
+    [5, "pending"],
+    [4, "rejected"],
+    [3, "in_force"],
+    [2, "superseded"],
+    [1, "superseded"],
+  ]);
+  const first = await store.getPolicy("app-a", 1);
+  expect(first?.inForceAt).not.toBeNull();
+  expect(first?.supersededAt).not.toBeNull();
+  expect(await states("app-b")).toEqual([[1, "pending"]]);
+
+  expect(await store.markAnnounced("app-a", 3, at())).toBe(true);
+  expect(await store.markAnnounced("app-a", 3, at())).toBe(false);
+  await store.clearAnnounced("app-a", 3);
   expect(
-    await store.transitionPolicyVersion(pending.id, "pending", {
-      state: "approved",
-      approvedAt: approved.approvedAt,
-      approvedBy: approved.approvedBy,
-    }),
-  ).toBe(true);
-  expect(await store.getPolicyVersion(pending.id)).toEqual(approved);
-  expect(await store.createPolicyVersion({ ...published, state: "pending" })).toBe(false);
-  expect(await store.getPolicyVersion(published.id)).toEqual(published);
-
-  expect((await store.listPolicyVersions("example")).map((row) => row.id)).toEqual([
-    published.id,
-    pending.id,
+    (await store.findPolicies({ unannounced: true })).map((row) => row.version.number),
+  ).toEqual([3]);
+  expect((await store.findPolicies({ state: "pending" })).map((row) => row.version.app)).toEqual([
+    "app-a",
+    "app-b",
   ]);
-  expect(await store.listPolicyVersions("example", { state: "published" })).toEqual([published]);
-  expect(await store.listPolicyVersions("example", { document: "privacy_notice" })).toEqual([
-    approved,
-  ]);
-  expect(await store.listPolicyVersions("example", { state: "rejected" })).toEqual([]);
-  expect(await store.listPolicyVersions("other")).toEqual([]);
-  expect(await store.getPolicyVersion(h("0"))).toBeNull();
-
-  expect(await store.knownDocuments("example", ["terms", "privacy_notice", "data_use"])).toEqual(
-    new Set(["terms", "privacy_notice"]),
-  );
-  expect(await store.knownDocuments("other", ["terms"])).toEqual(new Set());
 });
 
-test("deployment settings: the privacy contact and the enabled purposes", async () => {
+test("proofs are kept by app and record, once, and removed per party", async () => {
+  const proof = proofOf();
+  const record = {
+    app: "app-a",
+    event: h("a"),
+    subject: "person:app-a/1",
+    proof,
+    receipt: "r1",
+    createdAt: at(),
+  };
+  await store.putProof(record);
+  await store.putProof({ ...record, receipt: "r2" });
+  await store.putProof({ ...record, event: h("b") });
+  await store.putProof({ ...record, event: h("c"), subject: "person:app-a/2" });
+  expect((await store.getProof("app-a", h("a")))?.receipt).toBe("r1");
+  expect(await store.getProof("app-b", h("a"))).toBeNull();
+  expect(await store.proofsOf("app-a", [h("a"), h("c"), h("d")])).toEqual(
+    new Set([h("a"), h("c")]),
+  );
+  expect(await store.deleteProofs("app-b", "person:app-a/1")).toBe(0);
+  expect(await store.deleteProofs("app-a", "person:app-a/1")).toBe(2);
+  expect(await store.getProof("app-a", h("a"))).toBeNull();
+  expect(await store.getProof("app-a", h("c"))).not.toBeNull();
+});
+
+test("deployment settings: the privacy contact, variables and rights sections", async () => {
   expect(await store.getSetting("privacy_contact")).toBeNull();
-  await store.putSetting("privacy_contact", "privacy@deployer.example", at());
-  await store.putSetting("privacy_contact", "dpo@deployer.example", at());
-  expect(await store.getSetting("privacy_contact")).toBe("dpo@deployer.example");
-
-  const asked = ["example/newsletter", "example/billing", "cat/vendor/analytics"];
-  expect(await store.enabledPurposes(asked)).toEqual(new Set());
-  await store.setPurposeEnabled("example/newsletter", true, at());
-  await store.setPurposeEnabled("cat/vendor/analytics", true, at());
-  await store.setPurposeEnabled("example/billing", false, at());
-  expect(await store.enabledPurposes(asked)).toEqual(
-    new Set(["example/newsletter", "cat/vendor/analytics"]),
-  );
-  await store.setPurposeEnabled("example/newsletter", false, at());
-  expect(await store.enabledPurposes(asked)).toEqual(new Set(["cat/vendor/analytics"]));
-  expect(await store.enabledPurposes([])).toEqual(new Set());
-});
-
-test("lists longer than D1's parameter limit are passed as one value", async () => {
-  const many = Array.from({ length: 400 }, (_, i) => `example/p${i}`);
-  await store.setPurposeEnabled("example/p399", true, at());
-  expect(await store.enabledPurposes(many)).toEqual(new Set(["example/p399"]));
-  expect(await store.knownPurposes("example", many)).toEqual(new Set());
-  expect(await store.getSections(many.map((_, i) => h((i % 16).toString(16))) as Hash[])).toEqual(
-    [],
-  );
+  await store.putSetting("privacy_contact", "privacy@example.org", at());
+  await store.putSetting("variables", { "contact.name": "A" }, at());
+  await store.putSetting("variables", { "contact.name": "B" }, at());
+  expect(await store.getSetting("privacy_contact")).toBe("privacy@example.org");
+  expect(await store.getSetting("variables")).toEqual({ "contact.name": "B" });
 });
 
 test("an empty store has an empty log and empty digests", async () => {
-  expect(await store.logHead()).toEqual({ seq: 0, hash: "sha256:" + "0".repeat(64) });
-  expect(await store.verifyLog()).toEqual({
-    ok: true,
-    checked: 0,
-    head: { seq: 0, hash: "sha256:" + "0".repeat(64) },
-    complete: true,
-  });
-  const buckets = await store.bucketDigests("example");
+  expect(await store.logHead()).toMatchObject({ seq: 0 });
+  const buckets = await store.bucketDigests("app-a");
   expect(buckets).toHaveLength(256);
-  expect(new Set(buckets)).toEqual(
-    new Set(["sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"]),
+  expect(new Set(buckets)).toEqual(new Set([await hashString("")]));
+  expect(await rootDigest(buckets)).toBe(
+    "sha256:9166145287acc1d78ecd4799d341106e83e43643f3a3e583f3c953d09c8276eb",
   );
-  expect(await store.subjectEvents("example", "person:example/1")).toEqual([]);
-  expect(await store.subjectDigest("example", "person:example/1")).toBeNull();
-  expect(await store.getGrants("example", "person:example/1")).toEqual([]);
+  expect(await store.verifyLog()).toMatchObject({ ok: true, checked: 0, complete: true });
+});
+
+test("lists longer than D1's parameter limit are passed as one value", async () => {
+  const events = await Promise.all(
+    Array.from({ length: 150 }, (_unused, index) =>
+      stored(withdrawal("app-a", `person:app-a/u${index}`, ["newsletter"], "app")),
+    ),
+  );
+  const result = await store.appendEvents("app-a", events, { receivedAt: at() });
+  expect(result.outcomes.every((outcome) => outcome === "stored")).toBe(true);
+  expect(result.head.seq).toBe(150);
   expect(
-    await store.appendEvents("example", [], { receivedAt: at(), skewWindowMs: 0 }),
-  ).toMatchObject({
-    outcomes: [],
-    attempts: 1,
-  });
+    await store.proofsOf(
+      "app-a",
+      events.map((event) => event.id),
+    ),
+  ).toEqual(new Set());
+  const again = await store.appendEvents("app-a", events, { receivedAt: at() });
+  expect(again.outcomes.every((outcome) => outcome === "duplicate")).toBe(true);
+  expect(await store.verifyLog()).toMatchObject({ ok: true, checked: 150 });
+});
+
+test("verification notices an indexed column that no longer says what the event says", async () => {
+  const event = await stored(withdrawal("app-a", "person:app-a/u1", ["newsletter"], "app"));
+  await store.appendEvents("app-a", [event], { receivedAt: at() });
+  await env.DB.prepare("UPDATE events SET subject = 'person:app-a/u2' WHERE seq = 1").run();
+  expect(await store.verifyLog()).toMatchObject({ ok: false, seq: 1, fault: "column_mismatch" });
 });
 
 test("the requests table takes a request with its deadline and status", async () => {
-  // No store methods yet: the columns are designed here, the behaviour comes with the user API.
-  await env.DB.prepare(
-    `INSERT INTO requests (id, app, subject, kind, purpose, status, deadline, created_at, updated_at)
-     VALUES ('req_1', 'example', 'person:example/1', 'erasure', 'example/newsletter', 'pending',
-             '2026-12-29T00:00:00.000Z', '2026-11-29T00:00:00.000Z', '2026-11-29T00:00:00.000Z')`,
-  ).run();
-  const due = await env.DB.prepare(
-    "SELECT id FROM requests WHERE status = 'pending' AND deadline < '2027-01-01T00:00:00.000Z'",
-  ).all();
-  expect(due.results).toEqual([{ id: "req_1" }]);
+  const request = await store.createRequest({
+    id: "req-1",
+    app: "app-a",
+    subject: "person:app-a/1",
+    kind: "erasure",
+    declaration: "newsletter",
+    deadline: at(86_400_000),
+    event: h("a"),
+    createdAt: at(),
+  });
+  expect(request).toMatchObject({ status: "pending", declaration: "newsletter" });
+  const moved = await store.updateRequest(
+    "req-1",
+    { status: "in_progress", appRequestId: "job-1", updatedAt: at() },
+    ["pending"],
+  );
+  expect(moved?.status).toBe("in_progress");
+  expect(
+    await store.updateRequest("req-1", { status: "failed", updatedAt: at() }, ["pending"]),
+  ).toBe(null);
+  expect(await store.listRequests({ app: "app-a", open: true })).toHaveLength(1);
 });

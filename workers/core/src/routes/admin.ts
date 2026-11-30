@@ -7,6 +7,7 @@ import { appAdminRoutes } from "../admin/apps.ts";
 import { pluginAdminRoutes } from "../admin/plugins.ts";
 import { policyAdminRoutes } from "../admin/policy.ts";
 import { recordAdminRoutes } from "../admin/records.ts";
+import { reportAdminRoutes } from "../admin/reports.ts";
 import { setupRoutes } from "../admin/setup.ts";
 import { requireAdmin } from "../auth/admin.ts";
 import type { CoreEnv } from "../env.ts";
@@ -26,9 +27,11 @@ export function adminRoutes(): Hono<CoreEnv> {
     c.header("cache-control", "no-store");
   });
   routes.get("/session", (c) => c.json({ identity: c.var.admin.identity }));
+
   routes.route("/", setupRoutes());
   routes.route("/", appAdminRoutes());
   routes.route("/", policyAdminRoutes());
+  routes.route("/", reportAdminRoutes());
   routes.route("/", recordAdminRoutes());
   routes.route("/", pluginAdminRoutes());
   return routes;

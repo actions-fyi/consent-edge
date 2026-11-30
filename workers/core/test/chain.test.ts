@@ -92,32 +92,27 @@ test("each kind of damage is named", async () => {
 });
 
 test("a plan is the same whatever the order of the snapshot, and chains on the head", async () => {
-  const event = (
-    person: string,
-    type: "granted" | "withdrawn",
-    occurredAt: string,
-    digit: string,
-  ) =>
+  const event = (person: string, occurredAt: string, digit: string) =>
     ({
       v: 0,
       id: `sha256:${digit.repeat(64)}`,
-      type,
+      type: "withdrawn",
+      app: "example",
       subject: `person:example/${person}`,
       actor: `person:example/${person}`,
       authority: ["consent.manage"],
-      purpose: "example/newsletter",
-      revision: 1,
+      declarations: ["newsletter"],
       occurredAt,
       origin: "app",
     }) as StoredEvent;
   const submitted = [
-    event("u1", "granted", "2026-11-28T10:00:00.000Z", "a"),
-    event("u1", "withdrawn", "2026-11-28T11:00:00.000Z", "b"),
-    event("u2", "granted", "2026-11-28T10:00:00.000Z", "c"),
-    event("u1", "granted", "2026-11-28T10:00:00.000Z", "a"),
+    event("u1", "2026-11-28T10:00:00.000Z", "a"),
+    event("u1", "2026-11-28T11:00:00.000Z", "b"),
+    event("u2", "2026-11-28T10:00:00.000Z", "c"),
+    event("u1", "2026-11-28T10:00:00.000Z", "a"),
   ];
   const head = { seq: 41, hash: `sha256:${"9".repeat(64)}` as Hash };
-  const options = { receivedAt: "2026-11-28T12:00:00.000Z", skewWindowMs: 300_000 };
+  const options = { receivedAt: "2026-11-28T12:00:00.000Z" };
   const plan = await planAppend(
     "example",
     submitted,
@@ -130,10 +125,6 @@ test("a plan is the same whatever the order of the snapshot, and chains on the h
   expect(plan.events[0]?.prevHash).toBe(head.hash);
   expect(plan.events[1]?.prevHash).toBe(plan.events[0]?.entryHash);
   expect(plan.head).toEqual({ seq: 44, hash: plan.events[2]?.entryHash });
-  expect(plan.grants.map((grant) => [grant.subject, grant.state])).toEqual([
-    ["person:example/u1", "withdrawn"],
-    ["person:example/u2", "granted"],
-  ]);
   expect(plan.digests.map((row) => [row.subject, row.events])).toEqual([
     ["person:example/u1", 2],
     ["person:example/u2", 1],
@@ -141,16 +132,7 @@ test("a plan is the same whatever the order of the snapshot, and chains on the h
   expect(plan.buckets.reduce((sum, bucket) => sum + bucket.subjects, 0)).toBe(2);
 
   // Planning the last two on top of a snapshot that already holds the first gives the same state.
-  const known = [
-    {
-      id: submitted[0]?.id as Hash,
-      subject: "person:example/u1",
-      type: "granted" as const,
-      purpose: "example/newsletter",
-      occurredAt: "2026-11-28T10:00:00.000Z",
-      revision: 1,
-    },
-  ];
+  const known = [{ id: submitted[0]?.id as Hash, subject: "person:example/u1" }];
   const first = plan.digests.find((row) => row.subject === "person:example/u1");
   const later = await planAppend(
     "example",
@@ -158,6 +140,5 @@ test("a plan is the same whatever the order of the snapshot, and chains on the h
     { head, events: known, buckets: new Map() },
     options,
   );
-  expect(later.grants).toEqual(plan.grants);
   expect(later.digests.find((row) => row.subject === "person:example/u1")).toEqual(first);
 });

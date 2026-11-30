@@ -24,11 +24,9 @@
     // Core's own origin: the `aud` of app tokens and the `iss` of what core signs. Empty means
     // "the origin of the request", which is right for a single hostname.
     "CORE_ORIGIN": "",
-    // Skew window of protocol section 6, in seconds.
+    // How far ahead of core's clock an event may be dated, in seconds (protocol section 11).
     "SKEW_WINDOW_SECONDS": "300",
-    // Lifetime of entitlement tokens, in seconds.
-    "ENTITLEMENT_TOKEN_TTL_SECONDS": "60",
-    // How long an app's key set is cached, in seconds (60 or more: the KV minimum).
+    // How long a key set of an app or of a middleware is cached, in seconds (60 or more: the KV minimum).
     "JWKS_CACHE_TTL_SECONDS": "300",
     // Retired public keys of core that are still published, as a JWKS document. Empty for none.
     "RETIRED_PUBLIC_KEYS": "",
@@ -43,16 +41,12 @@
     "ADMIN_JWKS_URL": "",
     // If set, the admin API answers on this hostname only, so that Access covers it completely.
     "ADMIN_HOSTNAME": "",
-    // CI tokens for manifest submission. Empty means GitHub Actions
-    // (https://token.actions.githubusercontent.com); the audience defaults to core's origin.
-    "CI_OIDC_ISSUER": "",
-    "CI_OIDC_JWKS_URL": "",
-    "CI_OIDC_AUDIENCE": "",
     // Events older than this many days are written to the archive bucket. Empty or 0: off.
     "ARCHIVE_AFTER_DAYS": "",
   },
   "triggers": {
-    // Publishes due policy versions, polls open requests, archives, forgets expired token IDs.
+    // Brings due policy versions into force, polls open requests, archives, forgets expired
+    // token IDs.
     "crons": ["*/5 * * * *"],
   },
   "secrets": {
@@ -76,16 +70,16 @@
     "bindings": [
       // Serialises schema migration across isolates.
       { "name": "MIGRATION_LOCK", "class_name": "MigrationLock" },
-      // Serialises the publication of policy versions.
-      { "name": "PUBLISH_LOCK", "class_name": "PublishLock" },
     ],
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["MigrationLock"] },
     { "tag": "v2", "new_sqlite_classes": ["PublishLock"] },
+    // Coming into force is one transaction in the database now; the lock is gone.
+    { "tag": "v3", "deleted_classes": ["PublishLock"] },
   ],
   "kv_namespaces": [
-    // Caches only (app key sets). Nothing in it is a record.
+    // Caches only (key sets of apps and middlewares). Nothing in it is a record.
     { "binding": "CACHE", "id": "00000000000000000000000000000000" },
   ],
   "queues": {

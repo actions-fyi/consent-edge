@@ -1,543 +1,486 @@
-import { createExecutionContext } from "cloudflare:test";
-import { env } from "cloudflare:workers";
-import { buildPath, ROUTES } from "@consentedge/schema";
-import type { Problem, StoredEvent } from "@consentedge/schema";
+/**
+ * The admin API: sites with their settings, what waits for the privacy contact, records and
+ * their proofs, requests, the log, and the record of processing.
+ */
+import { REGION_RULES } from "@consentedge/schema";
 import { beforeEach, expect, test } from "vitest";
-import { createApp } from "../src/app.ts";
-import type { Ropa } from "../src/admin/ropa.ts";
-import type { SetupStatus } from "../src/admin/setup.ts";
-import type { AppRecord, EventPage } from "../src/store/index.ts";
-import { granted, withdrawn } from "./support/fixtures.ts";
+import type { PolicyVersionDetail, ProofInspection, SetupStatus } from "../src/admin/types.ts";
+import {
+  approve,
+  at,
+  consent,
+  consentOf,
+  inForce,
+  observe,
+  privacyMd,
+  proofOf,
+  sendConsent,
+  sendEvents,
+  setUp,
+  VARIABLES,
+  withdrawal,
+  type Json,
+} from "./support/fixtures.ts";
 import {
   adminToken,
-  appToken,
   call,
   callAdmin,
-  callJson,
   clearRecords,
-  identityToken,
-  inSeconds,
-  oidcToken,
   OTHER_ADMIN,
   PRIVACY_CONTACT,
   registerApp,
-  testStore,
 } from "./support/harness.ts";
-import { registerFullApp, release, setUp, submission } from "./support/policy.ts";
 
 const APP = "app-admin";
+const SITE = {
+  jwksUrl: `https://${APP}.test/.well-known/jwks.json`,
+  baseUrl: `https://${APP}.test`,
+  gateOrigin: `https://${APP}.test`,
+};
 
-type Refusal = Problem & Record<string, unknown>;
-
-beforeEach(clearRecords);
-
-/** Calls core with changed variables, as another deployment would be configured. */
-async function callConfigured(
-  variables: Partial<Env>,
-  url: string,
-  headers: Record<string, string> = {},
-  method = "GET",
-): Promise<{ status: number; body: Refusal }> {
-  const response = await createApp().fetch(
-    new Request(url, { method, headers }),
-    { ...env, ...variables },
-    createExecutionContext(),
-  );
-  return { status: response.status, body: await response.json() };
-}
-
-// --- Authentication (protocol §9) -------------------------------------------------------------
-
-test("a deployment without an admin sign-in refuses every admin request", async () => {
-  const headers = { "cf-access-jwt-assertion": await adminToken() };
-  for (const unset of [
-    { ADMIN_JWT_ISSUER: "", ADMIN_JWT_AUDIENCE: "", ADMIN_JWKS_URL: "" },
-    // Partly configured counts as not configured.
-    { ADMIN_JWKS_URL: "" },
-    { ADMIN_JWT_AUDIENCE: " " },
-  ]) {
-    for (const [path, method] of [
-      ["/admin/api/setup", "GET"],
-      ["/admin/api/setup", "PUT"],
-      ["/admin/api/apps", "GET"],
-      ["/admin/api/events", "GET"],
-      ["/admin/api/anything/else", "GET"],
-    ] as const) {
-      const refused = await callConfigured(unset, `https://core.example${path}`, headers, method);
-      expect([refused.status, refused.body["code"]], path).toEqual([403, "admin_not_configured"]);
-    }
-    const approve = await callConfigured(
-      unset,
-      `https://core.example${buildPath(ROUTES.policyVersionApprove, { id: `sha256:${"0".repeat(64)}` })}`,
-      { ...headers, "consentedge-protocol": "0" },
-      "POST",
-    );
-    expect([approve.status, approve.body["code"]]).toEqual([403, "admin_not_configured"]);
-  }
+beforeEach(async () => {
+  await clearRecords();
 });
 
-test("with an admin hostname, the admin API exists on that hostname only", async () => {
-  const headers = { "cf-access-jwt-assertion": await adminToken() };
-  const variables = { ADMIN_HOSTNAME: "Admin.Example" };
-  const elsewhere = await callConfigured(
-    variables,
-    "https://core.example/admin/api/session",
-    headers,
-  );
-  expect(elsewhere.status).toBe(404);
-  const there = await callConfigured(variables, "https://admin.example/admin/api/session", headers);
-  expect(there.status).toBe(200);
-  expect(there.body).toEqual({ identity: PRIVACY_CONTACT });
+test("the admin API is closed without a valid admin token", async () => {
+  expect((await call("/admin/api/session", { protocol: null })).status).toBe(401);
+  const { appToken, gateToken } = await import("./support/harness.ts");
+  await registerApp(APP);
+  for (const token of [await appToken(APP), await gateToken(APP), "garbage"]) {
+    expect((await call("/admin/api/apps", { token, protocol: null })).status).toBe(401);
+  }
+  const expired = await adminToken(PRIVACY_CONTACT, { exp: Math.floor(Date.now() / 1000) - 600 });
+  expect((await callAdmin("/apps", { token: expired })).status).toBe(401);
+  const wrongAudience = await adminToken(PRIVACY_CONTACT, { aud: ["another-app"] });
+  expect((await callAdmin("/apps", { token: wrongAudience })).status).toBe(401);
+  const session = await callAdmin("/session");
+  expect(session.status).toBe(200);
+  expect(session.body).toEqual({ identity: PRIVACY_CONTACT });
+  expect(session.response.headers.get("cache-control")).toBe("no-store");
+  // A page of another site cannot make the browser change anything.
+  const crossSite = await callAdmin("/setup", {
+    method: "PUT",
+    body: { privacyContact: "evil@example.org" },
+    headers: { "sec-fetch-site": "cross-site" },
+  });
+  expect(crossSite.status).toBe(403);
+  expect(crossSite.body["code"]).toBe("cross_site_request");
 });
 
-test("an admin token is verified: issuer, audience, expiry, signature", async () => {
-  const none = await call("/admin/api/session", { protocol: null });
-  expect(none.status).toBe(401);
-  expect(((await none.json()) as Refusal)["code"]).toBe("missing_token");
-
-  for (const [claims, code] of [
-    [{ aud: "another-application" }, "wrong_audience"],
-    [{ iss: "https://evil.test" }, "wrong_issuer"],
-    [{ exp: inSeconds(-600) }, "expired"],
-  ] as const) {
-    const refused = await callAdmin<Refusal>("/session", {
-      token: await adminToken("x@example.org", claims),
-    });
-    expect([refused.status, refused.body["code"]], code).toEqual([401, code]);
-  }
-  const forged = await oidcToken(
-    "ci",
-    {
-      iss: "https://access.test",
-      aud: "test-admin-audience",
-      email: PRIVACY_CONTACT,
-      exp: inSeconds(60),
-    },
-    { kid: "admin-key" },
-  );
-  const refused = await callAdmin<Refusal>("/session", { token: forged });
-  expect([refused.status, refused.body["code"]]).toEqual([401, "bad_signature"]);
-
-  // Tokens of other kinds are not admin tokens.
-  await registerApp("app-a");
-  for (const token of [
-    await appToken("app-a"),
-    await identityToken({ app: "app-a", user: "u1" }),
-  ]) {
-    expect((await callAdmin("/session", { token })).status).toBe(401);
-  }
-
-  // An OIDC ID token as a bearer token works like the Access header; the email is lowercased,
-  // and without an email the subject is the identity.
-  const bearer = await callJson("/admin/api/session", {
-    token: await adminToken("Privacy@Example.org"),
-    protocol: null,
-  });
-  expect(bearer.body).toEqual({ identity: PRIVACY_CONTACT });
-  const noEmail = await callAdmin("/session", {
-    token: await adminToken("", { email: undefined, sub: "idp|4711" }),
-  });
-  expect(noEmail.body).toEqual({ identity: "idp|4711" });
-  expect(bearer.response.headers.get("cache-control")).toBe("no-store");
-
-  const unknown = await callAdmin<Refusal>("/no/such/thing");
-  expect(unknown.status).toBe(404);
-});
-
-// --- Setup (scope: privacy contact required) -------------------------------------------------
-
-test("setup is incomplete until a privacy contact is named, and only they can replace themselves", async () => {
-  const before = await callAdmin<SetupStatus>("/setup", { email: OTHER_ADMIN });
-  expect(before.body).toMatchObject({
-    complete: false,
-    missing: ["privacy_contact"],
-    identity: OTHER_ADMIN,
-    isPrivacyContact: false,
-    settings: { privacyContact: null, locales: ["en"], regions: ["EU"], variables: {} },
-  });
-  expect(before.body.checks.find((check) => check.id === "apps")).toMatchObject({
-    ok: false,
-    required: false,
-  });
-
-  // The privacy contact is required.
-  for (const body of [{}, { privacyContact: "  " }, { variables: { "controller.name": "X" } }]) {
-    expect((await callAdmin("/setup", { method: "PUT", body, email: OTHER_ADMIN })).status).toBe(
-      400,
-    );
-  }
-  for (const body of [
-    { privacyContact: "p@example.org", variables: { "Controller Name": "X" } },
-    { privacyContact: "p@example.org", variables: { "app.id": "x" } },
-    { privacyContact: "p@example.org", locales: [] },
-    { privacyContact: "p@example.org", regions: ["eu"] },
-    { privacyContact: "p@example.org", locales: ["en", "en"] },
-    { privacyContact: "p@example.org", unknown: true },
-  ]) {
-    expect((await callAdmin("/setup", { method: "PUT", body })).status, JSON.stringify(body)).toBe(
-      400,
-    );
-  }
-  expect((await callAdmin<SetupStatus>("/setup")).body.complete).toBe(false);
-
-  // Any administrator names the first privacy contact.
+test("setup names the privacy contact; only they change what approved policies will say", async () => {
+  const before = await callAdmin<SetupStatus>("/setup");
+  expect(before.body).toMatchObject({ complete: false, missing: ["privacy_contact"] });
+  // Naming the first contact is open to any administrator.
   const named = await callAdmin<SetupStatus>("/setup", {
     method: "PUT",
     email: OTHER_ADMIN,
-    body: {
-      privacyContact: "Privacy@Example.org",
-      locales: ["en", "de"],
-      variables: { "controller.name": "Example GmbH" },
-    },
+    body: { privacyContact: PRIVACY_CONTACT },
   });
   expect(named.status).toBe(200);
-  expect(named.body).toMatchObject({
-    complete: true,
-    missing: [],
-    isPrivacyContact: false,
-    settings: {
-      privacyContact: "Privacy@Example.org",
-      locales: ["en", "de"],
-      regions: ["EU"],
-      variables: { "controller.name": "Example GmbH" },
+  expect(named.body).toMatchObject({ complete: true, isPrivacyContact: false });
+
+  const settings = {
+    privacyContact: PRIVACY_CONTACT,
+    variables: { "contact.name": "Example Ltd", "contact.email": "privacy@example.org" },
+    rightsSections: [
+      { jurisdiction: ["EU"], locale: "en", markdown: "## Your rights\n\nAsk {{contact.email}}." },
+    ],
+  };
+  const byOther = await callAdmin("/setup", { method: "PUT", email: OTHER_ADMIN, body: settings });
+  expect(byOther.status).toBe(403);
+  expect(byOther.body["code"]).toBe("not_privacy_contact");
+  const replaced = await callAdmin("/setup", {
+    method: "PUT",
+    email: OTHER_ADMIN,
+    body: { privacyContact: OTHER_ADMIN },
+  });
+  expect(replaced.status).toBe(403);
+  // A subject that reads like the contact's address is not the contact.
+  const bySubject = await callAdmin("/setup", {
+    method: "PUT",
+    token: await adminToken(PRIVACY_CONTACT, { email: undefined, sub: PRIVACY_CONTACT }),
+    body: settings,
+  });
+  expect(bySubject.status).toBe(403);
+
+  const saved = await callAdmin<SetupStatus>("/setup", { method: "PUT", body: settings });
+  expect(saved.status).toBe(200);
+  expect(saved.body.settings).toEqual(settings);
+  expect(saved.body.isPrivacyContact).toBe(true);
+  for (const bad of [
+    { ...settings, variables: { "Not A Name": "x" } },
+    { ...settings, rightsSections: [{ jurisdiction: ["UK"], locale: null, markdown: "x" }] },
+    { ...settings, rightsSections: [{ jurisdiction: [], locale: null, markdown: "{{#if x}}" }] },
+    { variables: {} },
+  ]) {
+    expect((await callAdmin("/setup", { method: "PUT", body: bad })).status).toBe(400);
+  }
+});
+
+test("a site is registered with its middleware origin, validity, CSP mode, regional rules, variables and contact", async () => {
+  await setUp();
+  const created = await callAdmin<Json>(`/apps/${APP}`, { method: "PUT", body: SITE });
+  expect(created.status).toBe(201);
+  // A site starts in report-only mode, with a validity of twelve months and every regional rule.
+  expect(created.body["app"]).toMatchObject({
+    id: APP,
+    ...SITE,
+    validity: "P1Y",
+    cspMode: "report-only",
+    regionRules: null,
+    variables: {},
+    privacyContact: null,
+  });
+  const rules = await callAdmin<Json>("/region-rules");
+  expect(rules.body["source"]).toMatchObject({ package: "@c15t/schema", license: "Apache-2.0" });
+  expect(rules.body["rules"]).toHaveLength(REGION_RULES.length);
+  // Each rule comes with its review data, to show beside the choice.
+  for (const rule of rules.body["rules"] as Json[]) {
+    expect(["reviewed", "pending"]).toContain(rule["review"].status);
+    expect(Array.isArray(rule["review"].sources)).toBe(true);
+  }
+  const chosen = REGION_RULES.filter((rule) => rule.fallback || rule.default).map(
+    (rule) => rule.id,
+  );
+  const updated = await callAdmin<Json>(`/apps/${APP}`, {
+    method: "PUT",
+    body: {
+      ...SITE,
+      validity: "P6M",
+      cspMode: "enforce",
+      regionRules: chosen,
+      variables: { "contact.name": "The App Ltd" },
+      privacyContact: OTHER_ADMIN,
     },
   });
-  expect((await callAdmin<SetupStatus>("/setup")).body.isPrivacyContact).toBe(true);
-
-  // Another administrator changes neither who approves nor what the policy versions are made
-  // of (locales, regions, template variables): both are the privacy contact's.
-  const takeover = await callAdmin<Refusal>("/setup", {
-    method: "PUT",
-    email: OTHER_ADMIN,
-    body: { privacyContact: OTHER_ADMIN },
+  expect(updated.status).toBe(200);
+  expect(updated.body["app"]).toMatchObject({
+    validity: "P6M",
+    cspMode: "enforce",
+    regionRules: chosen,
+    variables: { "contact.name": "The App Ltd" },
+    privacyContact: OTHER_ADMIN,
   });
-  expect([takeover.status, takeover.body["code"]]).toEqual([403, "not_privacy_contact"]);
-  const foreign = await callAdmin<Refusal>("/setup", {
-    method: "PUT",
-    email: OTHER_ADMIN,
-    body: { privacyContact: PRIVACY_CONTACT, regions: ["EU", "CH"] },
+  const read = await callAdmin<Json>(`/apps/${APP}`);
+  expect(read.body).toMatchObject({
+    privacyContact: OTHER_ADMIN,
+    policy: { inForce: null, pending: null, latest: null },
   });
-  expect([foreign.status, foreign.body["code"]]).toEqual([403, "not_privacy_contact"]);
-  const regions = await callAdmin<SetupStatus>("/setup", {
-    method: "PUT",
-    body: { privacyContact: PRIVACY_CONTACT, regions: ["EU", "CH"] },
-  });
-  expect(regions.body.settings).toMatchObject({ regions: ["EU", "CH"], locales: ["en", "de"] });
+  expect((await callAdmin<Json>("/apps")).body["apps"]).toHaveLength(1);
 
-  const handover = await callAdmin<SetupStatus>("/setup", {
-    method: "PUT",
-    body: { privacyContact: OTHER_ADMIN },
-  });
-  expect(handover.body.settings.privacyContact).toBe(OTHER_ADMIN);
-  expect(handover.body.isPrivacyContact).toBe(false);
-});
-
-// --- Apps and purposes -----------------------------------------------------------------------
-
-test("apps are created, read, replaced and removed", async () => {
-  const app = {
-    jwksUrl: `https://${APP}.test/.well-known/jwks.json`,
-    baseUrl: `https://${APP}.test`,
-    ciTrust: [{ repository: "acme/app", ref: "refs/heads/main", environment: "production" }],
-  };
-  for (const [slug, body] of [
-    ["Bad Slug", app],
-    [APP, { ...app, jwksUrl: "http://insecure.example/jwks.json" }],
-    [APP, { ...app, baseUrl: "ftp://files.example" }],
-    [APP, { ...app, ciTrust: [{ repository: "no-slash", ref: "refs/heads/main" }] }],
-    [APP, { ...app, ciTrust: [{ repository: "acme/app", ref: "main" }] }],
-    [APP, { baseUrl: app.baseUrl }],
-    [APP, { ...app, secret: "x" }],
-  ] as const) {
-    const refused = await callAdmin(`/apps/${encodeURIComponent(slug)}`, { method: "PUT", body });
-    expect(refused.status, JSON.stringify(body)).toBe(400);
+  const invalid = [
+    { ...SITE, gateOrigin: `https://${APP}.test/path` },
+    { ...SITE, gateOrigin: "http://insecure.example" },
+    { ...SITE, validity: "PT1H" },
+    { ...SITE, validity: "a year" },
+    { ...SITE, cspMode: "off" },
+    { ...SITE, regionRules: ["no-such-rule"] },
+    { ...SITE, jwksUrl: "http://insecure.example/jwks.json" },
+    { ...SITE, ciTrust: [] },
+  ];
+  for (const body of invalid) {
+    expect(
+      (await callAdmin(`/apps/${APP}`, { method: "PUT", body })).status,
+      JSON.stringify(body),
+    ).toBe(400);
   }
-  expect((await callAdmin<{ apps: AppRecord[] }>("/apps")).body.apps).toEqual([]);
-
-  const created = await callAdmin<{ app: AppRecord }>(`/apps/${APP}`, { method: "PUT", body: app });
-  expect(created.status).toBe(201);
-  expect(created.body.app).toMatchObject({ id: APP, ...app });
-  // The app can authenticate from now on.
-  expect((await call("/v1/sync/root", { as: APP })).status).toBe(200);
-
-  const replaced = await callAdmin<{ app: AppRecord }>(`/apps/${APP}`, {
+  // The app's contact and variables decide approvals: only the contact changes them.
+  const taken = await callAdmin(`/apps/${APP}`, {
     method: "PUT",
-    body: { jwksUrl: app.jwksUrl },
+    body: { ...SITE, privacyContact: PRIVACY_CONTACT },
   });
-  expect(replaced.status).toBe(200);
-  expect(replaced.body.app).toMatchObject({ baseUrl: null, ciTrust: [] });
-  expect(replaced.body.app.createdAt).toBe(created.body.app.createdAt);
-
-  const read = await callAdmin<{ app: AppRecord; manifest: null }>(`/apps/${APP}`);
-  expect(read.body).toMatchObject({ app: { id: APP }, manifest: null });
-  expect((await callAdmin<{ apps: AppRecord[] }>("/apps")).body.apps.map((a) => a.id)).toEqual([
-    APP,
-  ]);
-
-  expect((await callAdmin(`/apps/${APP}`, { method: "DELETE" })).status).toBe(204);
-  expect((await callAdmin(`/apps/${APP}`, { method: "DELETE" })).status).toBe(404);
-  expect((await callAdmin(`/apps/${APP}`)).status).toBe(404);
-  expect((await call("/v1/sync/root", { as: APP })).status).toBe(401);
+  expect(taken.status).toBe(403);
+  // The app's own contact decides on its versions; the deployment's contact does not.
+  await observe(APP, privacyMd(APP));
+  expect((await approve(APP, 1)).status).toBe(403);
+  expect((await approve(APP, 1, { variables: VARIABLES }, OTHER_ADMIN)).status).toBe(200);
+  // An app with records keeps its registration.
+  const kept = await callAdmin(`/apps/${APP}`, { method: "DELETE" });
+  expect(kept.status).toBe(409);
+  await registerApp("app-b");
+  expect((await callAdmin("/apps/app-b", { method: "DELETE" })).status).toBe(204);
+  expect((await callAdmin("/apps/app-b", { method: "DELETE" })).status).toBe(404);
 });
 
-async function publishSample(): Promise<void> {
-  await registerFullApp(APP);
-  await setUp({ "controller.name": "Example GmbH", "controller.address": "Berlin" });
-  const body = await submission(
-    APP,
-    [
-      { name: "newsletter", instrument: "consent", text: "News.", recipients: ["mailservice"] },
-      { name: "account", instrument: "contract", text: "Account." },
+test("a pending version comes with its text, the diff base, the tier, its reasons and the variables", async () => {
+  await setUp({ variables: { "contact.name": "Deployment Ltd", "other.name": "unused" } });
+  await registerApp(APP, undefined, { variables: { "contact.email": "app@example.org" } });
+  await inForce(APP);
+  const next = privacyMd(APP, {
+    intro: "Write to {{contact.name}} at {{contact.email}} or {{contact.phone}}.",
+    newsletterRevision: 2,
+    newsletterLines: ["recipients: mailer"],
+  });
+  await observe(APP, next);
+  await registerApp("app-b");
+  await observe("app-b", privacyMd("app-b"));
+
+  const pending = await callAdmin<{ versions: Json[] }>("/policy/pending");
+  expect(
+    pending.body.versions.map((entry) => [entry["version"].app, entry["version"].number]),
+  ).toEqual([
+    [APP, 2],
+    ["app-b", 1],
+  ]);
+  expect(pending.body.versions[0]?.["comparison"].reasons).toMatchObject([
+    { tier: "breaking", code: "revision_raised", declaration: "newsletter" },
+    { tier: "breaking", code: "recipient_added", declaration: "newsletter", subject: "mailer" },
+  ]);
+  // A list carries no texts.
+  expect(JSON.stringify(pending.body)).not.toContain("Write to");
+
+  const detail = await callAdmin<PolicyVersionDetail>(`/apps/${APP}/policy/versions/2`);
+  expect(detail.status).toBe(200);
+  expect(detail.body.version).toMatchObject({ number: 2, state: "pending", tier: "breaking" });
+  expect(detail.body.content).toBe(next);
+  expect(detail.body.previous).toEqual({ number: 1, content: privacyMd(APP) });
+  expect(detail.body.comparison).toMatchObject({
+    askAgain: ["newsletter"],
+    errors: [],
+    text: "editorial",
+  });
+  expect(detail.body.current).toEqual(detail.body.comparison);
+  // The settings fill in what they have: the deployment's values, overridden by the app's.
+  expect(detail.body.variables).toEqual({
+    required: ["contact.email", "contact.name", "contact.phone"],
+    values: { "contact.email": "app@example.org", "contact.name": "Deployment Ltd" },
+    missing: ["contact.phone"],
+  });
+  expect(detail.body.mayDecide).toBe(true);
+  const forOther = await callAdmin<PolicyVersionDetail>(`/apps/${APP}/policy/versions/2`, {
+    email: OTHER_ADMIN,
+  });
+  expect(forOther.body.mayDecide).toBe(false);
+
+  // A preview as it would be served, with the values from the settings; a variable without a
+  // value is never rendered empty.
+  const preview = await callAdmin<Json>(`/apps/${APP}/policy/versions/2/preview?country=DE`);
+  expect(preview.body).toMatchObject({ ok: false, missing: ["contact.phone"] });
+  const first = await callAdmin<Json>(
+    `/apps/${APP}/policy/versions/1/preview?country=US&region=CA`,
+  );
+  expect(first.body).toMatchObject({ ok: true, jurisdiction: { region: "US-CA" } });
+  expect(first.body["markdown"]).toContain("Questions go to Example Ltd.");
+  // consentedge's own section closes every policy it serves.
+  expect(first.body["markdown"]).toContain("consentedge");
+  expect(first.body["view"].parts.at(-1)).toEqual({ kind: "declaration", id: "consentedge" });
+
+  // The versions of an app, newest first.
+  const versions = await callAdmin<{ versions: Json[] }>(`/apps/${APP}/policy/versions`);
+  expect(versions.body.versions.map((entry) => entry["version"].state)).toEqual([
+    "pending",
+    "in_force",
+  ]);
+  expect(versions.body.versions[1]).toMatchObject({ approvedBy: PRIVACY_CONTACT });
+  expect((await callAdmin(`/apps/${APP}/policy/versions/9`)).status).toBe(404);
+  expect((await callAdmin("/apps/nobody/policy/versions")).status).toBe(404);
+});
+
+test("the rights section of the visitor's jurisdiction is added when the policy is served", async () => {
+  await setUp({
+    variables: { ...VARIABLES, "authority.name": "the supervisory authority" },
+    rightsSections: [
+      {
+        jurisdiction: ["US-CA"],
+        locale: null,
+        markdown: "## California\n\nYou may opt out of sale.",
+      },
+      {
+        jurisdiction: ["EU"],
+        locale: "en",
+        markdown: "## Your rights\n\nComplain to {{authority.name}}.",
+      },
     ],
-    "additive",
-  );
-  body.manifest.purposes[0] = { ...body.manifest.purposes[0]!, retention: "P90D" };
-  body.manifest.stores = [
-    { id: "d1:subscribers", items: { "contact.email": [`${APP}/newsletter`] } },
-  ];
-  await release(APP, body);
-}
-
-test("the deployment enables and disables purposes", async () => {
-  await publishSample();
-  const list = () =>
-    callAdmin<{ purposes: { purpose: string; enabled: boolean; optional: boolean }[] }>(
-      "/purposes",
-    );
-  expect((await list()).body.purposes).toEqual([
-    expect.objectContaining({ purpose: `${APP}/newsletter`, enabled: false, optional: true }),
-    expect.objectContaining({ purpose: `${APP}/account`, enabled: true, optional: false }),
-  ]);
-  const enabled = await callAdmin("/purposes", {
-    method: "PUT",
-    body: { purpose: `${APP}/newsletter`, enabled: true },
-    email: OTHER_ADMIN,
   });
-  expect(enabled.status).toBe(200);
-  expect((await list()).body.purposes[0]).toMatchObject({ enabled: true });
-  expect(
-    (
-      await callAdmin("/purposes", {
-        method: "PUT",
-        body: { purpose: "not a purpose", enabled: true },
-      })
-    ).status,
-  ).toBe(400);
-  expect((await callAdmin<{ purposes: unknown[] }>("/purposes?app=other")).body.purposes).toEqual(
-    [],
-  );
+  await registerApp(APP);
+  await observe(APP, privacyMd(APP));
+  // The rights sections' variables are part of what is approved.
+  const missing = await approve(APP, 1);
+  expect(missing.status).toBe(400);
+  expect(missing.body["missing"]).toEqual(["authority.name"]);
+  const approved = await approve(APP, 1, {
+    variables: { ...VARIABLES, "authority.name": "the supervisory authority" },
+  });
+  expect(approved.status).toBe(200);
+  const render = async (query: string) =>
+    (await callAdmin<Json>(`/apps/${APP}/policy/versions/1/preview?${query}`)).body;
+  const germany = await render("country=DE");
+  expect(germany["markdown"]).toContain("Complain to the supervisory authority.");
+  expect(germany["markdown"]).not.toContain("California");
+  // The rights follow the policy's own parts and come before consentedge's own section.
+  expect(germany["view"].parts.slice(-2).map((part: Json) => part["kind"])).toEqual([
+    "rights",
+    "declaration",
+  ]);
+  const california = await render("country=US&region=CA");
+  expect(california["markdown"]).toContain("You may opt out of sale.");
+  const texas = await render("country=US&region=TX");
+  expect(texas["view"].parts.some((part: Json) => part["kind"] === "rights")).toBe(false);
 });
 
-// --- Records ---------------------------------------------------------------------------------
+test("a stored proof is verified again and shown with its trace, button, landing point and proof of read", async () => {
+  await setUp();
+  await registerApp(APP);
+  const version = await inForce(APP);
+  const built = await consentOf(APP, version, { subject: "device:inspect" });
+  expect((await sendConsent(APP, built)).status).toBe(201);
 
-async function sendEvents(): Promise<void> {
-  await publishSample();
-  const events = [
-    granted(APP, "u1", { occurredAt: "2026-11-01T10:00:00.000Z" }),
-    withdrawn(APP, "u1", { occurredAt: "2026-11-02T10:00:00.000Z" }),
-    granted(APP, "u2", { occurredAt: "2026-11-03T10:00:00.000Z" }),
-    granted(APP, "u3", { occurredAt: "2026-11-04T10:00:00.000Z" }),
-  ];
-  const { status } = await callJson("/v1/events", { as: APP, body: { events } });
-  expect(status).toBe(200);
-}
-
-test("events are searched by subject, purpose, type and time, page by page", async () => {
-  await sendEvents();
-  const search = async (query: string) => (await callAdmin<EventPage>(`/events?${query}`)).body;
-  const subjects = (page: EventPage) =>
-    page.entries.map((entry) => `${entry.event.subject.split("/")[1]}:${entry.event.type}`);
-
-  expect(subjects(await search(""))).toEqual([
-    "u1:granted",
-    "u1:withdrawn",
-    "u2:granted",
-    "u3:granted",
+  const inspected = await callAdmin<ProofInspection>(`/apps/${APP}/consents/${built.id}`);
+  expect(inspected.status).toBe(200);
+  expect(inspected.body).toMatchObject({
+    id: built.id,
+    event: { id: built.id, type: "consent", granted: ["newsletter"] },
+    verification: { ok: true },
+    receipt: { verified: true, signer: "gate" },
+    button: {
+      id: "allow_selected",
+      text: "Allow selected",
+      rect: { x: 280, y: 890, width: 160, height: 40 },
+    },
+    landing: { x: 312, y: 905 },
+    landingWithinButton: true,
+    read: { endReached: true, policyEnd: 1200, maxScrollY: 600, viewportHeight: 720 },
+  });
+  expect(inspected.body.proof).toEqual(built.proof);
+  expect(inspected.body.trace).toEqual([
+    { kind: "s", t: 400, x: 0, y: 600 },
+    { kind: "m", t: 650, x: 300, y: 880 },
+    { kind: "m", t: 666, x: 310, y: 900 },
+    { kind: "d", t: 786, x: 312, y: 905 },
+    { kind: "u", t: 871, x: 312, y: 905 },
   ]);
-  expect(subjects(await search(`subject=${encodeURIComponent(`person:${APP}/u1`)}`))).toEqual([
-    "u1:granted",
-    "u1:withdrawn",
-  ]);
-  expect(subjects(await search("type=withdrawn"))).toEqual(["u1:withdrawn"]);
-  expect(
-    subjects(await search(`purpose=${encodeURIComponent(`${APP}/newsletter`)}&app=${APP}`)),
-  ).toHaveLength(4);
-  expect(subjects(await search("app=other"))).toEqual([]);
-  expect(
-    subjects(await search("from=2026-11-02T00:00:00.000Z&to=2026-11-04T00:00:00.000Z")),
-  ).toEqual(["u1:withdrawn", "u2:granted"]);
 
-  const first = await search("limit=3");
-  expect(first.entries).toHaveLength(3);
-  expect(first.next).toBe(first.entries[2]?.seq);
-  const second = await search(`limit=3&cursor=${first.next}`);
-  expect(subjects(second)).toEqual(["u3:granted"]);
-  expect(second.next).toBeNull();
-  expect(first.entries[0]).toMatchObject({ app: APP, seq: 1 });
+  // A proof changed in the database no longer verifies: the record names another hash.
+  const { env } = await import("cloudflare:workers");
+  const tampered = { ...built.proof, button: { ...built.proof.button, text: "Refuse" } };
+  await env.DB.prepare("UPDATE consent_proofs SET proof = ? WHERE event = ?")
+    .bind(JSON.stringify(tampered), built.id)
+    .run();
+  const again = await callAdmin<ProofInspection>(`/apps/${APP}/consents/${built.id}`);
+  expect(again.body.verification).toEqual({ ok: false, failures: ["hash_mismatch"] });
+  expect(again.body.receipt.verified).toBe(true);
 
-  for (const bad of [
-    "type=deleted",
-    "subject=someone",
-    "limit=0x10",
-    "limit=501",
-    "from=yesterday",
-  ]) {
-    expect((await callAdmin(`/events?${bad}`)).status, bad).toBe(400);
-  }
+  // A keyboard consent has no landing point; a portal consent is signed by core.
+  const keyboard = await consentOf(APP, version, {
+    subject: "device:keys",
+    proof: proofOf({ activation: "keyboard" }),
+  });
+  await sendConsent(APP, keyboard);
+  const keys = await callAdmin<ProofInspection>(`/apps/${APP}/consents/${keyboard.id}`);
+  expect(keys.body).toMatchObject({
+    verification: { ok: true },
+    landing: null,
+    landingWithinButton: null,
+    read: { endReached: false },
+  });
+  expect((await callAdmin(`/apps/${APP}/consents/${`sha256:${"0".repeat(64)}`}`)).status).toBe(404);
+  expect((await callAdmin(`/apps/${APP}/consents/nonsense`)).status).toBe(400);
 });
 
-test("a subject's records are exported as JSON", async () => {
-  await sendEvents();
-  const subject = `person:${APP}/u1`;
-  const exported = await callAdmin<{
-    subject: string;
-    app: string;
-    digest: string;
-    events: StoredEvent[];
-    grants: { purpose: string; state: string }[];
-    requests: unknown[];
-  }>(`/export?subject=${encodeURIComponent(subject)}`);
+test("records are searched by app, party, declaration, type and time, and exported per party", async () => {
+  await setUp();
+  await registerApp(APP);
+  await registerApp("app-b");
+  const version = await inForce(APP);
+  const other = await inForce("app-b");
+  const person = `person:${APP}/u1`;
+  const id = await consent(APP, version, { subject: person, occurredAt: at(-9000) });
+  await consent(APP, version, {
+    subject: "device:d1",
+    offered: ["analytics"],
+    granted: ["analytics"],
+    occurredAt: at(-8000),
+  });
+  await sendEvents([withdrawal(APP, person, ["newsletter"], "gate", at(-7000))], { gate: APP });
+  await consent("app-b", other, { subject: "device:d1", occurredAt: at(-6000) });
+
+  const search = async (query: string) =>
+    (await callAdmin<{ entries: Json[]; next: number | null }>(`/events?${query}`)).body;
+  expect((await search("")).entries).toHaveLength(4);
+  expect((await search(`app=${APP}`)).entries).toHaveLength(3);
+  expect(
+    (await search(`subject=${encodeURIComponent(person)}`)).entries.map(
+      (entry) => entry["event"].type,
+    ),
+  ).toEqual(["consent", "withdrawn"]);
+  // By declaration: offered in a consent, or named by a withdrawal.
+  expect((await search(`app=${APP}&declaration=newsletter`)).entries).toHaveLength(2);
+  expect((await search(`app=${APP}&declaration=analytics`)).entries).toHaveLength(2);
+  expect((await search("declaration=ghost")).entries).toEqual([]);
+  expect((await search("type=withdrawn")).entries).toHaveLength(1);
+  expect((await search(`from=${encodeURIComponent(at(-7500))}`)).entries).toHaveLength(2);
+  const page = await search("limit=3");
+  expect(page.entries).toHaveLength(3);
+  expect((await search(`limit=3&cursor=${page.next}`)).entries).toHaveLength(1);
+  expect((await callAdmin("/events?purpose=x")).status).toBe(200);
+  expect((await callAdmin("/events?type=granted")).status).toBe(400);
+
+  const exported = await callAdmin<Json>(`/export?subject=${encodeURIComponent(person)}`);
   expect(exported.status).toBe(200);
   expect(exported.response.headers.get("content-disposition")).toContain("attachment");
-  expect(exported.body).toMatchObject({ subject, app: APP, requests: [] });
-  expect(exported.body.events.map((event) => event.type)).toEqual(["granted", "withdrawn"]);
-  expect(exported.body.grants).toEqual([
-    expect.objectContaining({ purpose: `${APP}/newsletter`, state: "withdrawn" }),
-  ]);
-  expect(exported.body.digest).toBe(await (await testStore()).subjectDigest(APP, subject));
-
-  // A device belongs to no app: the app must be named.
-  expect((await callAdmin("/export?subject=device:d1")).status).toBe(400);
-  const device = await callAdmin<{ events: unknown[] }>(`/export?subject=device:d1&app=${APP}`);
-  expect(device.body.events).toEqual([]);
-  expect((await callAdmin("/export")).status).toBe(400);
+  expect(exported.body).toMatchObject({
+    subject: person,
+    app: APP,
+    state: { consentVersion: 2, grants: { newsletter: { state: "withdrawn" } } },
+    proofs: [id],
+  });
+  expect(exported.body["events"]).toHaveLength(2);
+  // A device names no app: the export must.
+  expect((await callAdmin("/export?subject=device%3Ad1")).status).toBe(400);
+  const device = await callAdmin<Json>(`/export?subject=device%3Ad1&app=${APP}`);
+  expect(device.body["events"]).toHaveLength(1);
 });
 
-test("the log chain is verified on request, and tampering shows", async () => {
-  await sendEvents();
-  const verify = async (query = "") =>
-    (
-      await callAdmin<{
-        verification: {
-          ok: boolean;
-          checked: number;
-          complete?: boolean;
-          seq?: number;
-          fault?: string;
-        };
-        head: { seq: number };
-        archive: { ok: boolean; segments: number };
-      }>(`/log/verify${query}`)
-    ).body;
-  expect(await verify()).toMatchObject({
-    verification: { ok: true, checked: 4, complete: true },
-    head: { seq: 4 },
-    archive: { ok: true, segments: 0 },
-  });
-  expect((await verify("?limit=2")).verification).toMatchObject({
-    ok: true,
-    checked: 2,
-    complete: false,
-  });
-  expect((await verify("?after=2")).verification).toMatchObject({
-    ok: true,
-    checked: 2,
-    complete: true,
+test("the log verifies, and the record of processing follows the declarations in force", async () => {
+  await setUp({ variables: VARIABLES });
+  await registerApp(APP);
+  await registerApp("app-b");
+  const version = await inForce(APP);
+  await consent(APP, version, { subject: "device:d1" });
+  await observe("app-b", privacyMd("app-b"));
+
+  const log = await callAdmin<Json>("/log/verify");
+  expect(log.body).toMatchObject({
+    verification: { ok: true, checked: 1, complete: true },
+    head: { seq: 1 },
   });
 
-  await env.DB.prepare(
-    "UPDATE events SET body = replace(body, 'granted', 'objected') WHERE seq = 3",
-  ).run();
-  expect((await verify()).verification).toEqual({
-    ok: false,
-    checked: 2,
-    seq: 3,
-    fault: "event_id_mismatch",
+  const ropa = await callAdmin<Json>("/ropa");
+  expect(ropa.body).toMatchObject({
+    privacyContact: PRIVACY_CONTACT,
+    variables: VARIABLES,
+    // Only what is in force: a pending version is no processing yet.
+    policies: [{ app: APP, number: 1, root: version.root }],
   });
-});
-
-test("the record of processing activities is generated from the published declarations", async () => {
-  await publishSample();
-  const { status, body } = await callAdmin<Ropa>("/ropa", { email: OTHER_ADMIN });
-  expect(status).toBe(200);
-  expect(body.controller).toEqual({ name: "Example GmbH", address: "Berlin" });
-  expect(body.privacyContact).toBe(PRIVACY_CONTACT);
-  expect(body.manifests).toEqual([expect.objectContaining({ app: APP })]);
-  expect(body.activities).toEqual([
-    expect.objectContaining({
-      app: APP,
-      purpose: `${APP}/newsletter`,
-      instrument: "consent",
-      class: "personal",
-      owner: "person",
-      optional: true,
-      enabled: false,
-      data: [{ item: "contact.email", operations: ["use"] }],
-      recipients: ["mailservice"],
-      retention: "P90D",
-      stores: ["d1:subscribers"],
-    }),
-    expect.objectContaining({
-      purpose: `${APP}/account`,
-      instrument: "contract",
-      enabled: true,
-      recipients: [],
-      retention: null,
-      stores: [],
-    }),
+  expect(ropa.body["activities"].map((activity: Json) => activity["declaration"])).toEqual([
+    "account",
+    "analytics",
+    "newsletter",
   ]);
-  expect(body.activities[0]?.section).toMatch(/^sha256:/);
-  expect((await callAdmin<Ropa>("/ropa?app=other")).body.activities).toEqual([]);
-});
-
-// --- Plugins ---------------------------------------------------------------------------------
-
-test("the build's plugins are listed, configured through their schema, and evidence is exported", async () => {
-  const listed = await callAdmin<{ plugins: Record<string, unknown>[] }>("/plugins");
-  expect(listed.body.plugins).toEqual([
-    {
-      id: "sdm",
-      kind: "evidence-export",
-      title: "Standard-Datenschutzmodell",
-      apiVersion: 0,
-      config: null,
-      configSchema: expect.objectContaining({ type: "object" }),
-    },
-  ]);
-  expect(
-    (await callAdmin("/plugins/sdm/config", { method: "PUT", body: { level: 3 } })).status,
-  ).toBe(400);
-  expect((await callAdmin("/plugins/sdm/config", { method: "PUT", body: {} })).status).toBe(200);
-  expect((await callAdmin("/plugins/nope/config", { method: "PUT", body: {} })).status).toBe(404);
-
-  await sendEvents();
-  expect((await callAdmin<{ exports: unknown[] }>("/evidence")).body.exports).toEqual([
-    { id: "sdm", title: "Standard-Datenschutzmodell", framework: "sdm-3.1" },
-  ]);
-  const { body } = await callAdmin<{
-    framework: string;
-    items: { id: string; evidence: { label: string; value: unknown }[] }[];
-  }>("/evidence/sdm");
-  expect(body.framework).toBe("sdm-3.1");
-  expect(body.items.map((item) => item.id)).toEqual([
-    "datenminimierung",
-    "verfuegbarkeit",
-    "integritaet",
-    "vertraulichkeit",
-    "nichtverkettung",
-    "transparenz",
-    "intervenierbarkeit",
-  ]);
-  const evidence = Object.fromEntries(
-    body.items.flatMap((item) => item.evidence.map((e) => [e.label, e.value])),
-  );
-  expect(evidence).toMatchObject({
-    "Log chain verifies": true,
-    "Log entries checked": 4,
-    "Admin sign-in configured": true,
-    "Privacy contact named": true,
-    "Published policy versions": 2,
-    "Overdue requests": 0,
+  expect(ropa.body["activities"][0]).toMatchObject({
+    app: APP,
+    owner: "person",
+    optional: false,
+    category: "necessary",
+    data: { "account.email": ["collect", "store", "use"] },
+    retention: "P2Y",
+    cookies: ["session"],
   });
-  expect((await callAdmin("/evidence/nope")).status).toBe(404);
+  expect(ropa.body["activities"][1]).toMatchObject({
+    optional: true,
+    hosts: ["*.analytics.example"],
+    scripts: ["cdn.analytics.example/tag/*.js"],
+    retention: null,
+  });
+  expect((await callAdmin<Json>("/ropa?app=app-b")).body["activities"]).toEqual([]);
+
+  // The built-in plugins are listed with a form for their configuration.
+  const plugins = await callAdmin<{ plugins: Json[] }>("/plugins");
+  expect(plugins.body.plugins.map((plugin) => [plugin["id"], plugin["kind"]])).toEqual([
+    ["sdm", "evidence-export"],
+    ["core.notify-webhook", "notifier"],
+  ]);
+  const evidence = await callAdmin<Json>("/evidence/sdm");
+  expect(evidence.status).toBe(200);
+  expect(JSON.stringify(evidence.body)).toContain("Apps with a policy in force");
 });

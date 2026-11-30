@@ -1,0 +1,67 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Generic configuration. Everything that differs between sites is a variable below; the IDs
+  // are placeholders for local development and tests. A deployment adds its routes
+  // (`--route "www.example/*"`), its KV namespace ID and its variables at deploy time.
+  "name": "consentedge-gate",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": {
+    // Consent tooling must not collect IP addresses by accident: no invocation logs. What the
+    // Worker logs itself (src/log.ts) names an event and a code, never a URL, header or value.
+    "logs": { "enabled": true, "invocation_logs": false },
+  },
+  "vars": {
+    // The slug of the app or site this middleware stands in front of. Required.
+    "APP": "",
+    // Where core answers, e.g. https://consent.example. Required.
+    "CORE_URL": "",
+    // Where requests are forwarded to. Empty: the origin behind the route the Worker is on,
+    // which is right for a Worker on a zone's routes. Set it (https://app.internal.example) when
+    // the app is reached under another origin, and for local development.
+    "ORIGIN": "",
+    // The site's public origin: the `iss` of what the middleware signs. Empty: the origin of
+    // the request, which is right for a single hostname.
+    "SITE_ORIGIN": "",
+    // "served": the app serves its PRIVACY.md, route map and identity (an app with the SDK).
+    // "authored": the policy is written in core's admin dashboard (a site without the SDK).
+    "POLICY_SOURCE": "served",
+    // "report-only" or "enforce": how the Content-Security-Policy is sent. A site starts in
+    // report-only and is switched when its declarations are complete.
+    "CSP_MODE": "report-only",
+    // How long a consent lasts before the visitor is asked again (ISO 8601 duration).
+    "CONSENT_VALIDITY": "P1Y",
+    // The privacy portal the permanent link points to. Empty: CORE_URL.
+    "PORTAL_URL": "",
+    // Retired public keys of the middleware that are still accepted, as a JWKS document. Empty
+    // for none. See the README, "Key rotation".
+    "RETIRED_PUBLIC_KEYS": "",
+    // How long the policy in force, the route map and the app's key set are used before they
+    // are refreshed in the background, in seconds (60 or more: the KV minimum).
+    "CACHE_SECONDS": "60",
+  },
+  "secrets": {
+    // SIGNING_KEY: the middleware's Ed25519 private key as a JWK (JSON). Its public half is
+    // published at /.well-known/consentedge/gate-jwks.json.
+    "required": ["SIGNING_KEY"],
+  },
+  "kv_namespaces": [
+    // Caches only: the policy in force, the route map, key sets, consent states of signed-in
+    // parties, and merges in progress. Nothing in it is a record.
+    { "binding": "CACHE", "id": "00000000000000000000000000000000" },
+  ],
+  "queues": {
+    // What goes to core after a response: consent records with their proof, withdrawals,
+    // merges, findings, drift and Content-Security-Policy reports.
+    "producers": [{ "binding": "OUTBOX", "queue": "consentedge-gate-outbox" }],
+    "consumers": [
+      {
+        "queue": "consentedge-gate-outbox",
+        "max_batch_size": 100,
+        "max_batch_timeout": 5,
+        "max_retries": 20,
+        "dead_letter_queue": "consentedge-gate-outbox-dlq",
+      },
+    ],
+  },
+}

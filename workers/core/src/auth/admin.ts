@@ -1,5 +1,5 @@
 /**
- * Authentication of the admin API (protocol §9: "Cloudflare Access JWT, or OIDC").
+ * Authentication of the admin API (protocol §10: "Cloudflare Access JWT, or OIDC").
  *
  * Issuer, audience and key set URL come from variables. A deployment that has not set all three
  * refuses every admin request: there is no default sign-in and no shared secret.

@@ -24,29 +24,17 @@ import type {
 } from "@consentedge/schema";
 import { beforeAll, expect, test } from "vitest";
 import * as v from "valibot";
-import {
-  at,
-  granted,
-  manifestOf,
-  publish,
-  publishDocument,
-  withdrawn,
-} from "./support/fixtures.ts";
-import { callJson, clearRecords, registerApp, testStore, type TestApp } from "./support/harness.ts";
+import { at, inForce, setUp, withdrawal } from "./support/fixtures.ts";
+import { callJson, clearRecords, registerApp, type TestApp } from "./support/harness.ts";
 
 const DEVICE = "device:sub_3kTm";
 
-function deviceNotice(offsetMs: number): EventInput {
-  return {
-    v: 0,
-    type: "notice_shown",
-    subject: DEVICE,
-    document: "terms",
-    policy: "sha256:" + "e".repeat(64),
-    occurredAt: at(offsetMs),
-    origin: "app",
-  };
+/** A record of an anonymous visitor: device subjects name no app, core keeps them per app. */
+function deviceRecord(app: string, offsetMs: number): EventInput {
+  return withdrawal(app, DEVICE, ["newsletter"], "app", at(offsetMs));
 }
+
+const person = (app: string, id: string) => `person:${app}/${id}`;
 
 type SyncApp = Extract<TestApp, "app-a" | "app-b">;
 
@@ -62,21 +50,32 @@ async function expected(app: SyncApp) {
 
 beforeAll(async () => {
   await clearRecords();
-  const store = await testStore();
+  await setUp();
   for (const app of ["app-a", "app-b"] as const) {
     await registerApp(app);
-    await publish(store, manifestOf(app));
-    await publishDocument(store, app, "terms");
+    await inForce(app);
   }
   for (let i = 0; i < 30; i++) {
-    sent["app-a"].push(granted("app-a", `u${i}`));
-    if (i % 4 === 0) sent["app-a"].push(withdrawn("app-a", `u${i}`, { occurredAt: at(-2000) }));
+    sent["app-a"].push(withdrawal("app-a", person("app-a", `u${i}`), ["newsletter"], "app"));
+    if (i % 4 === 0) {
+      sent["app-a"].push(
+        withdrawal("app-a", person("app-a", `u${i}`), ["analytics"], "app", at(-2000)),
+      );
+    }
   }
-  sent["app-a"].push(deviceNotice(-3000));
-  sent["app-b"].push(granted("app-b", "u0"), deviceNotice(-4000));
+  sent["app-a"].push(deviceRecord("app-a", -3000));
+  sent["app-b"].push(
+    withdrawal("app-b", person("app-b", "u0"), ["newsletter"], "app"),
+    deviceRecord("app-b", -4000),
+  );
   for (const app of ["app-a", "app-b"] as const) {
-    const { status } = await callJson("/v1/events", { as: app, body: { events: sent[app] } });
-    if (status !== 200) throw new Error(`Seeding ${app} failed with status ${status}`);
+    const { status, body } = await callJson<{ results: { status: string }[] }>("/v1/events", {
+      as: app,
+      body: { events: sent[app] },
+    });
+    if (status !== 200 || body.results.some((result) => result.status !== "stored")) {
+      throw new Error(`Seeding ${app} failed with status ${status}`);
+    }
   }
 });
 
@@ -129,7 +128,9 @@ test("a subject's events come back complete, ordered, with its digest", async ()
   expect(status).toBe(200);
   expect(v.is(SubjectEventsResponseSchema, body)).toBe(true);
   const mine = sent["app-a"].filter((event) => event.subject === subject);
-  expect(body.events.map((event) => event.type)).toEqual(["granted", "withdrawn"]);
+  expect(
+    body.events.map((event) => (event.type === "withdrawn" ? event.declarations : null)),
+  ).toEqual([["analytics"], ["newsletter"]]);
   expect(body.events.map((event) => event.id).toSorted()).toEqual(
     (await Promise.all(mine.map((event) => eventId(event)))).toSorted(),
   );
@@ -198,13 +199,10 @@ test("a device is kept per app: the same device ID in two apps shares nothing", 
   expect(a.body.digest).not.toBe(b.body.digest);
 });
 
-test("the same device event may be stored by two apps", async () => {
-  const shared: EventInput = {
-    ...deviceNotice(0),
-    subject: "device:shared",
-    occurredAt: at(-9000),
-  };
+test("the same visitor ID may have records at two apps", async () => {
   for (const app of ["app-a", "app-b"] as const) {
+    // Every event names its app, so the two records differ although the visitor ID is the same.
+    const shared = withdrawal(app, "device:shared", ["newsletter"], "app", at(-9000));
     const { body } = await callJson<{ results: { status: string }[] }>("/v1/events", {
       as: app,
       body: { events: [shared] },
@@ -215,14 +213,16 @@ test("the same device event may be stored by two apps", async () => {
   const path = buildPath(ROUTES.subjectEvents, { subject: "device:shared" });
   const a = await callJson<SubjectEventsResponse>(path, { as: "app-a" });
   const b = await callJson<SubjectEventsResponse>(path, { as: "app-b" });
-  expect(a.body).toEqual(b.body);
+  expect(a.body.events.map((event) => event.app)).toEqual(["app-a"]);
+  expect(b.body.events.map((event) => event.app)).toEqual(["app-b"]);
+  expect(a.body.digest).not.toBe(b.body.digest);
 });
 
 test("the sync procedure finds exactly what one side is missing", async () => {
   // The app holds everything it sent, plus two events core never received.
   const unsent = [
-    granted("app-a", "u1", { occurredAt: at(-500), revision: 2 }),
-    granted("app-a", "late"),
+    withdrawal("app-a", person("app-a", "u1"), ["analytics"], "app", at(-400)),
+    withdrawal("app-a", person("app-a", "late"), ["newsletter"], "app"),
   ];
   const local = new Map<string, Hash[]>();
   for (const event of [...sent["app-a"], ...unsent]) {
