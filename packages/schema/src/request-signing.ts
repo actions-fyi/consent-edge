@@ -1,6 +1,6 @@
 /**
  * Request signing for calls from core to the app: webhooks, `/export`, `/erase`, `/requests/{id}`
- * (protocol §9: "Request signed by core; the app verifies against core's JWKS").
+ * (protocol §10: "Request signed by core; the app verifies against core's JWKS").
  *
  * The signature is a JWT in the `Consentedge-Signature` header that binds method, URL and body.
  */
@@ -55,7 +55,7 @@ export interface SignRequestOptions extends TokenSigner {
 }
 
 /**
- * Signs a request from core to the app (protocol §9). Returns the value of the
+ * Signs a request from core to the app (protocol §10). Returns the value of the
  * `Consentedge-Signature` header.
  */
 export async function signRequest(
@@ -77,7 +77,7 @@ export async function signRequest(
 }
 
 /**
- * Verifies the signature of a request core sent to the app (protocol §9): the JWT against core's
+ * Verifies the signature of a request core sent to the app (protocol §10): the JWT against core's
  * keys, its type and times, and that method, URL and body are the signed ones. `options.issuer`
  * and `options.audience` should be given. The caller rejects a `jti` it has seen before. Throws
  * {@link AuthError}; `request_mismatch` when the request is not the signed one.

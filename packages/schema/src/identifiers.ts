@@ -1,5 +1,5 @@
 /**
- * Identifiers: app slug, subject and purpose (protocol §2).
+ * Identifiers: app slug, party (subject), declaration and purpose (protocol §2).
  *
  * The exact character sets are listed in the table of protocol §2.
  */
@@ -93,6 +93,12 @@ export const PersonSubjectSchema = v.pipe(
   v.check((value) => subjectKind(value) === "person", "Expected a person subject ID"),
 );
 
+/** Valibot schema for a subject ID of kind device: an anonymous visitor. */
+export const DeviceSubjectSchema = v.pipe(
+  v.string(),
+  v.check((value) => subjectKind(value) === "device", "Expected a device subject ID"),
+);
+
 /** Valibot schema for a subject ID of kind organisation. */
 export const OrganisationSubjectSchema = v.pipe(
   v.string(),
@@ -139,3 +145,40 @@ export const PurposeIdSchema = v.pipe(
   v.string(),
   v.check((value: string) => isPurpose(value), "Expected a purpose ID"),
 );
+
+/**
+ * The declaration ID consentedge keeps for its own section (protocol §4). An app's policy cannot
+ * declare it.
+ */
+export const RESERVED_DECLARATION_ID = "consentedge";
+
+/** A declaration ID, e.g. `performance-tracking`. Local to one app's policy. */
+export type DeclarationId = string;
+
+/** True for a declaration ID: the app slug rule (1 to 64 of `a-z 0-9 -`). */
+export function isDeclarationId(value: unknown): value is DeclarationId {
+  return typeof value === "string" && APP_PATTERN.test(value);
+}
+
+/** Valibot schema for a declaration ID (protocol §2). */
+export const DeclarationIdSchema = v.pipe(
+  v.string(),
+  v.check((value: string) => isDeclarationId(value), "Expected a declaration ID"),
+);
+
+/**
+ * The purpose ID under which records name a declaration: `<app>/<declaration>` (protocol §2).
+ * Throws a `TypeError` if a part is invalid.
+ */
+export function declarationPurpose(app: AppSlug, declaration: DeclarationId): PurposeId {
+  return formatPurpose({ catalogue: false, app, name: declaration });
+}
+
+/**
+ * The declaration a purpose ID names, when the purpose belongs to `app`; `undefined` for another
+ * app's purpose, a catalogue purpose or an invalid ID.
+ */
+export function purposeDeclaration(app: AppSlug, purpose: string): DeclarationId | undefined {
+  const parsed = parsePurpose(purpose);
+  return parsed && !parsed.catalogue && parsed.app === app ? parsed.name : undefined;
+}

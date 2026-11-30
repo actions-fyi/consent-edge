@@ -1,5 +1,5 @@
 /**
- * Locale and region tags used by policy versions, sections and event context (protocol §5, §6).
+ * Locale and region tags used by policy versions, sections and event context (protocol §6, §7).
  */
 import * as v from "valibot";
 

@@ -1,6 +1,6 @@
 /**
- * The route map: every endpoint of the protocol, shared by core and its clients (protocol §7, §8,
- * §10). Paths use `:name` parameters, as Hono does.
+ * The route map: every endpoint of the protocol, shared by core and its clients (protocol §9, §8,
+ * §11). Paths use `:name` parameters, as Hono does.
  */
 
 /** One endpoint. */
@@ -11,45 +11,45 @@ export interface Route {
 
 /** Endpoints core implements. */
 export const ROUTES = {
-  /** Submit a batch of events. Idempotent by event ID (protocol §7). */
+  /** Submit a batch of events. Idempotent by event ID (protocol §9). */
   events: { method: "POST", path: "/v1/events" },
-  /** Root and the 256 bucket digests (protocol §7). */
+  /** Root and the 256 bucket digests (protocol §9). */
   syncRoot: { method: "GET", path: "/v1/sync/root" },
-  /** Subjects and digests in one bucket; `:n` is 0 to 255 (protocol §7). */
+  /** Subjects and digests in one bucket; `:n` is 0 to 255 (protocol §9). */
   syncBucket: { method: "GET", path: "/v1/sync/buckets/:n" },
-  /** All events of one subject (protocol §7). */
+  /** All events of one subject (protocol §9). */
   subjectEvents: { method: "GET", path: "/v1/subjects/:subject/events" },
   /** Current decisions and pending prompts for a subject; query `subject`, `org` (protocol §8). */
   entitlements: { method: "GET", path: "/v1/entitlements" },
   /** The same as a signed token (protocol §8). */
   entitlementsToken: { method: "GET", path: "/v1/entitlements/token" },
-  /** Submit a manifest with its sections (protocol §10). */
+  /** Submit a manifest with its sections (protocol §11). */
   manifestSubmit: { method: "POST", path: "/v1/apps/:app/manifests" },
-  /** The published manifest and its hash (protocol §10). */
+  /** The published manifest and its hash (protocol §11). */
   manifestCurrent: { method: "GET", path: "/v1/apps/:app/manifests/current" },
   /**
-   * The manifest a new submission is compared with (protocol §4): the one approved to come into
+   * The manifest a new submission is compared with (protocol §5): the one approved to come into
    * force last, otherwise the published one. `check` reads it, so that the CLI and core judge a
    * change against the same base.
    */
   manifestBase: { method: "GET", path: "/v1/apps/:app/manifests/base" },
-  /** Approval by the privacy contact (protocol §10). */
+  /** Approval by the privacy contact (protocol §11). */
   policyVersionApprove: { method: "POST", path: "/v1/policy-versions/:id/approve" },
   /**
    * The policy versions in force for the app: one per document, locale and region. An app reads
-   * it during sync to catch up on a `policy.published` webhook it missed (protocol §10).
+   * it during sync to catch up on a `policy.published` webhook it missed (protocol §11).
    */
   policyVersions: { method: "GET", path: "/v1/apps/:app/policy-versions" },
   /**
    * The app reports the status of a data-subject request it works on; `:id` is core's request ID
-   * (protocol §10). Core also asks the app (`GET /requests/{id}`), so a lost report is caught up.
+   * (protocol §11). Core also asks the app (`GET /requests/{id}`), so a lost report is caught up.
    */
   requestStatus: { method: "POST", path: "/v1/requests/:id/status" },
   /** Core's public keys (protocol §1). */
   jwks: { method: "GET", path: "/.well-known/jwks.json" },
 } as const satisfies Record<string, Route>;
 
-/** Endpoints the app implements, under the base URL it declares (protocol §10). */
+/** Endpoints the app implements, under the base URL it declares (protocol §11). */
 export const APP_ROUTES = {
   /** Start an export for a subject. Returns a request ID. */
   export: { method: "POST", path: "/export" },

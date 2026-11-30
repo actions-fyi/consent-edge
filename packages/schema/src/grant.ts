@@ -1,27 +1,34 @@
 /**
- * Grant state: a deterministic function of the set of events (protocol §6, "State").
+ * Grant state: a deterministic function of the set of events (protocol §7, "State").
  */
+import * as v from "valibot";
 import type { Hash } from "./hash.ts";
 import type { PurposeId, SubjectId } from "./identifiers.ts";
 import type { StoredEvent } from "./events.ts";
 import type { Timestamp } from "./time.ts";
 
-/** Default skew window: 5 minutes (protocol §6; configurable per deployment). */
-export const DEFAULT_SKEW_WINDOW_MS = 5 * 60 * 1000;
+/**
+ * Default skew window: none, so the latest record decides and a withdrawal wins only at the same
+ * instant (protocol §7; a deployment may set a longer window).
+ */
+export const DEFAULT_SKEW_WINDOW_MS = 0;
 
 /**
  * The states of a grant.
  *
  * - `granted`: the deciding event is `granted` at the purpose's current revision.
  * - `outdated`: the deciding event is `granted`, but for another revision. It does not count.
- * - `withdrawn`, `objected`: the deciding event has that type.
- * - `none`: there is no `granted`, `withdrawn` or `objected` event.
+ * - `withdrawn`: the deciding event is `withdrawn`.
+ * - `none`: there is no `granted` or `withdrawn` event. Not a refusal.
  */
-export const GRANT_STATES = ["granted", "outdated", "withdrawn", "objected", "none"] as const;
+export const GRANT_STATES = ["granted", "outdated", "withdrawn", "none"] as const;
 /** One of {@link GRANT_STATES}. */
 export type GrantState = (typeof GRANT_STATES)[number];
 
-/** The current state of one subject for one purpose (glossary: Grant). */
+/** Valibot schema for {@link GrantState}. */
+export const GrantStateSchema = v.picklist(GRANT_STATES);
+
+/** The current state of one party for one declaration (glossary: Grant). */
 export interface Grant {
   state: GrantState;
   /** The revision the deciding event names. Absent when `state` is `none`. */
@@ -34,7 +41,7 @@ export interface Grant {
 
 /** Options of {@link computeGrant}. */
 export interface ComputeGrantOptions {
-  /** The purpose's current revision in the published manifest. */
+  /** The declaration's current revision in the policy version in force. */
   currentRevision: number;
   /** Skew window in milliseconds. Defaults to {@link DEFAULT_SKEW_WINDOW_MS}. */
   skewWindowMs?: number;
@@ -44,22 +51,22 @@ export interface ComputeGrantOptions {
   purpose?: PurposeId;
 }
 
-type GrantEventLike = Extract<StoredEvent, { type: "granted" | "withdrawn" | "objected" }>;
+type GrantEventLike = Extract<StoredEvent, { type: "granted" | "withdrawn" }>;
 
 function isGrantEventLike(event: StoredEvent): event is GrantEventLike {
-  return event.type === "granted" || event.type === "withdrawn" || event.type === "objected";
+  return event.type === "granted" || event.type === "withdrawn";
 }
 
 /**
- * Computes the grant for one subject and one purpose from a set of events (protocol §6, State).
+ * Computes the grant for one subject and one purpose from a set of events (protocol §7, State).
  *
- * 1. Take the `granted`, `withdrawn` and `objected` events (of `options.subject` and
+ * 1. Take the `granted` and `withdrawn` events (of `options.subject` and
  *    `options.purpose`, if given; otherwise the caller passes the events of one pair). Events with
  *    the same `id` count once.
  * 2. Order by `occurredAt`, then by `id`.
- * 3. A `granted` event is set aside if a `withdrawn` or `objected` event precedes it in that order
- *    by at most the skew window (`granted.occurredAt − other.occurredAt ≤ skewWindowMs`): the
- *    withdrawal wins. The last event not set aside decides.
+ * 3. A `granted` event is set aside if a `withdrawn` event precedes it in that order by at most
+ *    the skew window (`granted.occurredAt − withdrawn.occurredAt ≤ skewWindowMs`): the withdrawal
+ *    wins. The last event not set aside decides.
  * 4. If the deciding event is `granted` and its `revision` is not `currentRevision`, the state is
  *    `outdated`, which does not count as granted.
  *
@@ -91,8 +98,8 @@ export function computeGrant(events: Iterable<StoredEvent>, options: ComputeGran
 
   if (!decider) return { state: "none" };
   const state: GrantState =
-    decider.type !== "granted"
-      ? decider.type
+    decider.type === "withdrawn"
+      ? "withdrawn"
       : decider.revision === options.currentRevision
         ? "granted"
         : "outdated";
@@ -107,7 +114,7 @@ export interface SubjectPurposeGrant {
 }
 
 /**
- * Computes the grants of every subject and purpose pair that occurs in the events (protocol §6).
+ * Computes the grants of every subject and purpose pair that occurs in the events (protocol §7).
  * `revisions` maps each purpose to its current revision; pairs whose purpose is not in it are left
  * out. The result is sorted by subject, then purpose.
  */
@@ -142,48 +149,4 @@ export function computeGrants(
     });
   }
   return result;
-}
-
-/** Whether a subject accepted a document (protocol §8: "accepted at its current revision"). */
-export interface Acceptance {
-  /** `accepted`: at the current revision. `outdated`: only at other revisions. */
-  state: "accepted" | "outdated" | "none";
-  /** The highest revision accepted. Absent when `state` is `none`. */
-  revision?: number;
-  /** The ID of the `accepted` event that carries `revision` (the earliest one). */
-  event?: Hash;
-}
-
-/**
- * Computes whether a document is accepted at its current revision from a set of events
- * (protocol §8). Takes the `accepted` events for `options.document` (and `options.subject`, if
- * given). The document is accepted when one of them names `currentRevision`. An acceptance cannot
- * be taken back, so the order of events does not matter.
- */
-export function computeAcceptance(
-  events: Iterable<StoredEvent>,
-  options: { document: string; currentRevision: number; subject?: SubjectId },
-): Acceptance {
-  let best: Extract<StoredEvent, { type: "accepted" }> | undefined;
-  let current: typeof best;
-  for (const event of events) {
-    if (event.type !== "accepted" || event.document !== options.document) continue;
-    if (options.subject !== undefined && event.subject !== options.subject) continue;
-    const earlier = (other: NonNullable<typeof best>): boolean =>
-      event.occurredAt < other.occurredAt ||
-      (event.occurredAt === other.occurredAt && event.id < other.id);
-    if (event.revision === options.currentRevision && (!current || earlier(current))) {
-      current = event;
-    }
-    if (
-      !best ||
-      event.revision > best.revision ||
-      (event.revision === best.revision && earlier(best))
-    ) {
-      best = event;
-    }
-  }
-  if (current) return { state: "accepted", revision: current.revision, event: current.id };
-  if (best) return { state: "outdated", revision: best.revision, event: best.id };
-  return { state: "none" };
 }

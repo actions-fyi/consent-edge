@@ -1,5 +1,5 @@
 /**
- * Bodies of `POST /v1/events` (protocol §7).
+ * Bodies of `POST /v1/events` (protocol §9).
  */
 import * as v from "valibot";
 import { EventSchema } from "../events.ts";

@@ -1,5 +1,5 @@
 /**
- * Bodies of the endpoints the app implements (protocol §10, "Endpoints the app implements").
+ * Bodies of the endpoints the app implements (protocol §11, "Endpoints the app implements").
  * Core calls them with a signed request (`signRequest`).
  */
 import * as v from "valibot";

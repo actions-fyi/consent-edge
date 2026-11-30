@@ -1,5 +1,5 @@
 /**
- * ISO 8601 durations, used for a purpose's retention (protocol §3, §4).
+ * ISO 8601 durations, used for a purpose's retention (protocol §3, §5).
  */
 import * as v from "valibot";
 
@@ -18,7 +18,7 @@ export const DurationSchema = v.pipe(
 );
 
 /**
- * Length of a duration in seconds, for comparing retentions (protocol §4: "retention
+ * Length of a duration in seconds, for comparing retentions (protocol §5: "retention
  * lengthened"). A year counts as 365 days and a month as 30 days. Throws a `TypeError` if the
  * value is not a duration.
  */

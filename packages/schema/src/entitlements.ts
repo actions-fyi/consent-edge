@@ -1,172 +1,149 @@
 /**
- * Entitlements: the decision whether a purpose may run for a subject now (protocol §8).
+ * Entitlements: the decision whether a declaration may run for a party now (protocol §8).
  */
-import type { Instrument, SubjectKind } from "./enums.ts";
+import type { DeclarationDefinition } from "./declaration.ts";
+import type { DataOwner, SubjectKind } from "./enums.ts";
 import type { GrantState } from "./grant.ts";
-import type { PurposeId } from "./identifiers.ts";
+import type { DeclarationId } from "./identifiers.ts";
 
 /** Why {@link entitled} decided as it did. */
 export const ENTITLEMENT_REASONS = [
   /** Entitled: every condition holds. */
   "ok",
-  /** The purpose is not in the published manifest. */
-  "purpose_unknown",
-  /** The deployment has not enabled the purpose. */
-  "purpose_disabled",
-  /** `consent`: there is no grant. */
+  /** The policy version in force does not have the declaration. */
+  "declaration_not_offered",
+  /** The party's kind cannot consent to a declaration of this owner. */
+  "wrong_party_kind",
+  /** There is no grant. */
   "consent_missing",
-  /** `consent`: the grant is for another revision. */
+  /** The grant is for another revision. */
   "consent_outdated",
-  /** `consent`: the grant was withdrawn, or the subject objected. */
+  /** The grant was withdrawn. */
   "consent_withdrawn",
-  /** `contract`: the terms were never accepted. */
-  "terms_not_accepted",
-  /** `contract`: the terms were accepted at another revision. */
-  "terms_outdated",
-  /** `legitimate_interest`, `source_terms`: the state is `objected`. */
-  "objected",
-  /** `processor_agreement`, `confidentiality_terms`: no organisation is involved. */
-  "organisation_required",
-  /** `processor_agreement`, `confidentiality_terms`: the organisation never accepted. */
-  "organisation_not_accepted",
-  /** `processor_agreement`, `confidentiality_terms`: accepted at another revision. */
-  "organisation_acceptance_outdated",
+  /** A declaration this one depends on is not entitled. */
+  "dependency_not_entitled",
 ] as const;
 /** One of {@link ENTITLEMENT_REASONS}. */
 export type EntitlementReason = (typeof ENTITLEMENT_REASONS)[number];
 
-/** What is known about one party (the subject, or the organisation it acts within). */
-export interface PartyState {
+/** What a decision needs to know of a declaration. A declaration snapshot has it. */
+export type OfferedDeclaration = Pick<
+  DeclarationDefinition,
+  "id" | "revision" | "optional" | "owner" | "dependsOn"
+>;
+
+/** The one party a decision is about. */
+export interface EntitlementParty {
+  kind: SubjectKind;
   /**
-   * The party's grant for the purpose, from `computeGrant`. Absent means `none`. For `consent`,
-   * a `granted` state must also name the purpose's current revision.
+   * The party's grant per declaration (`computeGrant`). A declaration that is not named reads
+   * `none`. A `granted` state must also name the declaration's current revision.
    */
-  grant?: { state: GrantState; revision?: number | undefined } | undefined;
-  /**
-   * The revision at which the party accepted the document that covers the purpose (from
-   * `computeAcceptance`); `null` or absent if it never did.
-   */
-  acceptedRevision?: number | null | undefined;
+  grants: Readonly<
+    Record<DeclarationId, { state: GrantState; revision?: number | undefined } | undefined>
+  >;
 }
 
 /** Input of {@link entitled}. */
 export interface EntitlementInput {
-  /** The purpose as the published manifest declares it; `null` if it is not in the manifest. */
-  purpose: { id: PurposeId; instrument: Instrument; revision: number } | null;
-  /** Whether the deployment has the purpose enabled. */
-  enabled: boolean;
-  /**
-   * The current revision of the document that covers the purpose. Needed for `contract`,
-   * `processor_agreement` and `confidentiality_terms`; without it, acceptance cannot hold.
-   */
-  documentRevision?: number | undefined;
-  /** The subject the decision is for. */
-  subject: PartyState & { kind: SubjectKind };
-  /** The organisation, when the subject is a person acting within one. */
-  organisation?: PartyState | undefined;
+  /** The declarations of the policy version in force; empty when none is. */
+  declarations: readonly OfferedDeclaration[];
+  /** The declaration the decision is for. */
+  declaration: DeclarationId;
+  /** The party; `null` for a request that names nobody and carries no visitor cookie. */
+  party: EntitlementParty | null;
 }
 
 /** Result of {@link entitled}. */
 export interface EntitlementDecision {
+  declaration: DeclarationId;
   entitled: boolean;
   reason: EntitlementReason;
-  /** Whose condition failed, when `entitled` is false because of an instrument's condition. */
-  party?: "subject" | "organisation";
+  /** The dependency that is not entitled, for `dependency_not_entitled`. */
+  dependency?: DeclarationId;
 }
 
-type Verdict = EntitlementReason;
+/**
+ * True when a party of this kind can consent to a declaration of this owner (protocol §8):
+ * a person and an anonymous visitor for a person's data, an organisation for an organisation's
+ * data, nobody for public data.
+ */
+export function canConsent(owner: DataOwner, kind: SubjectKind): boolean {
+  if (owner === "person") return kind === "person" || kind === "device";
+  return owner === "organisation" && kind === "organisation";
+}
 
-function consent(party: PartyState, revision: number): Verdict {
-  const state = party.grant?.state ?? "none";
-  switch (state) {
+function own(declaration: OfferedDeclaration, party: EntitlementParty | null): EntitlementReason {
+  if (!declaration.optional) return "ok";
+  if (!party) return "consent_missing";
+  if (!canConsent(declaration.owner, party.kind)) return "wrong_party_kind";
+  const grant = Object.hasOwn(party.grants, declaration.id)
+    ? party.grants[declaration.id]
+    : undefined;
+  switch (grant?.state ?? "none") {
     case "granted":
-      return party.grant?.revision === revision ? "ok" : "consent_outdated";
+      return grant?.revision === declaration.revision ? "ok" : "consent_outdated";
     case "outdated":
       return "consent_outdated";
     case "withdrawn":
-    case "objected":
       return "consent_withdrawn";
     default:
       return "consent_missing";
   }
 }
 
-function accepted(
-  party: PartyState,
-  documentRevision: number | undefined,
-  missing: Verdict,
-  outdated: Verdict,
-): Verdict {
-  if (party.acceptedRevision === undefined || party.acceptedRevision === null) return missing;
-  return party.acceptedRevision === documentRevision ? "ok" : outdated;
-}
-
-function condition(instrument: Instrument, party: PartyState, input: EntitlementInput): Verdict {
-  switch (instrument) {
-    case "consent":
-      return consent(party, input.purpose?.revision ?? Number.NaN);
-    case "contract":
-      return accepted(party, input.documentRevision, "terms_not_accepted", "terms_outdated");
-    case "legitimate_interest":
-    case "source_terms":
-      return party.grant?.state === "objected" ? "objected" : "ok";
-    case "legal_obligation":
-      return "ok";
-    case "processor_agreement":
-    case "confidentiality_terms":
-      return accepted(
-        party,
-        input.documentRevision,
-        "organisation_not_accepted",
-        "organisation_acceptance_outdated",
-      );
+function decide(
+  byId: ReadonlyMap<DeclarationId, OfferedDeclaration>,
+  id: DeclarationId,
+  party: EntitlementParty | null,
+  path: ReadonlySet<DeclarationId>,
+): EntitlementDecision {
+  const declaration = byId.get(id);
+  if (!declaration) return { declaration: id, entitled: false, reason: "declaration_not_offered" };
+  const reason = own(declaration, party);
+  if (reason !== "ok") return { declaration: id, entitled: false, reason };
+  const next = new Set(path).add(id);
+  for (const dependency of declaration.dependsOn.toSorted()) {
+    // A cycle is a fault of the policy (`validatePolicy`); it never entitles.
+    if (next.has(dependency) || !decide(byId, dependency, party, next).entitled) {
+      return { declaration: id, entitled: false, reason: "dependency_not_entitled", dependency };
+    }
   }
+  return { declaration: id, entitled: true, reason: "ok" };
 }
 
 /**
- * Decides whether a purpose may run for a subject now (protocol §8).
+ * Decides whether a declaration may run for one party now (protocol §8). It takes resolved
+ * state, not events. In order:
  *
- * In order: the purpose must be in the published manifest; the deployment must have it enabled;
- * the instrument's condition must hold:
- *
- * - `consent`: the grant is `granted` at the purpose's current revision.
- * - `contract`: the terms were accepted at the document's current revision.
- * - `legitimate_interest`, `source_terms`: the state is not `objected`.
- * - `processor_agreement`, `confidentiality_terms`: the organisation accepted the document at
- *   its current revision. The organisation is the subject itself if it is one, otherwise
- *   `input.organisation`; without either the reason is `organisation_required`.
- * - `legal_obligation`: always.
- *
- * For a person acting within an organisation (`input.organisation` given), the instrument's
- * condition is evaluated for the organisation and for the person, and both must hold. The
- * organisation is evaluated first. For the two instruments whose condition is about the
- * organisation only, it is evaluated once.
+ * 1. The policy version in force must have the declaration (`declaration_not_offered`).
+ * 2. A required declaration needs no consent. An optional one needs the party's grant at the
+ *    declaration's current revision (`consent_missing`, `consent_outdated`,
+ *    `consent_withdrawn`), and the party must be of the kind that can consent for the
+ *    declaration's owner ({@link canConsent}; `wrong_party_kind`).
+ * 3. Every declaration it depends on must be entitled for the same party, by the same rules
+ *    (`dependency_not_entitled`, naming the first failing dependency in ID order).
  */
 export function entitled(input: EntitlementInput): EntitlementDecision {
-  if (!input.purpose) return { entitled: false, reason: "purpose_unknown" };
-  if (!input.enabled) return { entitled: false, reason: "purpose_disabled" };
-  const { instrument } = input.purpose;
-  const subjectIsOrganisation = input.subject.kind === "organisation";
+  const byId = new Map(input.declarations.map((declaration) => [declaration.id, declaration]));
+  return decide(byId, input.declaration, input.party, new Set());
+}
 
-  if (instrument === "processor_agreement" || instrument === "confidentiality_terms") {
-    const organisation = subjectIsOrganisation ? input.subject : input.organisation;
-    if (!organisation) return { entitled: false, reason: "organisation_required" };
-    const verdict = condition(instrument, organisation, input);
-    return verdict === "ok"
-      ? { entitled: true, reason: "ok" }
-      : {
-          entitled: false,
-          reason: verdict,
-          party: subjectIsOrganisation ? "subject" : "organisation",
-        };
-  }
+/** The decisions for every declaration of the version in force, sorted by ID (protocol §8). */
+export function decideAll(
+  declarations: readonly OfferedDeclaration[],
+  party: EntitlementParty | null,
+): EntitlementDecision[] {
+  const byId = new Map(declarations.map((declaration) => [declaration.id, declaration]));
+  return [...byId.keys()].toSorted().map((id) => decide(byId, id, party, new Set()));
+}
 
-  if (input.organisation && !subjectIsOrganisation) {
-    const verdict = condition(instrument, input.organisation, input);
-    if (verdict !== "ok") return { entitled: false, reason: verdict, party: "organisation" };
-  }
-  const verdict = condition(instrument, input.subject, input);
-  return verdict === "ok"
-    ? { entitled: true, reason: "ok" }
-    : { entitled: false, reason: verdict, party: "subject" };
+/** The declarations a party is entitled to, sorted by ID (protocol §8). */
+export function entitledDeclarations(
+  declarations: readonly OfferedDeclaration[],
+  party: EntitlementParty | null,
+): DeclarationId[] {
+  return decideAll(declarations, party)
+    .filter((decision) => decision.entitled)
+    .map((decision) => decision.declaration);
 }

@@ -1,5 +1,5 @@
 /**
- * Bodies of the synchronisation endpoints (protocol §7).
+ * Bodies of the synchronisation endpoints (protocol §9).
  */
 import * as v from "valibot";
 import { StoredEventSchema } from "../events.ts";

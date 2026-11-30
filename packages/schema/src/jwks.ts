@@ -1,5 +1,5 @@
 /**
- * Verifying tokens against a published key set (protocol §9: "Each party publishes keys at
+ * Verifying tokens against a published key set (protocol §10: "Each party publishes keys at
  * `/.well-known/jwks.json`").
  */
 import * as v from "valibot";
@@ -81,7 +81,7 @@ export function remoteJwks(url: string, fetchFn: FetchLike): () => Promise<Jwks>
 }
 
 /**
- * Verifies a JWT against a key set (protocol §9). The keys are given directly or loaded by an
+ * Verifies a JWT against a key set (protocol §10). The keys are given directly or loaded by an
  * injected function ({@link remoteJwks}).
  *
  * The key is chosen by the header's `kid`; without a `kid`, every key that fits the algorithm is

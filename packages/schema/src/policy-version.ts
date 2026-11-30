@@ -1,66 +1,96 @@
 /**
- * Policy versions: immutable snapshots of a document for one locale and region (protocol §5).
+ * Policy versions: each content an app served, or an administrator authored, with its lifecycle
+ * (protocol §6).
  */
 import * as v from "valibot";
-import type { PolicyVersionState } from "./enums.ts";
-import { hashCanonical, HashSchema, type Hash } from "./hash.ts";
-import { LocaleSchema, RegionSchema } from "./locale.ts";
+import {
+  PolicySourceSchema,
+  PolicyVersionStateSchema,
+  TierSchema,
+  type PolicyVersionState,
+} from "./enums.ts";
+import { HashSchema, type Hash } from "./hash.ts";
+import { AppSlugSchema } from "./identifiers.ts";
+import { LocaleSchema } from "./locale.ts";
+import { DeclarationSnapshotSchema } from "./policy-hash.ts";
 import { timestampMs, TimestampSchema, type Timestamp } from "./time.ts";
+import { VariableValuesSchema } from "./variables.ts";
 import { PROTOCOL_VERSION } from "./version.ts";
 
-/** Valibot schema for a document name: a lowercase slug with underscores, e.g. `privacy_notice`. */
-export const DocumentSchema = v.pipe(
-  v.string(),
-  v.regex(/^[a-z][a-z0-9_]{0,63}$/, "Expected a document name such as privacy_notice"),
-);
+/** Valibot schema for the number of a policy version: 1, 2, 3, … per app. */
+export const PolicyVersionNumberSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 
-/** Valibot schema for a policy version (protocol §5). Unknown members are rejected. */
-export const PolicyVersionSchema = v.strictObject({
+/**
+ * Valibot schema for a policy version (protocol §6): one content of an app's policy, the number
+ * core gave it, its hashes, the variable values it was approved with and where it stands in its
+ * lifecycle. The text itself is kept beside it (`PolicyVersionRecord`).
+ */
+export const PolicyVersionSchema = v.object({
   v: v.literal(PROTOCOL_VERSION),
-  document: DocumentSchema,
+  app: AppSlugSchema,
+  /** Given by core: one more than the app's last version. */
+  number: PolicyVersionNumberSchema,
+  /** `served`: read from the app. `authored`: written in the admin dashboard. */
+  source: PolicySourceSchema,
   locale: LocaleSchema,
-  region: RegionSchema,
-  sections: v.pipe(v.array(HashSchema), v.minLength(1)),
-  manifest: HashSchema,
-  catalogue: v.exactOptional(
-    v.pipe(v.string(), v.regex(/^[0-9a-f]{7,64}$/, "Expected a commit hash")),
-  ),
-  effectiveAt: TimestampSchema,
+  /** The root policy hash of the content, without consentedge's own section. */
+  root: HashSchema,
+  /** The declarations of the content, sorted by ID. */
+  declarations: v.array(DeclarationSnapshotSchema),
+  /** The version of consentedge's own section the policy is served with. */
+  ownSection: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+  /** The values of the policy's variables at approval; `null` until then. */
+  variables: v.nullable(VariableValuesSchema),
+  state: PolicyVersionStateSchema,
+  /** Tier of the change against the version it was compared with when it was created. */
+  tier: TierSchema,
+  /** When core first saw the content, or when it was authored. */
+  createdAt: TimestampSchema,
+  approvedAt: v.nullable(TimestampSchema),
+  /** From when the version is in force. Set at approval. */
+  effectiveAt: v.nullable(TimestampSchema),
 });
-/** A policy version (glossary: Policy version; protocol §5). */
+/** A policy version (glossary: Policy version; protocol §6). */
 export type PolicyVersion = v.InferOutput<typeof PolicyVersionSchema>;
-/** A policy version before parsing, with plain strings for hashes. */
-export type PolicyVersionInput = v.InferInput<typeof PolicyVersionSchema>;
-
-/** The ID of a policy version: the hash of the object (protocol §5). */
-export async function policyVersionId(version: PolicyVersion | PolicyVersionInput): Promise<Hash> {
-  return hashCanonical(version);
-}
 
 const TRANSITIONS: Readonly<Record<PolicyVersionState, readonly PolicyVersionState[]>> = {
-  pending: ["approved", "rejected"],
-  approved: ["published"],
-  published: [],
+  pending: ["approved", "rejected", "superseded"],
+  approved: ["in_force", "superseded"],
+  in_force: ["superseded"],
   rejected: [],
+  superseded: [],
 };
 
 /**
- * True when a policy version may move from one lifecycle state to another (protocol §5):
- * `pending` → `approved` → `published`, or `pending` → `rejected`. `published` and `rejected` are
- * final ("A published version never changes").
+ * True when a policy version may move from one lifecycle state to another (protocol §6):
+ * `pending` → `approved` → `in_force`; `pending` → `rejected`; and `superseded` from any of the
+ * first three, when a later version takes its place. `rejected` and `superseded` are final.
  */
 export function canTransition(from: PolicyVersionState, to: PolicyVersionState): boolean {
   return TRANSITIONS[from].includes(to);
 }
 
 /**
- * True when an approved version is due for publication: its state is `approved` and `effectiveAt`
- * is not after `now` (protocol §5: "`published` at `effectiveAt`").
+ * True when an approved version is due to come into force: its state is `approved` and
+ * `effectiveAt` is not after `now` (protocol §6).
  */
-export function isDueForPublication(
+export function isDueToComeIntoForce(
   state: PolicyVersionState,
-  effectiveAt: Timestamp,
+  effectiveAt: Timestamp | null,
   now: Date | number = Date.now(),
 ): boolean {
-  return state === "approved" && timestampMs(effectiveAt) <= new Date(now).getTime();
+  return (
+    state === "approved" &&
+    effectiveAt !== null &&
+    timestampMs(effectiveAt) <= new Date(now).getTime()
+  );
+}
+
+/**
+ * True when content with this root is a new version of the app's policy (protocol §6): there is
+ * no version yet, or the latest one (the highest number, whatever its state) has another root.
+ * Content the app served before and serves again after something else is a new version.
+ */
+export function isNewPolicyContent(latest: { root: Hash } | null | undefined, root: Hash): boolean {
+  return !latest || latest.root !== root;
 }

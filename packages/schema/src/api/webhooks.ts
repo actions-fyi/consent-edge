@@ -1,5 +1,5 @@
 /**
- * Bodies of the webhooks core sends to the app (protocol §10, "Webhooks from core to the app").
+ * Bodies of the webhooks core sends to the app (protocol §11, "Webhooks from core to the app").
  * Each is a signed `POST` to the app's webhook route (`signRequest`).
  */
 import * as v from "valibot";
@@ -13,7 +13,7 @@ import { TierSchema } from "../enums.ts";
 import { PROTOCOL_VERSION } from "../version.ts";
 import { REQUEST_KINDS } from "./app.ts";
 
-/** The webhook event names (protocol §10). */
+/** The webhook event names (protocol §11). */
 export const WEBHOOK_TYPES = ["sync.poke", "policy.published", "request.created"] as const;
 /** One of {@link WEBHOOK_TYPES}. */
 export type WebhookType = (typeof WEBHOOK_TYPES)[number];
@@ -45,7 +45,7 @@ export const PolicyPublishedWebhookSchema = v.object({
   revision: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
   manifest: HashSchema,
   effectiveAt: TimestampSchema,
-  /** Tier of the change that created the version (protocol §4). */
+  /** Tier of the change that created the version (protocol §5). */
   tier: TierSchema,
   /** From when on a subject must have seen a version of the document; see the policy list. */
   noticeFrom: TimestampSchema,

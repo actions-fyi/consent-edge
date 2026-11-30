@@ -1,5 +1,5 @@
 /**
- * The error thrown when a token or signature is not acceptable (protocol §9).
+ * The error thrown when a token or signature is not acceptable (protocol §10).
  */
 
 /** Why verification failed. */

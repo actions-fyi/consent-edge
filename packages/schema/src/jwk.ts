@@ -1,5 +1,5 @@
 /**
- * Keys: Ed25519 key pairs, JWK and JWKS (protocol §1, §9; RFC 7517, RFC 8037).
+ * Keys: Ed25519 key pairs, JWK and JWKS (protocol §1, §10; RFC 7517, RFC 8037).
  */
 import * as v from "valibot";
 import { AuthError } from "./auth-error.ts";
@@ -133,7 +133,7 @@ export function jwkAlgorithm(jwk: Jwk): JwsAlgorithm | undefined {
 
 /**
  * Imports a public JWK for verification: Ed25519 (`EdDSA`), or RSA for `RS256` (the tokens of
- * GitHub Actions OIDC and Cloudflare Access, protocol §9). Throws {@link AuthError}
+ * GitHub Actions OIDC and Cloudflare Access, protocol §10). Throws {@link AuthError}
  * `unsupported_algorithm` for other keys.
  */
 export async function importPublicJwk(jwk: Jwk): Promise<CryptoKey> {

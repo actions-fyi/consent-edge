@@ -1,5 +1,5 @@
 /**
- * JWS compact serialisation and JWT with EdDSA (Ed25519) on WebCrypto (protocol §1, §9;
+ * JWS compact serialisation and JWT with EdDSA (Ed25519) on WebCrypto (protocol §1, §10;
  * RFC 7515, RFC 7519, RFC 8037).
  */
 import { AuthError } from "./auth-error.ts";
@@ -135,7 +135,7 @@ export interface JwtCheckOptions {
   now?: Date | number;
   /** Allowed clock difference in seconds. Defaults to 30. */
   clockToleranceSec?: number;
-  /** If given, `exp` may be at most this many seconds ahead (protocol §9: "at most 5 minutes"). */
+  /** If given, `exp` may be at most this many seconds ahead (protocol §10: "at most 5 minutes"). */
   maxLifetimeSec?: number;
   /** If given, the header's `typ` must equal it. */
   typ?: string;
@@ -148,7 +148,7 @@ export interface JwtCheckOptions {
 /** Options of {@link verifyJwt}. */
 export interface JwtVerifyOptions extends JwtCheckOptions, JwsVerifyOptions {}
 
-/** Signs a claims object as a JWT with `alg: EdDSA` (protocol §9). */
+/** Signs a claims object as a JWT with `alg: EdDSA` (protocol §10). */
 export async function signJwt(
   claims: Record<string, unknown>,
   privateKey: CryptoKey,

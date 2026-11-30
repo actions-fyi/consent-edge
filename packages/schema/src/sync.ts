@@ -1,5 +1,5 @@
 /**
- * Synchronisation by deterministic hashing (protocol §7).
+ * Synchronisation by deterministic hashing (protocol §9).
  *
  * All digests are SHA-256 over the UTF-8 bytes of a string built from ASCII parts, written
  * `sha256:<hex>`. PROTOCOL.md gives the exact byte layout and test vectors.
@@ -7,7 +7,7 @@
 import { hashString, sha256Bytes, type Hash } from "./hash.ts";
 import type { SubjectId } from "./identifiers.ts";
 
-/** Number of buckets (protocol §7). */
+/** Number of buckets (protocol §9). */
 export const BUCKET_COUNT = 256;
 
 /** A subject and the digest of its events. */
@@ -21,7 +21,7 @@ function compare(a: string, b: string): number {
 }
 
 /**
- * Digest of one subject's events (protocol §7: "the SHA-256 over the subject's event IDs, sorted
+ * Digest of one subject's events (protocol §9: "the SHA-256 over the subject's event IDs, sorted
  * and concatenated").
  *
  * The IDs, each in its written form `sha256:<hex>` (71 ASCII characters), are deduplicated,
@@ -34,7 +34,7 @@ export async function subjectDigest(eventIds: Iterable<Hash>): Promise<Hash> {
 
 /**
  * The bucket of a subject: the first byte of the SHA-256 of its ID as UTF-8, 0 to 255
- * (protocol §7).
+ * (protocol §9).
  */
 export async function bucketOf(subject: SubjectId): Promise<number> {
   const digest = await sha256Bytes(subject);
@@ -42,7 +42,7 @@ export async function bucketOf(subject: SubjectId): Promise<number> {
 }
 
 /**
- * Digest of one bucket (protocol §7: "the hash over its sorted `(subject, digest)` pairs").
+ * Digest of one bucket (protocol §9: "the hash over its sorted `(subject, digest)` pairs").
  *
  * The pairs are sorted by subject in ascending code-unit order. Each pair contributes
  * `<subject> LF <digest> LF`. The digest is the hash of the concatenation; for an empty bucket,
@@ -61,7 +61,7 @@ export async function bucketDigest(pairs: Iterable<SubjectDigest>): Promise<Hash
 }
 
 /**
- * The root digest (protocol §7: "the hash over the bucket digests").
+ * The root digest (protocol §9: "the hash over the bucket digests").
  *
  * Takes exactly 256 bucket digests in bucket order, 0 to 255. Their written forms are
  * concatenated without a separator and hashed. Throws a `RangeError` for any other count.
@@ -83,7 +83,7 @@ export interface SyncState {
 }
 
 /**
- * Computes the whole digest tree from each subject's event IDs (protocol §7). Subjects without
+ * Computes the whole digest tree from each subject's event IDs (protocol §9). Subjects without
  * events are left out: a subject exists for sync only through its events.
  */
 export async function computeSyncState(
@@ -110,7 +110,7 @@ export async function computeSyncState(
 }
 
 /**
- * Step 1 and 2 of the procedure (protocol §7: "compare roots; if they differ, compare buckets").
+ * Step 1 and 2 of the procedure (protocol §9: "compare roots; if they differ, compare buckets").
  * Returns the numbers of the buckets whose digests differ, ascending; empty when the roots are
  * equal. Each side passes what `GET /v1/sync/root` returns.
  */

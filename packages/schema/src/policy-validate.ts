@@ -1,0 +1,225 @@
+/**
+ * The rules of a policy that span its members (protocol §3, "Rules").
+ */
+import * as v from "valibot";
+import { PolicySchema, type Policy } from "./declaration.ts";
+import { RESERVED_DECLARATION_ID, type DeclarationId } from "./identifiers.ts";
+import { withoutReceived } from "./problem.ts";
+import { scanVariables } from "./variables.ts";
+
+/** Codes of the issues {@link validatePolicy} reports. */
+export const POLICY_ISSUE_CODES = [
+  /** The shape of protocol §3 is violated. */
+  "schema",
+  /** A declaration ID appears twice. */
+  "duplicate_declaration",
+  /** A declaration uses the ID consentedge keeps for its own section. */
+  "reserved_declaration",
+  /** `dependsOn` names a declaration the policy does not have. */
+  "unknown_dependency",
+  /** A declaration depends on itself. */
+  "self_dependency",
+  /** A declaration depends on itself through others. */
+  "dependency_cycle",
+  /** A required declaration depends on an optional one. */
+  "required_depends_on_optional",
+  /** An optional declaration depends on an optional one of another owner. */
+  "dependency_owner_mismatch",
+  /** A declaration about public data is optional: nobody could consent to it. */
+  "public_optional",
+  /** An optional declaration has no text to consent to. */
+  "optional_without_text",
+  /** The body places a declaration the policy does not have. */
+  "body_unknown_declaration",
+  /** The body places a declaration twice. */
+  "body_duplicate_declaration",
+  /** A declaration has no place in the body. */
+  "declaration_not_in_body",
+  /** A text contains `{{` that opens no well-formed variable. */
+  "invalid_variable",
+] as const;
+/** One of {@link POLICY_ISSUE_CODES}. */
+export type PolicyIssueCode = (typeof POLICY_ISSUE_CODES)[number];
+
+/** A violated rule. */
+export interface PolicyIssue {
+  code: PolicyIssueCode;
+  message: string;
+  /** Dotted path of the offending member, for `schema`. */
+  path?: string;
+  /** The declaration concerned. */
+  declaration?: DeclarationId;
+  /** Index of the body part concerned, for a variable in free text. */
+  part?: number;
+  /** Offset of the malformed `{{` in the text, in UTF-16 code units. */
+  offset?: number;
+}
+
+/** The result of {@link validatePolicy}. */
+export type PolicyValidation = { ok: true; policy: Policy } | { ok: false; issues: PolicyIssue[] };
+
+/** Options of {@link validatePolicy}. */
+export interface ValidatePolicyOptions {
+  /** Accept the reserved declaration: for a policy consentedge's own section was added to. */
+  allowReserved?: boolean;
+}
+
+/**
+ * Checks a policy against the shape and the rules of protocol §3. Returns the parsed policy, or
+ * every issue found. Messages name where a value is wrong, never the value.
+ */
+export function validatePolicy(
+  input: unknown,
+  options: ValidatePolicyOptions = {},
+): PolicyValidation {
+  const parsed = v.safeParse(PolicySchema, input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      issues: parsed.issues.map((issue) => ({
+        code: "schema",
+        path: v.getDotPath(issue) ?? "",
+        message: withoutReceived(issue.message),
+      })),
+    };
+  }
+  const policy = parsed.output;
+  const issues: PolicyIssue[] = [];
+  const byId = new Map<DeclarationId, Policy["declarations"][number]>();
+
+  for (const declaration of policy.declarations) {
+    const { id } = declaration;
+    if (byId.has(id)) {
+      issues.push({
+        code: "duplicate_declaration",
+        declaration: id,
+        message: `Declaration ${id} appears twice`,
+      });
+      continue;
+    }
+    byId.set(id, declaration);
+    if (id === RESERVED_DECLARATION_ID && options.allowReserved !== true) {
+      issues.push({
+        code: "reserved_declaration",
+        declaration: id,
+        message: `The ID ${id} is reserved`,
+      });
+    }
+  }
+
+  for (const declaration of byId.values()) {
+    const { id } = declaration;
+    if (declaration.optional && declaration.owner === "public") {
+      issues.push({
+        code: "public_optional",
+        declaration: id,
+        message: `${id} is about public data and cannot be optional`,
+      });
+    }
+    if (declaration.optional && declaration.text.trim() === "") {
+      issues.push({
+        code: "optional_without_text",
+        declaration: id,
+        message: `${id} is optional and needs a text block`,
+      });
+    }
+    for (const dependency of declaration.dependsOn) {
+      const target = byId.get(dependency);
+      if (dependency === id) {
+        issues.push({
+          code: "self_dependency",
+          declaration: id,
+          message: `${id} depends on itself`,
+        });
+      } else if (!target) {
+        issues.push({
+          code: "unknown_dependency",
+          declaration: id,
+          message: `${id} depends on ${dependency}, which is not declared`,
+        });
+      } else if (!declaration.optional && target.optional) {
+        issues.push({
+          code: "required_depends_on_optional",
+          declaration: id,
+          message: `${id} is required and cannot depend on the optional ${dependency}`,
+        });
+      } else if (declaration.optional && target.optional && declaration.owner !== target.owner) {
+        issues.push({
+          code: "dependency_owner_mismatch",
+          declaration: id,
+          message: `${id} and ${dependency} are optional and must have the same owner`,
+        });
+      }
+    }
+    for (const offset of scanVariables(declaration.text).invalid) {
+      issues.push({
+        code: "invalid_variable",
+        declaration: id,
+        offset,
+        message: `Malformed variable in the text of ${id}`,
+      });
+    }
+  }
+
+  for (const id of byId.keys()) {
+    const seen = new Set<DeclarationId>();
+    const queue = (byId.get(id)?.dependsOn ?? []).filter((dependency) => dependency !== id);
+    let cyclic = false;
+    for (let next = queue.shift(); next !== undefined && !cyclic; next = queue.shift()) {
+      if (seen.has(next)) continue;
+      seen.add(next);
+      for (const further of byId.get(next)?.dependsOn ?? []) {
+        if (further === id) cyclic = true;
+        else if (further !== next) queue.push(further);
+      }
+    }
+    if (cyclic) {
+      issues.push({
+        code: "dependency_cycle",
+        declaration: id,
+        message: `${id} depends on itself through other declarations`,
+      });
+    }
+  }
+
+  const placed = new Set<DeclarationId>();
+  policy.body.forEach((part, index) => {
+    if ("text" in part) {
+      for (const offset of scanVariables(part.text).invalid) {
+        issues.push({
+          code: "invalid_variable",
+          part: index,
+          offset,
+          message: "Malformed variable in the text",
+        });
+      }
+    } else if (!byId.has(part.declaration)) {
+      issues.push({
+        code: "body_unknown_declaration",
+        part: index,
+        declaration: part.declaration,
+        message: `The body places ${part.declaration}, which is not declared`,
+      });
+    } else if (placed.has(part.declaration)) {
+      issues.push({
+        code: "body_duplicate_declaration",
+        part: index,
+        declaration: part.declaration,
+        message: `The body places ${part.declaration} twice`,
+      });
+    } else {
+      placed.add(part.declaration);
+    }
+  });
+  for (const id of byId.keys()) {
+    if (!placed.has(id)) {
+      issues.push({
+        code: "declaration_not_in_body",
+        declaration: id,
+        message: `${id} has no place in the body`,
+      });
+    }
+  }
+
+  return issues.length === 0 ? { ok: true, policy } : { ok: false, issues };
+}

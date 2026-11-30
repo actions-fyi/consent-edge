@@ -1,8 +1,8 @@
 /**
- * Protocol version and header names (protocol §1, §11).
+ * Protocol version and header names (protocol §1, §14).
  */
 
-/** The protocol's major version. `0` means unstable (protocol §11). */
+/** The protocol's major version. `0` means unstable (protocol §14). */
 export const PROTOCOL_VERSION = 0;
 
 /** The type of {@link PROTOCOL_VERSION}; the value of `v` in manifests, events and policy versions. */
@@ -14,7 +14,7 @@ export const PROTOCOL_HEADER = "Consentedge-Protocol";
 /** Header in which the gate passes the entitlement token to the origin (protocol §8). */
 export const ENTITLEMENTS_HEADER = "Consentedge-Entitlements";
 
-/** Header that carries core's request signature on calls to the app (protocol §9). */
+/** Header that carries core's request signature on calls to the app (protocol §10). */
 export const SIGNATURE_HEADER = "Consentedge-Signature";
 
 /** Where each party publishes its keys (protocol §1). */
