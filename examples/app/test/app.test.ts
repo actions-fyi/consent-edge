@@ -1,140 +1,228 @@
 /**
- * The shop on its own, in workerd with its real local database and no core in reach: what it
- * answers before it has ever synced, and that nothing it does on a request path waits for core.
- * The flows that involve core are the end-to-end tests in `e2e/`.
+ * The example app by itself, in workerd with its real local D1 database. The middleware is not
+ * there: the tests sign the consent header the way it does. The app behind the real middleware
+ * and the real core is tested in e2e/.
  */
-import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
-import { env, exports } from "cloudflare:workers";
-import { expect, test } from "vitest";
+import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import {
+  APP_WELL_KNOWN,
+  CONSENT_HEADER,
+  IDENTITY_HEADER,
+  importPrivateJwk,
+  JWKS_PATH,
+  parsePrivacyMd,
+  parseProcessed,
+  PROCESSED_HEADER,
+  resolveJurisdiction,
+  RouteMapSchema,
+  signConsentToken,
+  verifyIdentityAssertion,
+  type Jwks,
+} from "@consentedge/schema";
+import * as v from "valibot";
+import { beforeAll, expect, test } from "vitest";
+import { build } from "../src/consentedge.build.ts";
 import worker from "../src/index.ts";
 
-const ORIGIN = "https://shop.example.com";
+const SITE = env.SITE_ORIGIN;
+const VISITOR = "device:AAAAAAAAAAAAAAAAAAAAAA";
 
+beforeAll(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+/** Calls the app as the middleware would forward a request. */
 async function call(
   path: string,
-  options: { method?: string; body?: unknown; token?: string } = {},
-): Promise<{ status: number; body: Record<string, unknown> }> {
-  const response = await exports.default.fetch(
-    new Request(`${ORIGIN}${path}`, {
-      method: options.method ?? (options.body === undefined ? "GET" : "POST"),
-      headers: {
-        ...(options.token === undefined ? {} : { authorization: `Bearer ${options.token}` }),
-        ...(options.body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    }),
-  );
-  const text = await response.text();
-  return {
-    status: response.status,
-    body: text ? (JSON.parse(text) as Record<string, unknown>) : {},
-  };
-}
-
-async function signIn(user: string): Promise<string> {
-  const { status, body } = await call("/sign-in", { body: { user } });
-  expect(status).toBe(200);
-  return String(body["token"]);
-}
-
-test("sign-in and entitlement checks answer without core", async () => {
-  const signedIn = await call("/sign-in", { body: { user: "alice" } });
-  expect(signedIn.status).toBe(200);
-  expect(signedIn.body).toMatchObject({ person: "person:shop/alice", org: null, prompts: [] });
-  const token = String(signedIn.body["token"]);
-
-  // Nothing is published as far as the shop knows, so every purpose is off, with the reason.
-  const account = await call("/account", { token });
-  expect(account.status).toBe(403);
-  expect(account.body).toMatchObject({ purpose: "shop/account", reason: "purpose_unknown" });
-  const newsletter = await call("/newsletter", {
-    method: "PUT",
-    token,
-    body: { topics: ["offers"] },
-  });
-  expect(newsletter.status).toBe(403);
-  expect(newsletter.body).toMatchObject({ purpose: "shop/newsletter", reason: "purpose_unknown" });
-
-  const mine = await call("/my-data", { token });
-  expect(mine.status).toBe(200);
-  expect(mine.body).toMatchObject({
-    stores: { "d1:accounts": null, "d1:newsletter": null, "d1:page_views": [] },
-    features: { newsletter: false, "team-notes": false },
-  });
-  // Nothing was stored for a purpose that is off.
-  const rows = await env.DB.prepare("SELECT COUNT(*) AS n FROM newsletter").first<{ n: number }>();
-  expect(rows?.n).toBe(0);
-});
-
-test("requests without a session, and malformed ones, are refused as problems", async () => {
-  expect((await call("/account")).status).toBe(401);
-  expect((await call("/sign-in", { body: { user: "Not A Slug" } })).status).toBe(400);
-  const token = await signIn("bob");
-  expect((await call("/nowhere", { token })).status).toBe(404);
-  const refused = await call("/prompts/consent", {
-    token,
-    body: { purpose: "shop/newsletter", granted: true },
-  });
-  // Not published yet: there is nothing to consent to.
-  expect(refused.status).toBe(409);
-  expect((await call("/team/notes", { token })).status).toBe(403);
-});
-
-test("the endpoints for core refuse a caller that is not core", async () => {
-  // The app's public keys are public.
-  const jwks = await call("/consentedge/.well-known/jwks.json");
-  expect(jwks.status).toBe(200);
-  expect(jwks.body["keys"]).toEqual([
-    expect.objectContaining({ kty: "OKP", crv: "Ed25519", alg: "EdDSA" }),
-  ]);
-  expect(JSON.stringify(jwks.body)).not.toContain('"d"');
-
-  // Everything else needs core's signature; without one nothing happens.
-  for (const path of ["/webhooks", "/export", "/erase"]) {
-    const response = await exports.default.fetch(
-      new Request(`${ORIGIN}/consentedge${path}`, {
-        method: "POST",
-        headers: { "consentedge-protocol": "0", "content-type": "application/json" },
-        body: JSON.stringify({ request: "r1", subject: "person:shop/alice" }),
-      }),
-    );
-    expect(response.status, path).toBe(401);
-  }
-});
-
-test("the privacy-centre link carries a fresh identity token in its fragment", async () => {
-  const token = await signIn("carol");
-  const { status, body } = await call("/privacy-centre", { token });
-  expect(status).toBe(200);
-  const url = new URL(String(body["url"]));
-  expect(`${url.origin}${url.pathname}`).toBe("https://consent.example.com/user/");
-  const [, payload] = url.hash.replace("#token=", "").split(".");
-  const claims = JSON.parse(atob((payload ?? "").replaceAll("-", "+").replaceAll("_", "/"))) as {
-    exp: number;
-    iat: number;
-  };
-  expect(claims).toMatchObject({
-    iss: "shop",
-    aud: "https://consent.example.com",
-    sub: "person:shop/carol",
-    sbj: "person:shop/carol",
-    auth: ["consent.manage", "privacy.manage", "data.request", "terms.accept"],
-  });
-  expect(claims.exp - claims.iat).toBeLessThanOrEqual(300);
-});
-
-test("the scheduled run finishes while core is unreachable", async () => {
+  init: RequestInit & { entitled?: string[]; subject?: string } = {},
+): Promise<Response> {
+  const { entitled, subject = VISITOR, ...rest } = init;
+  const headers = new Headers(rest.headers);
+  if (entitled) headers.set(CONSENT_HEADER, await consentHeader(subject, entitled));
   const ctx = createExecutionContext();
-  await worker.scheduled?.(
-    { cron: "*/5 * * * *", scheduledTime: Date.now() } as ScheduledController,
+  const response = await worker.fetch(
+    new Request(`${SITE}${path}`, { ...rest, headers, redirect: "manual" }),
     env,
     ctx,
   );
   await waitOnExecutionContext(ctx);
-  const status = await call("/");
-  expect(status.body).toMatchObject({
-    name: "consentedge-example-app",
-    app: "shop",
-    consentedge: { manifest: null, reconciledAt: null },
+  return response;
+}
+
+/** The consent token of the middleware for a party that is entitled to `entitled`. */
+async function consentHeader(subject: string, entitled: string[]): Promise<string> {
+  const jwk = JSON.parse(env.TEST_GATE_KEY) as { kid: string } & Parameters<
+    typeof importPrivateJwk
+  >[0];
+  const iat = Math.floor(Date.now() / 1000);
+  return signConsentToken(
+    {
+      iss: SITE,
+      aud: build.app,
+      sub: subject,
+      st: { subject, policyVersion: 1, consentVersion: 1, answered: null, grants: {} },
+      jur: resolveJurisdiction({ country: "DE" }),
+      ent: ["account", ...entitled].toSorted(),
+      gpc: false,
+      iat,
+      exp: iat + 120,
+    },
+    { privateKey: await importPrivateJwk(jwk), kid: jwk.kid },
+  );
+}
+
+const processed = (response: Response) => parseProcessed(response.headers.get(PROCESSED_HEADER));
+
+test("the app serves its PRIVACY.md and its route map to the middleware", async () => {
+  const privacy = await call(APP_WELL_KNOWN.privacy);
+  expect(privacy.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+  const parsed = parsePrivacyMd(await privacy.text());
+  if (!parsed.ok) throw new Error("PRIVACY.md does not parse");
+  expect(parsed.policy.declarations.map((declaration) => declaration.id)).toEqual([
+    "account",
+    "preferences",
+    "analytics",
+    "recommendations",
+    "loyalty",
+    "team",
+  ]);
+
+  const map = v.parse(RouteMapSchema, await (await call(APP_WELL_KNOWN.routeMap)).json());
+  const route = (method: string, path: string) =>
+    map.routes.find((entry) => entry.method === method && entry.path === path);
+  expect(route("GET", "/")).toMatchObject({ kind: "page", declarations: [] });
+  expect(route("POST", "/api/views")?.declarations).toEqual(["analytics"]);
+  expect(route("GET", "/api/recommendations")?.declarations).toEqual([
+    "analytics",
+    "recommendations",
+  ]);
+  // A handler that reads no input but writes under a declaration belongs to it.
+  expect(route("POST", "/api/loyalty")?.declarations).toEqual(["loyalty"]);
+
+  expect(await (await call(APP_WELL_KNOWN.identity)).json()).toEqual({ assertion: null });
+});
+
+test("the home page carries a script per declaration and processes nothing", async () => {
+  const response = await call("/", { entitled: [] });
+  expect(response.status).toBe(200);
+  expect(processed(response)).toEqual([]);
+  const html = await response.text();
+  expect(html).toContain('<script data-consentedge-declaration="preferences">');
+  expect(html).toContain('<script src="/assets/stats.js">');
+  expect(html).toContain("cdn.undeclared.example");
+  expect(html).not.toContain('id="suggestions"');
+  expect(response.headers.get("set-cookie")).toContain("legacy_tracker=");
+
+  // The consent query leaves a feature out, or puts it in, up front.
+  const allowed = await call("/", { entitled: ["analytics", "recommendations"] });
+  expect(await allowed.text()).toContain('id="suggestions"');
+});
+
+test("declaration code runs with consent and is refused without", async () => {
+  const body = JSON.stringify({ path: "/products/tea" });
+  const headers = { "content-type": "application/json", cookie: "_stats_id=b1" };
+
+  const refused = await call("/api/views", { method: "POST", body, headers, entitled: [] });
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toMatchObject({
+    declarations: ["analytics"],
+    reason: "consent_missing",
   });
+  expect(processed(refused)).toEqual([]);
+
+  const counted = await call("/api/views", {
+    method: "POST",
+    body,
+    headers,
+    entitled: ["analytics"],
+  });
+  expect(counted.status).toBe(200);
+  expect(await counted.json()).toEqual({ path: "/products/tea", known: true });
+  expect(processed(counted)).toEqual(["analytics"]);
+});
+
+test("the decorated method needs its own declaration and the one it depends on", async () => {
+  const path = "/api/recommendations?seen=/products/tea";
+  const without = await call(path, { entitled: ["analytics"] });
+  expect(without.status).toBe(403);
+  expect(await without.json()).toMatchObject({ declarations: ["recommendations"] });
+
+  const picks = await call(path, { entitled: ["analytics", "recommendations"] });
+  expect(await picks.json()).toEqual(["Teapot", "Two cups"]);
+  expect(processed(picks)).toEqual(["analytics", "recommendations"]);
+});
+
+test("a body that does not fit is a problem without the value", async () => {
+  const response = await call("/api/views", {
+    method: "POST",
+    body: JSON.stringify({ path: "not a path <script>" }),
+    headers: { "content-type": "application/json" },
+    entitled: ["analytics"],
+  });
+  expect(response.status).toBe(400);
+  expect(await response.text()).not.toContain("not a path");
+});
+
+test("signing in starts a session and tells the middleware who it is for", async () => {
+  const response = await call("/session", {
+    method: "POST",
+    body: new URLSearchParams({ user: "c-1001", organisation: "" }),
+    entitled: [],
+  });
+  expect(response.status).toBe(303);
+  const cookie = response.headers.get("set-cookie") ?? "";
+  expect(cookie).toMatch(/^session=[0-9a-f-]{36}; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax; Secure$/);
+  const session = cookie.split(";")[0] ?? "";
+
+  // The identity assertion verifies against the app's published keys.
+  const jwks = (await (await call(JWKS_PATH)).json()) as Jwks;
+  const claims = await verifyIdentityAssertion(response.headers.get(IDENTITY_HEADER) ?? "", jwks, {
+    issuer: build.app,
+  });
+  expect(claims).toMatchObject({
+    sub: "person:example/c-1001",
+    sbj: "person:example/c-1001",
+    auth: ["consent.manage", "data.request"],
+  });
+
+  // Later requests are for that person, and the middleware can ask who it is.
+  const me = await call("/api/me", { headers: { cookie: session } });
+  expect(await me.json()).toMatchObject({ user: "c-1001", organisation: null });
+  const identity = (await (
+    await call(APP_WELL_KNOWN.identity, { headers: { cookie: session } })
+  ).json()) as { assertion: string };
+  expect(await verifyIdentityAssertion(identity.assertion, jwks, { issuer: build.app })).toMatchObject(
+    { sbj: "person:example/c-1001" },
+  );
+
+  // Signing out ends the session and says that nobody is signed in.
+  const out = await call("/session/end", { method: "POST", headers: { cookie: session } });
+  expect(out.status).toBe(303);
+  expect(out.headers.get(IDENTITY_HEADER)).toBe("none");
+  expect(await (await call("/api/me", { headers: { cookie: session } })).json()).toMatchObject({
+    user: null,
+  });
+});
+
+test("a member acts for the organisation without authority; a representative with it", async () => {
+  const jwks = (await (await call(JWKS_PATH)).json()) as Jwks;
+  const signIn = async (fields: Record<string, string>) => {
+    const response = await call("/session", {
+      method: "POST",
+      body: new URLSearchParams(fields),
+      entitled: [],
+    });
+    return verifyIdentityAssertion(response.headers.get(IDENTITY_HEADER) ?? "", jwks, {
+      issuer: build.app,
+    });
+  };
+  expect(await signIn({ user: "c-2001", organisation: "o-77" })).toMatchObject({
+    sub: "person:example/c-2001",
+    sbj: "organisation:example/o-77",
+    auth: [],
+  });
+  expect(
+    await signIn({ user: "c-2002", organisation: "o-77", representative: "yes" }),
+  ).toMatchObject({ sbj: "organisation:example/o-77", auth: ["consent.manage"] });
 });

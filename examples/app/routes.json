@@ -1,0 +1,177 @@
+{
+  "v": 0,
+  "app": "example",
+  "graph": "sha256:5c842121fbefd5bfc2f6353b40efeeeeadd397f68da4bbafa0f082ae98f94ee5",
+  "routes": [
+    {
+      "kind": "page",
+      "method": "GET",
+      "path": "/",
+      "inputs": [],
+      "declarations": []
+    },
+    {
+      "kind": "api",
+      "method": "POST",
+      "path": "/api/loyalty",
+      "inputs": [],
+      "declarations": [
+        "loyalty"
+      ]
+    },
+    {
+      "kind": "api",
+      "method": "GET",
+      "path": "/api/me",
+      "inputs": [],
+      "declarations": []
+    },
+    {
+      "kind": "api",
+      "method": "GET",
+      "path": "/api/preferences",
+      "inputs": [
+        {
+          "id": "src/routes.ts#app.get(/api/preferences):cookies:theme:preferences",
+          "source": "cookies",
+          "name": "theme",
+          "declarations": [
+            "preferences"
+          ]
+        }
+      ],
+      "declarations": [
+        "preferences"
+      ]
+    },
+    {
+      "kind": "api",
+      "method": "GET",
+      "path": "/api/recommendations",
+      "inputs": [
+        {
+          "id": "src/routes.ts#app.get(/api/recommendations):query:seen:analytics",
+          "source": "query",
+          "name": "seen",
+          "declarations": [
+            "analytics",
+            "recommendations"
+          ]
+        }
+      ],
+      "declarations": [
+        "analytics",
+        "recommendations"
+      ]
+    },
+    {
+      "kind": "api",
+      "method": "GET",
+      "path": "/api/team/wishlist",
+      "inputs": [
+        {
+          "id": "src/routes.ts#app.get(/api/team/wishlist):select:d1:DB.team_wishlist(item)",
+          "source": "store",
+          "name": "d1:DB.team_wishlist",
+          "declarations": [
+            "team"
+          ]
+        }
+      ],
+      "declarations": [
+        "team"
+      ]
+    },
+    {
+      "kind": "api",
+      "method": "POST",
+      "path": "/api/team/wishlist",
+      "inputs": [
+        {
+          "id": "src/routes.ts#app.post(/api/team/wishlist):body:team",
+          "source": "body",
+          "declarations": [
+            "team"
+          ]
+        }
+      ],
+      "declarations": [
+        "team"
+      ]
+    },
+    {
+      "kind": "api",
+      "method": "GET",
+      "path": "/api/users/:id/features",
+      "inputs": [
+        {
+          "id": "src/routes.ts#app.get(/api/users/:id/features):params:id:account",
+          "source": "params",
+          "name": "id",
+          "declarations": [
+            "account"
+          ]
+        }
+      ],
+      "declarations": [
+        "account"
+      ]
+    },
+    {
+      "kind": "api",
+      "method": "POST",
+      "path": "/api/views",
+      "inputs": [
+        {
+          "id": "src/routes.ts#app.post(/api/views):body:analytics",
+          "source": "body",
+          "declarations": [
+            "analytics"
+          ]
+        },
+        {
+          "id": "src/routes.ts#app.post(/api/views):cookies:_stats_id:analytics",
+          "source": "cookies",
+          "name": "_stats_id",
+          "declarations": [
+            "analytics"
+          ]
+        }
+      ],
+      "declarations": [
+        "analytics"
+      ]
+    },
+    {
+      "kind": "api",
+      "method": "GET",
+      "path": "/assets/stats.js",
+      "inputs": [],
+      "declarations": []
+    },
+    {
+      "kind": "api",
+      "method": "POST",
+      "path": "/session",
+      "inputs": [
+        {
+          "id": "src/routes.ts#app.post(/session):body:account",
+          "source": "body",
+          "declarations": [
+            "account"
+          ]
+        }
+      ],
+      "declarations": [
+        "account"
+      ]
+    },
+    {
+      "kind": "api",
+      "method": "POST",
+      "path": "/session/end",
+      "inputs": [],
+      "declarations": []
+    }
+  ]
+}

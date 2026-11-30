@@ -1,0 +1,733 @@
+{
+  "declarations": [
+    {
+      "block": "sha256:551ead6a96c8a8a2ad7651c14100800e33622271b10ce805f93778e27c7b8769",
+      "category": "necessary",
+      "cookies": [
+        "session"
+      ],
+      "data": {
+        "account.customer_number": [
+          "collect",
+          "store",
+          "use"
+        ],
+        "account.organisation": [
+          "collect",
+          "store",
+          "use"
+        ]
+      },
+      "dependsOn": [],
+      "hosts": [],
+      "id": "account",
+      "jurisdiction": [],
+      "optional": false,
+      "owner": "person",
+      "recipients": [],
+      "retention": "P2Y",
+      "revision": 1,
+      "scripts": [],
+      "storage": []
+    },
+    {
+      "block": "sha256:5a3b9e8adc1b0879504583d96dec80d25c81ec7673e8f6e88af873d32c58f04f",
+      "category": "insights",
+      "cookies": [
+        "_stats_*"
+      ],
+      "data": {
+        "usage.page_views": [
+          "collect",
+          "store",
+          "use"
+        ]
+      },
+      "dependsOn": [],
+      "hosts": [
+        "stats.example.net"
+      ],
+      "id": "analytics",
+      "jurisdiction": [],
+      "optional": true,
+      "owner": "person",
+      "recipients": [],
+      "retention": "P90D",
+      "revision": 1,
+      "scripts": [
+        "/assets/stats.js"
+      ],
+      "storage": [
+        "stats.*"
+      ]
+    },
+    {
+      "block": "sha256:4283ae8b6ef1b975bd0b5d7d4468e7278543f6fef1e97e8b8f9e845a6233aa65",
+      "category": "experience",
+      "cookies": [],
+      "data": {
+        "loyalty.member_since": [
+          "collect",
+          "store",
+          "use"
+        ]
+      },
+      "dependsOn": [
+        "account"
+      ],
+      "hosts": [],
+      "id": "loyalty",
+      "jurisdiction": [
+        "EU",
+        "GB"
+      ],
+      "optional": true,
+      "owner": "person",
+      "recipients": [],
+      "revision": 1,
+      "scripts": [],
+      "storage": []
+    },
+    {
+      "block": "sha256:bbd1f791be8940d4c7c35e110617fd94206a99eae6ea3fc6fd2cf15a86f0a5d1",
+      "category": "functionality",
+      "cookies": [
+        "theme"
+      ],
+      "data": {
+        "preferences.theme": [
+          "collect",
+          "use"
+        ]
+      },
+      "dependsOn": [],
+      "hosts": [],
+      "id": "preferences",
+      "jurisdiction": [],
+      "optional": true,
+      "owner": "person",
+      "recipients": [],
+      "revision": 1,
+      "scripts": [],
+      "storage": [
+        "prefs.*"
+      ]
+    },
+    {
+      "block": "sha256:bd550b08d9638fc92ff2c8f1b8036880fa5d73161bc7007d7ac6f17eb7b81fa7",
+      "category": "marketing",
+      "cookies": [],
+      "data": {
+        "usage.page_views": [
+          "use"
+        ]
+      },
+      "dependsOn": [
+        "analytics"
+      ],
+      "hosts": [],
+      "id": "recommendations",
+      "jurisdiction": [],
+      "optional": true,
+      "owner": "person",
+      "recipients": [],
+      "revision": 1,
+      "scripts": [],
+      "storage": []
+    },
+    {
+      "block": "sha256:02a6a3fdcacea73ed4c843ad20195dbdcd9cd9e5e4aafd9e42e6672379ffe9b9",
+      "category": "functionality",
+      "cookies": [],
+      "data": {
+        "team.wishlist": [
+          "collect",
+          "store",
+          "use"
+        ]
+      },
+      "dependsOn": [],
+      "hosts": [],
+      "id": "team",
+      "jurisdiction": [],
+      "optional": true,
+      "owner": "organisation",
+      "recipients": [],
+      "revision": 1,
+      "scripts": [],
+      "storage": []
+    }
+  ],
+  "graph": {
+    "app": "example",
+    "edges": [
+      {
+        "from": "src/features.ts#Recommender.suggest:step:recommendations",
+        "to": "src/routes.ts#app.get(/api/recommendations):respond"
+      },
+      {
+        "from": "src/features.ts#countView:step:analytics",
+        "to": "src/routes.ts#app.post(/api/views):field:path"
+      },
+      {
+        "from": "src/features.ts#countView:step:analytics",
+        "to": "src/routes.ts#app.post(/api/views):respond"
+      },
+      {
+        "from": "src/features.ts#featuresOfUser:step:account",
+        "to": "src/routes.ts#app.get(/api/users/:id/features):respond"
+      },
+      {
+        "from": "src/features.ts#startSession:step:account",
+        "to": "src/routes.ts#app.post(/session):field:created_at"
+      },
+      {
+        "from": "src/features.ts#startSession:step:account",
+        "to": "src/routes.ts#app.post(/session):field:organisation"
+      },
+      {
+        "from": "src/features.ts#startSession:step:account",
+        "to": "src/routes.ts#app.post(/session):field:representative"
+      },
+      {
+        "from": "src/features.ts#startSession:step:account",
+        "to": "src/routes.ts#app.post(/session):field:token"
+      },
+      {
+        "from": "src/features.ts#startSession:step:account",
+        "to": "src/routes.ts#app.post(/session):field:user_id"
+      },
+      {
+        "from": "src/routes.ts#app.get(/api/preferences):combine",
+        "to": "src/routes.ts#app.get(/api/preferences):respond"
+      },
+      {
+        "from": "src/routes.ts#app.get(/api/preferences):cookies:theme:preferences",
+        "to": "src/routes.ts#app.get(/api/preferences):combine"
+      },
+      {
+        "from": "src/routes.ts#app.get(/api/recommendations):query:seen:analytics",
+        "to": "src/features.ts#Recommender.suggest:step:recommendations"
+      },
+      {
+        "from": "src/routes.ts#app.get(/api/team/wishlist):select:d1:DB.team_wishlist(item)",
+        "to": "src/routes.ts#app.get(/api/team/wishlist):respond"
+      },
+      {
+        "from": "src/routes.ts#app.get(/api/users/:id/features):params:id:account",
+        "to": "src/features.ts#featuresOfUser:step:account"
+      },
+      {
+        "from": "src/routes.ts#app.post(/api/team/wishlist):body:team",
+        "to": "src/routes.ts#app.post(/api/team/wishlist):field:item"
+      },
+      {
+        "from": "src/routes.ts#app.post(/api/team/wishlist):field:item",
+        "to": "src/routes.ts#app.post(/api/team/wishlist):insert:d1:DB.team_wishlist.item"
+      },
+      {
+        "from": "src/routes.ts#app.post(/api/views):body:analytics",
+        "to": "src/features.ts#countView:step:analytics"
+      },
+      {
+        "from": "src/routes.ts#app.post(/api/views):cookies:_stats_id:analytics",
+        "to": "src/features.ts#countView:step:analytics"
+      },
+      {
+        "from": "src/routes.ts#app.post(/api/views):field:path",
+        "to": "src/routes.ts#app.post(/api/views):insert:d1:DB.page_views.path"
+      },
+      {
+        "from": "src/routes.ts#app.post(/session):body:account",
+        "to": "src/features.ts#startSession:step:account"
+      },
+      {
+        "from": "src/routes.ts#app.post(/session):field:created_at",
+        "to": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.created_at"
+      },
+      {
+        "from": "src/routes.ts#app.post(/session):field:organisation",
+        "to": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.organisation"
+      },
+      {
+        "from": "src/routes.ts#app.post(/session):field:representative",
+        "to": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.representative"
+      },
+      {
+        "from": "src/routes.ts#app.post(/session):field:token",
+        "to": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.token"
+      },
+      {
+        "from": "src/routes.ts#app.post(/session):field:user_id",
+        "to": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.user_id"
+      }
+    ],
+    "entries": [
+      {
+        "inputs": [],
+        "kind": "page",
+        "method": "GET",
+        "path": "/",
+        "runs": []
+      },
+      {
+        "inputs": [],
+        "kind": "api",
+        "method": "POST",
+        "path": "/api/loyalty",
+        "runs": [
+          "src/routes.ts#app.post(/api/loyalty):insert:d1:DB.loyalty_members.since",
+          "src/routes.ts#app.post(/api/loyalty):insert:d1:DB.loyalty_members.user_id"
+        ]
+      },
+      {
+        "inputs": [],
+        "kind": "api",
+        "method": "GET",
+        "path": "/api/me",
+        "runs": []
+      },
+      {
+        "inputs": [
+          "src/routes.ts#app.get(/api/preferences):cookies:theme:preferences"
+        ],
+        "kind": "api",
+        "method": "GET",
+        "path": "/api/preferences",
+        "runs": []
+      },
+      {
+        "inputs": [
+          "src/routes.ts#app.get(/api/recommendations):query:seen:analytics"
+        ],
+        "kind": "api",
+        "method": "GET",
+        "path": "/api/recommendations",
+        "runs": []
+      },
+      {
+        "inputs": [
+          "src/routes.ts#app.get(/api/team/wishlist):select:d1:DB.team_wishlist(item)"
+        ],
+        "kind": "api",
+        "method": "GET",
+        "path": "/api/team/wishlist",
+        "runs": []
+      },
+      {
+        "inputs": [
+          "src/routes.ts#app.post(/api/team/wishlist):body:team"
+        ],
+        "kind": "api",
+        "method": "POST",
+        "path": "/api/team/wishlist",
+        "runs": [
+          "src/routes.ts#app.post(/api/team/wishlist):insert:d1:DB.team_wishlist.org_id"
+        ]
+      },
+      {
+        "inputs": [
+          "src/routes.ts#app.get(/api/users/:id/features):params:id:account"
+        ],
+        "kind": "api",
+        "method": "GET",
+        "path": "/api/users/:id/features",
+        "runs": []
+      },
+      {
+        "inputs": [
+          "src/routes.ts#app.post(/api/views):body:analytics",
+          "src/routes.ts#app.post(/api/views):cookies:_stats_id:analytics"
+        ],
+        "kind": "api",
+        "method": "POST",
+        "path": "/api/views",
+        "runs": [
+          "src/routes.ts#app.post(/api/views):insert:d1:DB.page_views.seen_at",
+          "src/routes.ts#app.post(/api/views):insert:d1:DB.page_views.user_id"
+        ]
+      },
+      {
+        "inputs": [],
+        "kind": "api",
+        "method": "GET",
+        "path": "/assets/stats.js",
+        "runs": []
+      },
+      {
+        "inputs": [
+          "src/routes.ts#app.post(/session):body:account"
+        ],
+        "kind": "api",
+        "method": "POST",
+        "path": "/session",
+        "runs": []
+      },
+      {
+        "inputs": [],
+        "kind": "api",
+        "method": "POST",
+        "path": "/session/end",
+        "runs": []
+      },
+      {
+        "at": "src/index.ts#<module>",
+        "inputs": [],
+        "kind": "scheduled",
+        "runs": []
+      }
+    ],
+    "nodes": [
+      {
+        "at": "src/features.ts#Recommender.suggest",
+        "id": "src/features.ts#Recommender.suggest:step:recommendations",
+        "kind": "step",
+        "labels": [
+          "analytics",
+          "recommendations"
+        ]
+      },
+      {
+        "at": "src/features.ts#countView",
+        "id": "src/features.ts#countView:step:analytics",
+        "kind": "step",
+        "labels": [
+          "analytics"
+        ]
+      },
+      {
+        "at": "src/features.ts#featuresOfUser",
+        "id": "src/features.ts#featuresOfUser:step:account",
+        "kind": "step",
+        "labels": [
+          "account"
+        ]
+      },
+      {
+        "at": "src/features.ts#startSession",
+        "id": "src/features.ts#startSession:step:account",
+        "kind": "step",
+        "labels": [
+          "account"
+        ]
+      },
+      {
+        "at": "src/routes.ts#app.get(/api/preferences)",
+        "id": "src/routes.ts#app.get(/api/preferences):combine",
+        "kind": "step",
+        "labels": [
+          "preferences"
+        ]
+      },
+      {
+        "at": "src/routes.ts#app.get(/api/preferences)",
+        "id": "src/routes.ts#app.get(/api/preferences):cookies:theme:preferences",
+        "kind": "input",
+        "labels": [
+          "preferences"
+        ],
+        "name": "theme",
+        "sdk": true,
+        "source": "cookies"
+      },
+      {
+        "at": "src/routes.ts#app.get(/api/preferences)",
+        "id": "src/routes.ts#app.get(/api/preferences):respond",
+        "kind": "output",
+        "labels": [
+          "preferences"
+        ],
+        "sink": "response"
+      },
+      {
+        "at": "src/routes.ts#app.get(/api/recommendations)",
+        "id": "src/routes.ts#app.get(/api/recommendations):query:seen:analytics",
+        "kind": "input",
+        "labels": [
+          "analytics"
+        ],
+        "name": "seen",
+        "sdk": true,
+        "source": "query"
+      },
+      {
+        "at": "src/routes.ts#app.get(/api/recommendations)",
+        "id": "src/routes.ts#app.get(/api/recommendations):respond",
+        "kind": "output",
+        "labels": [
+          "analytics",
+          "recommendations"
+        ],
+        "sink": "response"
+      },
+      {
+        "at": "src/routes.ts#app.get(/api/team/wishlist)",
+        "id": "src/routes.ts#app.get(/api/team/wishlist):respond",
+        "kind": "output",
+        "labels": [
+          "team"
+        ],
+        "sink": "response"
+      },
+      {
+        "at": "src/routes.ts#app.get(/api/team/wishlist)",
+        "id": "src/routes.ts#app.get(/api/team/wishlist):select:d1:DB.team_wishlist(item)",
+        "kind": "input",
+        "labels": [
+          "team"
+        ],
+        "name": "d1:DB.team_wishlist",
+        "sdk": true,
+        "source": "store"
+      },
+      {
+        "at": "src/routes.ts#app.get(/api/users/:id/features)",
+        "id": "src/routes.ts#app.get(/api/users/:id/features):params:id:account",
+        "kind": "input",
+        "labels": [
+          "account"
+        ],
+        "name": "id",
+        "sdk": true,
+        "source": "params"
+      },
+      {
+        "at": "src/routes.ts#app.get(/api/users/:id/features)",
+        "id": "src/routes.ts#app.get(/api/users/:id/features):respond",
+        "kind": "output",
+        "labels": [
+          "account"
+        ],
+        "sink": "response"
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/loyalty)",
+        "id": "src/routes.ts#app.post(/api/loyalty):insert:d1:DB.loyalty_members.since",
+        "kind": "output",
+        "labels": [
+          "loyalty"
+        ],
+        "sink": "store",
+        "target": "d1:DB.loyalty_members"
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/loyalty)",
+        "id": "src/routes.ts#app.post(/api/loyalty):insert:d1:DB.loyalty_members.user_id",
+        "kind": "output",
+        "labels": [
+          "loyalty"
+        ],
+        "sink": "store",
+        "target": "d1:DB.loyalty_members"
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/team/wishlist)",
+        "id": "src/routes.ts#app.post(/api/team/wishlist):body:team",
+        "kind": "input",
+        "labels": [
+          "team"
+        ],
+        "sdk": true,
+        "source": "body"
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/team/wishlist)",
+        "id": "src/routes.ts#app.post(/api/team/wishlist):field:item",
+        "kind": "step",
+        "labels": [
+          "team"
+        ]
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/team/wishlist)",
+        "id": "src/routes.ts#app.post(/api/team/wishlist):insert:d1:DB.team_wishlist.item",
+        "kind": "output",
+        "labels": [
+          "team"
+        ],
+        "sink": "store",
+        "target": "d1:DB.team_wishlist"
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/team/wishlist)",
+        "id": "src/routes.ts#app.post(/api/team/wishlist):insert:d1:DB.team_wishlist.org_id",
+        "kind": "output",
+        "labels": [
+          "team"
+        ],
+        "sink": "store",
+        "target": "d1:DB.team_wishlist"
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/views)",
+        "id": "src/routes.ts#app.post(/api/views):body:analytics",
+        "kind": "input",
+        "labels": [
+          "analytics"
+        ],
+        "sdk": true,
+        "source": "body"
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/views)",
+        "id": "src/routes.ts#app.post(/api/views):cookies:_stats_id:analytics",
+        "kind": "input",
+        "labels": [
+          "analytics"
+        ],
+        "name": "_stats_id",
+        "sdk": true,
+        "source": "cookies"
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/views)",
+        "id": "src/routes.ts#app.post(/api/views):field:path",
+        "kind": "step",
+        "labels": [
+          "analytics"
+        ]
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/views)",
+        "id": "src/routes.ts#app.post(/api/views):insert:d1:DB.page_views.path",
+        "kind": "output",
+        "labels": [
+          "analytics"
+        ],
+        "sink": "store",
+        "target": "d1:DB.page_views"
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/views)",
+        "id": "src/routes.ts#app.post(/api/views):insert:d1:DB.page_views.seen_at",
+        "kind": "output",
+        "labels": [
+          "analytics"
+        ],
+        "sink": "store",
+        "target": "d1:DB.page_views"
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/views)",
+        "id": "src/routes.ts#app.post(/api/views):insert:d1:DB.page_views.user_id",
+        "kind": "output",
+        "labels": [
+          "analytics"
+        ],
+        "sink": "store",
+        "target": "d1:DB.page_views"
+      },
+      {
+        "at": "src/routes.ts#app.post(/api/views)",
+        "id": "src/routes.ts#app.post(/api/views):respond",
+        "kind": "output",
+        "labels": [
+          "analytics"
+        ],
+        "sink": "response"
+      },
+      {
+        "at": "src/routes.ts#app.post(/session)",
+        "id": "src/routes.ts#app.post(/session):body:account",
+        "kind": "input",
+        "labels": [
+          "account"
+        ],
+        "sdk": true,
+        "source": "body"
+      },
+      {
+        "at": "src/routes.ts#app.post(/session)",
+        "id": "src/routes.ts#app.post(/session):field:created_at",
+        "kind": "step",
+        "labels": [
+          "account"
+        ]
+      },
+      {
+        "at": "src/routes.ts#app.post(/session)",
+        "id": "src/routes.ts#app.post(/session):field:organisation",
+        "kind": "step",
+        "labels": [
+          "account"
+        ]
+      },
+      {
+        "at": "src/routes.ts#app.post(/session)",
+        "id": "src/routes.ts#app.post(/session):field:representative",
+        "kind": "step",
+        "labels": [
+          "account"
+        ]
+      },
+      {
+        "at": "src/routes.ts#app.post(/session)",
+        "id": "src/routes.ts#app.post(/session):field:token",
+        "kind": "step",
+        "labels": [
+          "account"
+        ]
+      },
+      {
+        "at": "src/routes.ts#app.post(/session)",
+        "id": "src/routes.ts#app.post(/session):field:user_id",
+        "kind": "step",
+        "labels": [
+          "account"
+        ]
+      },
+      {
+        "at": "src/routes.ts#app.post(/session)",
+        "id": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.created_at",
+        "kind": "output",
+        "labels": [
+          "account"
+        ],
+        "sink": "store",
+        "target": "d1:DB.sessions"
+      },
+      {
+        "at": "src/routes.ts#app.post(/session)",
+        "id": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.organisation",
+        "kind": "output",
+        "labels": [
+          "account"
+        ],
+        "sink": "store",
+        "target": "d1:DB.sessions"
+      },
+      {
+        "at": "src/routes.ts#app.post(/session)",
+        "id": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.representative",
+        "kind": "output",
+        "labels": [
+          "account"
+        ],
+        "sink": "store",
+        "target": "d1:DB.sessions"
+      },
+      {
+        "at": "src/routes.ts#app.post(/session)",
+        "id": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.token",
+        "kind": "output",
+        "labels": [
+          "account"
+        ],
+        "sink": "store",
+        "target": "d1:DB.sessions"
+      },
+      {
+        "at": "src/routes.ts#app.post(/session)",
+        "id": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.user_id",
+        "kind": "output",
+        "labels": [
+          "account"
+        ],
+        "sink": "store",
+        "target": "d1:DB.sessions"
+      }
+    ],
+    "v": 0
+  },
+  "v": 0
+}

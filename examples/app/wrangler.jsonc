@@ -5,6 +5,7 @@
   "name": "consentedge-example-app",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
+  // The SDK carries the party of a request in an AsyncLocalStorage.
   "compatibility_flags": ["nodejs_compat"],
   "observability": {
     // No invocation logs: they carry IP addresses and user agents.
@@ -13,13 +14,16 @@
   "vars": {
     // Base URL of the deployment's core Worker.
     "CORE_URL": "https://consent.example.com",
-    // The shop's own public origin, for the links it hands out (export downloads).
-    "PUBLIC_URL": "https://shop.example.com",
+    // The origin of the site the middleware stands on.
+    "SITE_ORIGIN": "https://shop.example.com",
+    // The middleware's public keys as a JWKS document. Empty: the SDK reads them from
+    // SITE_ORIGIN/.well-known/consentedge/gate-jwks.json.
+    "GATE_KEYS": "",
   },
   "secrets": {
-    // APP_SIGNING_KEY: the app's Ed25519 private key as a JWK (JSON). Core reads the public half
-    // from /consentedge/.well-known/jwks.json. Make one with `node scripts/generate-key.mjs`.
-    "required": ["APP_SIGNING_KEY"],
+    // SIGNING_KEY: the app's Ed25519 private key as a JWK (JSON). Core and the middleware read
+    // the public half from /.well-known/jwks.json.
+    "required": ["SIGNING_KEY"],
   },
   "triggers": {
     // The SDK's background work: outbox, sync with core, deletions, requests, retention.
@@ -31,6 +35,7 @@
       "binding": "DB",
       "database_name": "consentedge-example-app",
       "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations",
     },
   ],
 }

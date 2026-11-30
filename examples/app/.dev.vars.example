@@ -1,2 +1,0 @@
-# Copy to .dev.vars for `wrangler dev`. Make the key with: node scripts/generate-key.mjs
-APP_SIGNING_KEY='{"kty":"OKP","crv":"Ed25519","x":"…","d":"…"}'

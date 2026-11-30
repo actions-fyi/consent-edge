@@ -1,8 +1,0 @@
-# yaml-language-server: $schema=../node_modules/@consentedge/cli/schemas/features.schema.json
-# What the shop can do, and the purposes each capability needs. A feature is on for a customer
-# when all of its purposes are.
-features:
-  - id: newsletter
-    purposes: [shop/newsletter]
-  - id: team-notes
-    purposes: [shop/team-notes]

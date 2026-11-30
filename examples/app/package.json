@@ -2,17 +2,17 @@
   "name": "@consentedge/example-app",
   "version": "0.0.0",
   "private": true,
-  "description": "A demo Worker that integrates the consentedge SDK",
+  "description": "A demo Worker that integrates the consentedge SDK, with end-to-end tests behind the middleware and core",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler d1 migrations apply DB --local && wrangler dev",
     "types": "wrangler types --strict-vars false",
-    "privacy:build": "consentedge build",
-    "privacy:check": "consentedge build --check && consentedge check",
-    "typecheck": "wrangler types --strict-vars false && tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p tsconfig.node.json",
-    "test": "vitest run && vitest run --config vitest.node.config.ts",
-    "test:e2e": "vitest run --config e2e/vitest.config.ts"
+    "privacy:update": "consentedge update --module src/consentedge.build.ts && pnpm -w exec oxfmt examples/app/consentedge.lock.json examples/app/routes.json examples/app/src/consentedge.build.ts",
+    "privacy:check": "consentedge check",
+    "typecheck": "wrangler types --strict-vars false && tsgo --noEmit -p tsconfig.json && tsgo --noEmit -p e2e/tsconfig.json",
+    "test": "consentedge check && vitest run",
+    "test:e2e": "playwright test --trace off"
   },
   "dependencies": {
     "@consentedge/schema": "workspace:*",
@@ -23,9 +23,12 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@consentedge/cli": "workspace:*",
+    "@playwright/test": "catalog:",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "esbuild": "catalog:",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"
   }
