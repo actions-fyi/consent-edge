@@ -1,65 +1,47 @@
 /**
- * The scheduled run: everything the SDK does in the background, in one call from the Worker's
- * `scheduled` handler.
+ * The SDK's background work in one call, for the Worker's `scheduled` handler.
  */
-import type { Context } from "./context.ts";
-import { purposesWithoutDeletion, storesWithoutErase } from "./coverage.ts";
-import { MissingCallbackError } from "./errors.ts";
-import { loadSnapshot } from "./state/snapshot.ts";
+import { processDeletions, type DeletionRun } from "./deletions.ts";
+import type { Instance } from "./instance.ts";
 import { processRequests } from "./requests.ts";
 import { sweepRetention, type RetentionRun } from "./retention.ts";
 import { sync, type SyncResult } from "./sync.ts";
 import { pruneSeen } from "./verify.ts";
 
-/** What one scheduled run did. */
+/** What one maintenance run did. */
 export interface MaintenanceRun {
   sync: SyncResult;
+  deletions: DeletionRun;
   requests: { completed: number; open: number };
   retention: RetentionRun;
 }
 
 /**
- * Runs the background work in order: sync with core (outbox, hash sync, manifest, deletions after
- * withdrawals), open data-subject requests, the retention sweep, a check of the declarations
- * against the registered callbacks, and housekeeping. Never throws:
- * each part reports its failures through `onError` and the others still run. Local work goes on
- * while core is unreachable.
+ * Runs the sync with core, the deletions owed after withdrawals, the open data-subject requests
+ * and the retention sweep. No part stops the others: a failure is reported through `onError`.
  */
-export async function runMaintenance(ctx: Context): Promise<MaintenanceRun> {
+export async function runMaintenance(inst: Instance): Promise<MaintenanceRun> {
   const run: MaintenanceRun = {
-    sync: await sync(ctx),
+    sync: await sync(inst),
+    deletions: { done: 0, superseded: 0, failed: 0 },
     requests: { completed: 0, open: 0 },
-    retention: { swept: [], failed: [], unhandled: [] },
+    retention: { swept: 0, failed: 0 },
   };
   try {
-    run.requests = await processRequests(ctx);
+    run.deletions = await processDeletions(inst);
   } catch (error) {
-    ctx.report("request", error);
+    inst.report("deletion", error);
   }
   try {
-    run.retention = await sweepRetention(ctx);
+    run.requests = await processRequests(inst);
   } catch (error) {
-    ctx.report("retention", error);
+    inst.report("request", error);
   }
+  run.retention = await sweepRetention(inst);
   try {
-    // What a withdrawal or an erasure request would find nothing registered for: said before it
-    // happens, at every run, not when a user's request fails.
-    const manifest = (await loadSnapshot(ctx)).manifest ?? ctx.generated.manifest;
-    const withoutDeletion = purposesWithoutDeletion(manifest, ctx.options.deletion);
-    if (withoutDeletion.length > 0) {
-      ctx.report("deletion", new MissingCallbackError("deletion", withoutDeletion));
-    }
-    const withoutErase = storesWithoutErase(manifest, ctx.options.stores);
-    if (withoutErase.length > 0) {
-      ctx.report("request", new MissingCallbackError("erase", withoutErase));
-    }
+    await pruneSeen(inst);
   } catch (error) {
-    ctx.report("sync", error);
-  }
-  try {
-    await pruneSeen(ctx);
-  } catch (error) {
-    ctx.report("sync", error);
+    inst.report("sync", error);
   }
   return run;
 }

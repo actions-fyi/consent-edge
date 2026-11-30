@@ -1,184 +1,227 @@
-import { toTimestamp, type EventInput } from "@consentedge/schema";
+import { env } from "cloudflare:test";
 import { expect, test } from "vitest";
-import { MissingCallbackError, type DeletionContext } from "../src/index.ts";
-import { ACME, ALICE, APP_BASE, BOB, harness, NEWSLETTER, SUMMARIES } from "./support/fixtures.ts";
+import { asParty, consentTo, RecordRefusedError, withdraw } from "../src/index.ts";
+import { seal } from "../src/labelled.ts";
+import { processDeletions } from "../src/deletions.ts";
+import { sync } from "../src/sync.ts";
+import { compose } from "./support/app.ts";
+import { DAY, org, person, world, type World } from "./support/harness.ts";
 
-function withdrawalAtCore(subject: string, purpose: string, at: number): EventInput {
+const USER = seal({ email: "a@example.test", locale: "en" }, ["account"]);
+
+async function seed(w: World, id: string): Promise<void> {
+  const { DB } = env;
+  await DB.batch([
+    DB.prepare(
+      "INSERT INTO users (id, email, created_at, digest_day, digest_since) VALUES (?, 'a@example.test', ?, 'mon', ?)",
+    ).bind(id, w.clock.now, w.clock.now),
+    DB.prepare("INSERT INTO drafts (user_id, subject_line, created_at) VALUES (?, 'x', 1)").bind(
+      id,
+    ),
+    DB.prepare(
+      "INSERT INTO page_views (user_id, path, seen_at) VALUES (?, '/', '2026-11-30T10:00:00.000Z')",
+    ).bind(id),
+  ]);
+  await env.CACHE.put(
+    `preview:${id}`,
+    JSON.stringify({ consentedge: 0, labels: ["newsletter"], body: { to: "a", subject: "b" } }),
+  );
+}
+
+async function newsletterData(id: string): Promise<Record<string, unknown>> {
+  const { DB, CACHE } = env;
   return {
-    v: 0,
-    type: "withdrawn",
-    subject,
-    actor: subject,
-    authority: ["consent.manage"],
-    purpose,
-    revision: 1,
-    occurredAt: toTimestamp(at),
-    origin: "core",
+    user: await DB.prepare("SELECT email, digest_day FROM users WHERE id = ?").bind(id).first(),
+    drafts: (await DB.prepare("SELECT 1 FROM drafts WHERE user_id = ?").bind(id).all()).results
+      .length,
+    views: (await DB.prepare("SELECT 1 FROM page_views WHERE user_id = ?").bind(id).all()).results
+      .length,
+    preview: (await CACHE.get(`preview:${id}`)) !== null,
   };
 }
 
-test("a withdrawal arriving from core switches the purpose off and triggers deletion", async () => {
-  const deleted: DeletionContext[] = [];
-  const h = await harness({ deletion: { [NEWSLETTER]: (context) => void deleted.push(context) } });
-  await h.ce.sync();
-  await h.ce.grant({ subject: ALICE, purpose: NEWSLETTER });
-  await h.ce.sync();
-  expect(await h.ce.entitled(ALICE, NEWSLETTER)).toBe(true);
+const KEPT = {
+  user: { email: "a@example.test", digest_day: "mon" },
+  drafts: 1,
+  views: 1,
+  preview: true,
+};
+const DELETED = {
+  user: { email: "a@example.test", digest_day: null },
+  drafts: 0,
+  views: 1,
+  preview: false,
+};
 
-  // The user withdraws in the user dashboard: core stores the event and pokes the app.
-  h.clock.advance(60 * 60 * 1000);
-  const withdrawn = await h.core.record(withdrawalAtCore(ALICE, NEWSLETTER, h.clock.now()));
-  const poke = await h.core.signedRequest("POST", `${APP_BASE}/webhooks`, {
-    v: 0,
-    id: "wh_1",
-    sentAt: toTimestamp(h.clock.now()),
-    type: "sync.poke",
-    subjects: [ALICE],
+test("a withdrawal counts at once, and the data labelled with the declaration is deleted", async () => {
+  const w = await world();
+  const id = w.user();
+  await seed(w, id);
+  await w.core.consent(person(id), ["newsletter", "performance-tracking"], {
+    at: w.clock.now - DAY,
   });
-  const response = await h.ce.handler({ basePath: "/consentedge" })(poke);
-  expect(response.status).toBe(204);
-
-  expect(await h.ce.decide(ALICE, NEWSLETTER)).toMatchObject({
+  // The middleware's state says "granted" throughout: it has not heard of the withdrawal.
+  const stale = await w.gate.header(w.core, person(id));
+  const { value } = await w.call({ session: { user: id }, consent: stale }, async () => {
+    const before = await consentTo("newsletter");
+    await withdraw(["newsletter"]);
+    return {
+      before,
+      after: await consentTo("newsletter"),
+      step: await compose(USER, { title: "x" }),
+    };
+  });
+  expect(value.before.entitled).toBe(true);
+  expect(value.after).toEqual({
+    declaration: "newsletter",
     entitled: false,
     reason: "consent_withdrawn",
   });
-  expect(deleted).toEqual([
-    {
-      subject: ALICE,
-      purpose: NEWSLETTER,
-      reason: "withdrawn",
-      event: withdrawn.id,
-      // Only the data stored for this purpose alone is named for deletion.
-      exclusive: [{ store: "d1:newsletter", subjectKey: "user_id", items: ["contact.email"] }],
-      shared: [{ store: "d1:profile", subjectKey: "user_id", items: ["contact.email"] }],
-    },
-  ]);
+  expect(value.step).toMatchObject({ reason: "consent_withdrawn" });
+  // Deleted after the response: the newsletter's data, nothing of the other declarations.
+  expect(await newsletterData(id)).toEqual(DELETED);
 
-  // The deletion is carried out once.
-  await h.ce.scheduled();
-  expect(deleted).toHaveLength(1);
+  // A later request with the middleware's old state is refused as well.
+  const later = await w.call({ session: { user: id }, consent: stale }, async () => ({
+    newsletter: await consentTo("newsletter"),
+    tracking: await consentTo("performance-tracking"),
+  }));
+  expect(later.value.newsletter.reason).toBe("consent_withdrawn");
+  expect(later.value.tracking.entitled).toBe(true);
+
+  // The party consents again on the middleware's page: its newer consent decides.
+  w.clock.now += 60_000;
+  await w.core.consent(person(id), ["newsletter", "performance-tracking"]);
+  const again = await w.call(
+    { session: { user: id }, consent: await w.gate.header(w.core, person(id)) },
+    () => consentTo("newsletter"),
+  );
+  expect(again.value.entitled).toBe(true);
 });
 
-test("a withdrawal found by the scheduled sync has the same effect", async () => {
-  const deleted: string[] = [];
-  const h = await harness({
-    deletion: { [NEWSLETTER]: ({ subject }) => void deleted.push(subject) },
+test("a withdrawal that arrives from core deletes the same data", async () => {
+  const w = await world();
+  const [withdrawn, untouched] = [w.user(), w.user()];
+  await seed(w, withdrawn);
+  await seed(w, untouched);
+  await w.core.consent(person(withdrawn), ["newsletter"], { at: w.clock.now - DAY });
+  await w.core.consent(person(untouched), ["newsletter"], { at: w.clock.now - DAY });
+  await sync(w.inst);
+  expect(await newsletterData(withdrawn)).toEqual(KEPT);
+
+  await w.core.withdrawal(person(withdrawn), ["newsletter"]);
+  const run = await sync(w.inst);
+  expect(run.deletions).toEqual({ done: 1, superseded: 0, failed: 0 });
+  expect(await newsletterData(withdrawn)).toEqual(DELETED);
+  expect(await newsletterData(untouched)).toEqual(KEPT);
+  // Carried out once.
+  expect(await processDeletions(w.inst)).toEqual({ done: 0, superseded: 0, failed: 0 });
+});
+
+test("a withdrawal that a later consent superseded deletes nothing", async () => {
+  const w = await world();
+  const id = w.user();
+  await seed(w, id);
+  await w.core.consent(person(id), ["newsletter"], { at: w.clock.now - 2 * DAY });
+  await w.core.withdrawal(person(id), ["newsletter"], w.clock.now - DAY);
+  await w.core.consent(person(id), ["newsletter"]);
+  const run = await sync(w.inst);
+  expect(run.received).toBe(3);
+  expect(run.deletions).toEqual({ done: 0, superseded: 0, failed: 0 });
+  expect(await newsletterData(id)).toEqual(KEPT);
+});
+
+test("a deletion that fails stays owed and is tried again", async () => {
+  const w = await world();
+  const id = w.user();
+  await seed(w, id);
+  await w.core.consent(person(id), ["newsletter"], { at: w.clock.now - DAY });
+  await w.core.withdrawal(person(id), ["newsletter"]);
+  await env.DB.prepare("ALTER TABLE drafts RENAME TO drafts_away").run();
+  try {
+    const run = await sync(w.inst);
+    expect(run.deletions).toEqual({ done: 0, superseded: 0, failed: 1 });
+    expect(w.errors.some((failure) => failure.area === "deletion")).toBe(true);
+  } finally {
+    await env.DB.prepare("ALTER TABLE drafts_away RENAME TO drafts").run();
+  }
+  expect(await processDeletions(w.inst)).toEqual({ done: 1, superseded: 0, failed: 0 });
+  expect(await newsletterData(id)).toEqual(DELETED);
+});
+
+test("who may withdraw what", async () => {
+  const w = await world({ assumeBuildInForce: true });
+  const id = w.user();
+  const refusal = async (
+    session: Parameters<World["call"]>[0]["session"],
+    declarations: Parameters<typeof withdraw>[0],
+  ): Promise<string> => {
+    try {
+      await w.call({ session: session ?? null }, () => withdraw(declarations));
+      return "recorded";
+    } catch (error) {
+      if (!(error instanceof RecordRefusedError)) throw error;
+      return error.code;
+    }
+  };
+  expect(await refusal(null, ["newsletter"])).toBe("no_party");
+  expect(await refusal({ user: id }, ["account"])).toBe("not_optional");
+  // A person does not decide about an organisation's data, nor the reverse.
+  expect(await refusal({ user: id }, ["team-directory"])).toBe("wrong_party_kind");
+  expect(
+    await refusal({ user: id, organisation: "acme", authority: ["consent.manage"] }, [
+      "newsletter",
+    ]),
+  ).toBe("wrong_party_kind");
+  // A member who is not an authorised representative changes nothing.
+  expect(await refusal({ user: id, organisation: "acme" }, ["team-directory"])).toBe(
+    "missing_authority",
+  );
+  expect(
+    await refusal({ user: id, organisation: "acme", authority: ["data.request"] }, [
+      "team-directory",
+    ]),
+  ).toBe("missing_authority");
+  expect(
+    await refusal({ user: id, organisation: "acme", authority: ["consent.manage"] }, [
+      "team-directory",
+    ]),
+  ).toBe("recorded");
+  expect(await refusal({ user: id }, ["newsletter", "performance-tracking"])).toBe("recorded");
+  expect(w.core.eventsOf(org("acme")).at(-1)).toMatchObject({
+    type: "withdrawn",
+    subject: org("acme"),
+    actor: person(id),
+    declarations: ["team-directory"],
   });
-  await h.ce.sync();
-  await h.ce.grant({ subject: BOB, purpose: NEWSLETTER });
-  await h.ce.sync();
-  h.clock.advance(60 * 60 * 1000);
-  await h.core.record(withdrawalAtCore(BOB, NEWSLETTER, h.clock.now()));
-
-  const run = await h.ce.scheduled();
-  expect(run.sync).toMatchObject({ ok: true, received: 1 });
-  expect(run.sync.deletions).toMatchObject({ done: 1, failed: 0 });
-  expect(await h.ce.entitled(BOB, NEWSLETTER)).toBe(false);
-  expect(deleted).toEqual([BOB]);
 });
 
-test("a withdrawal in the app is effective at once and deletes before returning", async () => {
-  const deleted: string[] = [];
-  const h = await harness({
-    deletion: { [NEWSLETTER]: ({ purpose }) => void deleted.push(purpose) },
-  });
-  await h.ce.sync();
-  h.core.reachable = false;
-  await h.ce.grant({ subject: ALICE, purpose: NEWSLETTER });
-  h.clock.advance(1000);
-  await h.ce.withdraw({ subject: ALICE, purpose: NEWSLETTER });
-  expect(deleted).toEqual([NEWSLETTER]);
-  expect(await h.ce.entitled(ALICE, NEWSLETTER)).toBe(false);
+test("an anonymous visitor withdraws without an actor", async () => {
+  const w = await world();
+  const device = `device:${w.user()}`;
+  await w.core.consent(device, ["newsletter"]);
+  const { value } = await w.call({ consent: await w.gate.header(w.core, device) }, () =>
+    withdraw(["newsletter"]),
+  );
+  expect(value).not.toHaveProperty("actor");
+  expect(value).not.toHaveProperty("authority");
+  expect(w.core.events.has(value.id)).toBe(true);
 });
 
-test("a failing deletion callback is retried until it succeeds", async () => {
-  let fail = true;
-  let calls = 0;
-  const h = await harness({
-    deletion: {
-      [NEWSLETTER]: () => {
-        calls++;
-        if (fail) throw new Error("store unavailable");
-      },
-    },
-  });
-  await h.ce.sync();
-  await h.ce.grant({ subject: ALICE, purpose: NEWSLETTER });
-  h.clock.advance(1000);
-  // The withdrawal stands although the deletion failed.
-  await h.ce.withdraw({ subject: ALICE, purpose: NEWSLETTER });
-  expect(await h.ce.entitled(ALICE, NEWSLETTER)).toBe(false);
-  expect(calls).toBe(1);
-  expect(h.errors.map((failure) => failure.area)).toEqual(["deletion"]);
-
-  expect(await h.ce.processDeletions()).toMatchObject({ done: 0, failed: 1 });
-  fail = false;
-  expect(await h.ce.processDeletions()).toMatchObject({ done: 1, failed: 0 });
-  expect(await h.ce.processDeletions()).toMatchObject({ done: 0, failed: 0 });
-  expect(calls).toBe(3);
-});
-
-test("a deferred deletion is dropped when the subject grants again in the meantime", async () => {
-  const deleted: string[] = [];
-  const h = await harness({
-    deletion: { [NEWSLETTER]: ({ purpose }) => void deleted.push(purpose) },
-  });
-  await h.ce.sync();
-  await h.ce.grant({ subject: ALICE, purpose: NEWSLETTER });
-  h.clock.advance(1000);
-  await h.ce.withdraw({ subject: ALICE, purpose: NEWSLETTER, deferDeletion: true });
-  // Beyond the skew window, a new grant counts again (protocol §6).
-  h.clock.advance(10 * 60 * 1000);
-  await h.ce.grant({ subject: ALICE, purpose: NEWSLETTER });
-  expect(await h.ce.entitled(ALICE, NEWSLETTER)).toBe(true);
-  expect(await h.ce.processDeletions()).toMatchObject({ done: 0, superseded: 1 });
-  expect(deleted).toEqual([]);
-});
-
-test("a withdrawal for a purpose that keeps data and has no deletion callback stays owed and is reported", async () => {
-  const h = await harness();
-  await h.ce.sync();
-  await h.ce.grant({ subject: ACME, actor: ALICE, purpose: SUMMARIES });
-  h.clock.advance(1000);
-  await h.ce.withdraw({ subject: ACME, actor: ALICE, purpose: SUMMARIES, deferDeletion: true });
-  // `d1:summaries` keeps `repo.summary` for this purpose alone and nothing can delete it: the
-  // order is not closed as if it were done.
-  expect(await h.ce.processDeletions()).toMatchObject({
-    unhandled: 1,
-    withoutCallback: 0,
-    done: 0,
-  });
-  expect(h.errors).toHaveLength(1);
-  expect(h.errors[0]).toMatchObject({ area: "deletion" });
-  expect(h.errors[0]?.error).toBeInstanceOf(MissingCallbackError);
-  expect(h.errors[0]?.error).toMatchObject({ callback: "deletion", names: [SUMMARIES] });
-  expect(await h.ce.processDeletions()).toMatchObject({ unhandled: 1 });
-
-  // Once the app registers the callback, the deletion is carried out.
-  const deleted: string[] = [];
-  const fixed = h.another({
-    deletion: { [SUMMARIES]: ({ subject }) => void deleted.push(subject) },
-  });
-  expect(await fixed.processDeletions()).toMatchObject({ done: 1 });
-  expect(deleted).toEqual([ACME]);
-});
-
-test("a purpose that keeps nothing for itself alone needs no deletion callback", async () => {
-  const h = await harness();
-  await h.ce.sync();
-  await h.ce.object({ subject: ALICE, purpose: "example/analytics", deferDeletion: true });
-  expect(await h.ce.processDeletions()).toMatchObject({ withoutCallback: 1, done: 0 });
-  expect(await h.ce.processDeletions()).toMatchObject({ withoutCallback: 0 });
-  expect(h.errors).toEqual([]);
-});
-
-test("an objection ends a legitimate-interest purpose and triggers its deletion", async () => {
-  const reasons: string[] = [];
-  const purpose = "example/analytics";
-  const h = await harness({ deletion: { [purpose]: ({ reason }) => void reasons.push(reason) } });
-  await h.ce.sync();
-  expect(await h.ce.entitled(ALICE, purpose)).toBe(true);
-  await h.ce.object({ subject: ALICE, purpose });
-  expect(await h.ce.decide(ALICE, purpose)).toMatchObject({ entitled: false, reason: "objected" });
-  expect(reasons).toEqual(["objected"]);
+test("background work runs for a party with asParty, under the same rules", async () => {
+  const w = await world();
+  const [yes, no] = [w.user(), w.user()];
+  await w.core.consent(person(yes), ["newsletter"]);
+  await sync(w.inst);
+  const results = await w.background(async () => ({
+    yes: await asParty({ user: yes }, () => compose(USER, { title: "May" })),
+    no: await asParty({ user: no }, () => compose(USER, { title: "May" })),
+    bySubject: await asParty(person(yes), () => consentTo("newsletter")),
+    // Without a party an optional declaration never runs.
+    nobody: await compose(USER, { title: "May" }),
+  }));
+  expect(results.yes).toHaveProperty("labels", ["account", "newsletter"]);
+  expect(results.no).toMatchObject({ reason: "consent_missing" });
+  expect(results.bySubject.entitled).toBe(true);
+  expect(results.nobody).toMatchObject({ reason: "consent_missing" });
 });

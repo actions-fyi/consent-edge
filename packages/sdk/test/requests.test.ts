@@ -1,273 +1,213 @@
-import { toTimestamp } from "@consentedge/schema";
+import { env } from "cloudflare:test";
 import { expect, test } from "vitest";
-import { MAX_REQUEST_ATTEMPTS, type EraseScope, type ExportBundle } from "../src/index.ts";
-import {
-  ALICE,
-  APP_BASE,
-  ERASES_NOTHING,
-  harness,
-  NEWSLETTER,
-  type Harness,
-} from "./support/fixtures.ts";
+import { toTimestamp } from "@consentedge/schema";
+import { MAX_REQUEST_ATTEMPTS, type ExportBundle } from "../src/index.ts";
+import { processRequests } from "../src/requests.ts";
+import { sync } from "../src/sync.ts";
+import { DAY, org, person, SITE_ORIGIN, world, type World } from "./support/harness.ts";
 
-const BASE = { basePath: "/consentedge" };
+const BASE = `${SITE_ORIGIN}/consentedge`;
 
-function deadline(h: Harness): string {
-  return toTimestamp(h.clock.now() + 30 * 24 * 60 * 60 * 1000);
+async function seed(w: World, id: string): Promise<void> {
+  const { DB, CACHE, FILES } = env;
+  await DB.batch([
+    DB.prepare(
+      "INSERT INTO users (id, email, locale, created_at, digest_day, digest_since) VALUES (?, ?, 'en', ?, 'mon', ?)",
+    ).bind(id, `${id}@example.test`, w.clock.now, w.clock.now),
+    DB.prepare(
+      "INSERT INTO drafts (user_id, subject_line, created_at) VALUES (?, 'New: May', ?)",
+    ).bind(id, Math.floor(w.clock.now / 1000)),
+    DB.prepare("INSERT INTO page_views (user_id, path, seen_at) VALUES (?, '/pricing', ?)").bind(
+      id,
+      toTimestamp(w.clock.now),
+    ),
+  ]);
+  const envelope = (labels: string[], body: unknown): string =>
+    JSON.stringify({ consentedge: 0, labels, body });
+  await CACHE.put(`preview:${id}`, envelope(["newsletter"], { to: "a", subject: "b" }));
+  await CACHE.put(`preview:${id}:latest`, envelope(["newsletter"], { to: "c", subject: "d" }));
+  await FILES.put(`avatar/${id}`, "png", { customMetadata: { "consentedge-labels": "account" } });
+  await FILES.put(`avatar/${id}:small`, "png", {
+    customMetadata: { "consentedge-labels": "account" },
+  });
 }
 
-/** An app table with real rows, to export from and erase in. */
-async function appTable(h: Harness): Promise<string> {
-  const table = `${h.prefix}app_newsletter`;
-  await h.db.exec(`CREATE TABLE ${table} (user_id TEXT, email TEXT)`);
-  await h.db.batch([
-    h.db.prepare(`INSERT INTO ${table} VALUES (?, ?)`).bind(ALICE, "kept-out-of-records"),
-    h.db.prepare(`INSERT INTO ${table} VALUES (?, ?)`).bind("person:example/bob", "other"),
-  ]);
-  return table;
+async function holds(id: string): Promise<Record<string, unknown>> {
+  const { DB, CACHE, FILES } = env;
+  return {
+    user: await DB.prepare("SELECT email, digest_day, digest_since FROM users WHERE id = ?")
+      .bind(id)
+      .first(),
+    drafts: (await DB.prepare("SELECT 1 FROM drafts WHERE user_id = ?").bind(id).all()).results
+      .length,
+    views: (await DB.prepare("SELECT 1 FROM page_views WHERE user_id = ?").bind(id).all()).results
+      .length,
+    previews: (await CACHE.list({ prefix: `preview:${id}` })).keys.length,
+    avatars: (await FILES.list({ prefix: `avatar/${id}` })).objects.length,
+  };
 }
 
-test("POST /export gathers every store's data and reports a download link", async () => {
-  const bundles: ExportBundle[] = [];
-  let table = "";
-  const h = await harness({
-    stores: {
-      "d1:newsletter": {
-        export: async ({ subject }) =>
-          (await h.db.prepare(`SELECT email FROM ${table} WHERE user_id = ?`).bind(subject).all())
-            .results,
-      },
-      "d1:profile": { export: () => Promise.resolve({ name: "A." }) },
-      "d1:summaries": {},
-    },
-    deliverExport: (bundle) => {
-      bundles.push(bundle);
-      return Promise.resolve({
-        url: "https://files.test/exports/req_1",
-        expiresAt: toTimestamp(h.clock.now() + 3600_000),
-      });
-    },
-  });
-  table = await appTable(h);
-  await h.ce.sync();
-  const granted = await h.ce.grant({ subject: ALICE, purpose: NEWSLETTER });
-  const handle = h.ce.handler(BASE);
+function incoming(w: World, id: string, request: string, rest: Record<string, unknown> = {}) {
+  return { request, subject: person(id), deadline: toTimestamp(w.clock.now + 30 * DAY), ...rest };
+}
 
-  const body = { request: "req_1", subject: ALICE, deadline: deadline(h) };
-  const accepted = await handle(await h.core.signedRequest("POST", `${APP_BASE}/export`, body));
-  expect(accepted.status).toBe(202);
-  expect(await accepted.json()).toEqual({ id: "req_1" });
-
-  expect(bundles).toEqual([
-    {
-      request: "req_1",
-      subject: ALICE,
-      generatedAt: toTimestamp(h.clock.now()),
-      records: [granted],
-      stores: {
-        "d1:newsletter": [{ email: "kept-out-of-records" }],
-        "d1:profile": { name: "A." },
-      },
-    },
-  ]);
-
-  const status = await handle(await h.core.signedRequest("GET", `${APP_BASE}/requests/req_1`));
-  expect(status.status).toBe(200);
-  expect(await status.json()).toEqual({
-    id: "req_1",
-    kind: "export",
-    status: "completed",
-    completedAt: toTimestamp(h.clock.now()),
-    download: {
-      url: "https://files.test/exports/req_1",
-      expiresAt: toTimestamp(h.clock.now() + 3600_000),
-    },
-  });
-
-  // Core repeating the call does not run the export again.
-  const repeat = await handle(await h.core.signedRequest("POST", `${APP_BASE}/export`, body));
-  expect(repeat.status).toBe(202);
-  expect(bundles).toHaveLength(1);
-});
-
-test("POST /erase erases the subject's data in every store", async () => {
-  const scopes: [string, EraseScope][] = [];
-  let table = "";
-  const h = await harness({
-    stores: {
-      "d1:newsletter": {
-        erase: async (scope) => {
-          scopes.push(["d1:newsletter", scope]);
-          await h.db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).bind(scope.subject).run();
-        },
-      },
-      "d1:profile": { erase: (scope) => Promise.resolve(void scopes.push(["d1:profile", scope])) },
-      "d1:summaries": ERASES_NOTHING,
-    },
-  });
-  table = await appTable(h);
-  await h.ce.sync();
-  await h.ce.grant({ subject: ALICE, purpose: NEWSLETTER });
-  const handle = h.ce.handler(BASE);
-
-  const response = await handle(
-    await h.core.signedRequest("POST", `${APP_BASE}/erase`, {
-      request: "req_2",
-      subject: ALICE,
-      deadline: deadline(h),
-    }),
+test("an erasure removes everything the stores hold about the subject, and nothing else", async () => {
+  const w = await world();
+  const [gone, stays] = [w.user(), w.user()];
+  await seed(w, gone);
+  await seed(w, stays);
+  const request = `req_${gone}`;
+  const response = await w.send(
+    await w.core.signedRequest("POST", `${BASE}/erase`, incoming(w, gone, request)),
   );
   expect(response.status).toBe(202);
-  expect(scopes).toEqual([
-    ["d1:newsletter", { subject: ALICE }],
-    ["d1:profile", { subject: ALICE }],
-  ]);
-  const { results } = await h.db.prepare(`SELECT user_id FROM ${table}`).all();
-  expect(results).toEqual([{ user_id: "person:example/bob" }]);
+  expect(await response.json()).toEqual({ id: request });
+  expect(await holds(gone)).toEqual({ user: null, drafts: 0, views: 0, previews: 0, avatars: 0 });
+  expect(await holds(stays)).toMatchObject({ drafts: 1, views: 1, previews: 2, avatars: 2 });
 
-  const status = await handle(await h.core.signedRequest("GET", `${APP_BASE}/requests/req_2`));
-  expect(await status.json()).toMatchObject({ id: "req_2", kind: "erasure", status: "completed" });
-  // The consent records themselves are evidence and are kept.
-  expect(await h.ce.events(ALICE)).toHaveLength(1);
+  const status = await w.send(await w.core.signedRequest("GET", `${BASE}/requests/${request}`));
+  expect(await status.json()).toEqual({
+    id: request,
+    kind: "erasure",
+    status: "completed",
+    completedAt: toTimestamp(w.clock.now),
+  });
+  expect(w.core.statusReports.get(request)).toMatchObject([{ status: "completed" }]);
+
+  // The same request again changes nothing; the same ID for something else is a conflict.
+  const again = await w.send(
+    await w.core.signedRequest("POST", `${BASE}/erase`, incoming(w, gone, request)),
+  );
+  expect(again.status).toBe(202);
+  const conflict = await w.send(
+    await w.core.signedRequest("POST", `${BASE}/export`, incoming(w, gone, request)),
+  );
+  expect(conflict.status).toBe(409);
+  const unknown = await w.send(await w.core.signedRequest("GET", `${BASE}/requests/req_none`));
+  expect(unknown.status).toBe(404);
 });
 
-test("erasing one purpose touches only the items stored for that purpose alone", async () => {
-  const scopes: [string, EraseScope][] = [];
-  const record = (store: string) => (scope: EraseScope) =>
-    Promise.resolve(void scopes.push([store, scope]));
-  const h = await harness({
-    stores: {
-      "d1:newsletter": { erase: record("d1:newsletter") },
-      // `contact.email` in the profile is also kept for the account: not erased.
-      "d1:profile": { erase: record("d1:profile") },
-      "d1:summaries": { erase: record("d1:summaries") },
-    },
+test("an erasure with a declaration removes only the data labelled with it", async () => {
+  const w = await world();
+  const id = w.user();
+  await seed(w, id);
+  const response = await w.send(
+    await w.core.signedRequest(
+      "POST",
+      `${BASE}/erase`,
+      incoming(w, id, `req_${id}`, { declaration: "newsletter" }),
+    ),
+  );
+  expect(response.status).toBe(202);
+  expect(await holds(id)).toEqual({
+    // The row stays, because its subject column belongs to `account`; the newsletter's columns
+    // are emptied.
+    user: { email: `${id}@example.test`, digest_day: null, digest_since: null },
+    // These rows exist only for the newsletter.
+    drafts: 0,
+    previews: 0,
+    views: 1,
+    avatars: 2,
   });
-  await h.ce.sync();
-  await h.ce.handler(BASE)(
-    await h.core.signedRequest("POST", `${APP_BASE}/erase`, {
-      request: "req_3",
-      subject: ALICE,
-      purpose: NEWSLETTER,
-      deadline: deadline(h),
+});
+
+test("an erasure for an organisation removes the organisation's rows", async () => {
+  const w = await world();
+  const name = `org${w.user()}`;
+  await env.DB.prepare("INSERT INTO team_members (org_id, member) VALUES (?, 'm1'), (?, 'm2')")
+    .bind(name, name)
+    .run();
+  await w.send(
+    await w.core.signedRequest("POST", `${BASE}/erase`, {
+      request: `req_${name}`,
+      subject: org(name),
+      deadline: toTimestamp(w.clock.now + DAY),
     }),
   );
-  expect(scopes).toEqual([
-    ["d1:newsletter", { subject: ALICE, purpose: NEWSLETTER, items: ["contact.email"] }],
-  ]);
+  const left = await env.DB.prepare("SELECT 1 FROM team_members WHERE org_id = ?").bind(name).all();
+  expect(left.results).toEqual([]);
 });
 
-test("the endpoints require core's signature", async () => {
-  const erased: string[] = [];
-  const h = await harness({
-    stores: {
-      "d1:newsletter": { erase: ({ subject }) => Promise.resolve(void erased.push(subject)) },
-      "d1:profile": ERASES_NOTHING,
-      "d1:summaries": ERASES_NOTHING,
+test("an export gathers the stores and the records and hands them to the app", async () => {
+  const bundles: ExportBundle[] = [];
+  const w = await world({
+    deliverExport: async (bundle) => {
+      bundles.push(bundle);
+      return {
+        url: "https://files.example.test/export.json",
+        expiresAt: "2026-12-07T10:00:00.000Z",
+      };
     },
   });
-  await h.ce.sync();
-  const handle = h.ce.handler(BASE);
-  const body = { request: "req_4", subject: ALICE, deadline: deadline(h) };
-
-  const unsigned = await h.core.signedRequest("POST", `${APP_BASE}/erase`, body, {
-    omitSignature: true,
-  });
-  expect((await handle(unsigned)).status).toBe(401);
-  const tampered = await h.core.signedRequest("POST", `${APP_BASE}/erase`, body, {
-    sentBody: JSON.stringify({ ...body, subject: "person:example/bob" }),
-  });
-  expect((await handle(tampered)).status).toBe(401);
-  const plainStatus = new Request(`${APP_BASE}/requests/req_4`, {
-    headers: { "Consentedge-Protocol": "0" },
-  });
-  expect((await handle(plainStatus)).status).toBe(401);
-  expect(erased).toEqual([]);
-
-  // Signed, but not a valid body, or for a subject of another app.
-  const invalid = await h.core.signedRequest("POST", `${APP_BASE}/erase`, { subject: ALICE });
-  expect((await handle(invalid)).status).toBe(400);
-  const foreign = await h.core.signedRequest("POST", `${APP_BASE}/erase`, {
-    ...body,
-    subject: "person:other/alice",
-  });
-  expect((await handle(foreign)).status).toBe(403);
-  // An ID that is in use for something else is a conflict.
-  await handle(await h.core.signedRequest("POST", `${APP_BASE}/erase`, body));
-  const reused = await h.core.signedRequest("POST", `${APP_BASE}/export`, body);
-  expect((await handle(reused)).status).toBe(409);
-  // Unknown requests and paths.
-  const unknown = await h.core.signedRequest("GET", `${APP_BASE}/requests/nope`);
-  expect((await handle(unknown)).status).toBe(404);
-  expect((await handle(new Request(`${APP_BASE}/other`))).status).toBe(404);
-  expect((await handle(new Request("https://app.test/elsewhere/export"))).status).toBe(404);
-  expect(erased).toEqual([ALICE]);
-});
-
-test("a failing request is retried by the scheduled run and fails for good after the limit", async () => {
-  let fail = true;
-  const h = await harness({
+  const id = w.user();
+  await seed(w, id);
+  await w.core.consent(person(id), ["newsletter"]);
+  await sync(w.inst);
+  const request = `req_${id}`;
+  const response = await w.send(
+    await w.core.signedRequest("POST", `${BASE}/export`, incoming(w, id, request)),
+  );
+  expect(response.status).toBe(202);
+  expect(bundles).toHaveLength(1);
+  expect(bundles[0]).toMatchObject({
+    request,
+    subject: person(id),
+    generatedAt: toTimestamp(w.clock.now),
+    records: [{ type: "consent", granted: ["newsletter"] }],
     stores: {
-      "d1:newsletter": {
-        erase: () => (fail ? Promise.reject(new Error("down")) : Promise.resolve()),
+      "d1:DB.users": [{ id, email: `${id}@example.test`, digest_day: "mon" }],
+      "d1:DB.drafts": [{ user_id: id, subject_line: "New: May" }],
+      "d1:DB.page_views": [{ path: "/pricing" }],
+      "d1:DB.team_members": [],
+      "kv:CACHE/edition:": {},
+      "kv:CACHE/preview:": {
+        [id]: { to: "a", subject: "b" },
+        [`${id}:latest`]: { to: "c", subject: "d" },
       },
-      "d1:profile": ERASES_NOTHING,
-      "d1:summaries": ERASES_NOTHING,
+      "r2:FILES/avatar/": [
+        { key: id, size: 3 },
+        { key: `${id}:small`, size: 3 },
+      ],
+      "queue:JOBS": [],
     },
   });
-  await h.ce.sync();
-  const handle = h.ce.handler(BASE);
-  const status = async (id: string): Promise<unknown> =>
-    (
-      (await (
-        await handle(await h.core.signedRequest("GET", `${APP_BASE}/requests/${id}`))
-      ).json()) as { status: string }
-    ).status;
-
-  const body = { request: "req_5", subject: ALICE, deadline: deadline(h) };
-  expect((await handle(await h.core.signedRequest("POST", `${APP_BASE}/erase`, body))).status).toBe(
-    202,
-  );
-  expect(await status("req_5")).toBe("pending");
-  expect(h.errors.map((failure) => failure.area)).toEqual(["request"]);
-
-  fail = false;
-  expect(await h.ce.processRequests()).toEqual({ completed: 1, open: 0 });
-  expect(await status("req_5")).toBe("completed");
-
-  // Without a way to deliver an export, the request cannot complete.
-  await handle(
-    await h.core.signedRequest("POST", `${APP_BASE}/export`, { ...body, request: "req_6" }),
-  );
-  for (let attempt = 1; attempt < MAX_REQUEST_ATTEMPTS; attempt++) await h.ce.processRequests();
-  expect(await status("req_6")).toBe("failed");
+  const status = await w.send(await w.core.signedRequest("GET", `${BASE}/requests/${request}`));
+  expect(await status.json()).toMatchObject({
+    kind: "export",
+    status: "completed",
+    download: { url: "https://files.example.test/export.json" },
+  });
+  // Nothing was removed.
+  expect(await holds(id)).toMatchObject({ drafts: 1, previews: 2 });
 });
 
-test("a request announced by webhook is fulfilled by the scheduled run", async () => {
-  const erased: string[] = [];
-  const h = await harness({
-    stores: {
-      "d1:newsletter": { erase: ({ subject }) => Promise.resolve(void erased.push(subject)) },
-      "d1:profile": ERASES_NOTHING,
-      "d1:summaries": ERASES_NOTHING,
-    },
-  });
-  await h.ce.sync();
-  const handle = h.ce.handler(BASE);
-  await handle(
-    await h.core.signedRequest("POST", `${APP_BASE}/webhooks`, {
-      v: 0,
-      id: "wh_r",
-      sentAt: toTimestamp(h.clock.now()),
-      type: "request.created",
-      request: "req_7",
-      kind: "erasure",
-      subject: ALICE,
-      deadline: deadline(h),
+test("a request that keeps failing is marked failed, and core is told", async () => {
+  // No `deliverExport`: an export cannot be fulfilled.
+  const w = await world();
+  const id = w.user();
+  const request = `req_${id}`;
+  await w.send(await w.core.signedRequest("POST", `${BASE}/export`, incoming(w, id, request)));
+  for (let attempt = 1; attempt < MAX_REQUEST_ATTEMPTS; attempt++) {
+    expect(await processRequests(w.inst)).toMatchObject({ completed: 0 });
+  }
+  const status = await w.send(await w.core.signedRequest("GET", `${BASE}/requests/${request}`));
+  expect(await status.json()).toMatchObject({ status: "failed" });
+  expect(w.core.statusReports.get(request)?.at(-1)).toMatchObject({ status: "failed" });
+  expect(w.errors.some((failure) => failure.area === "request")).toBe(true);
+});
+
+test("a request about another app's party is refused", async () => {
+  const w = await world();
+  const foreign = await w.send(
+    await w.core.signedRequest("POST", `${BASE}/erase`, {
+      request: "req_foreign",
+      subject: "person:other/123",
+      deadline: toTimestamp(w.clock.now + DAY),
     }),
   );
-  expect(erased).toEqual([]);
-  const run = await h.ce.scheduled();
-  expect(run.requests).toEqual({ completed: 1, open: 0 });
-  expect(erased).toEqual([ALICE]);
+  expect(foreign.status).toBe(403);
+  const malformed = await w.send(
+    await w.core.signedRequest("POST", `${BASE}/erase`, { request: "req_x", subject: "nobody" }),
+  );
+  expect(malformed.status).toBe(400);
 });

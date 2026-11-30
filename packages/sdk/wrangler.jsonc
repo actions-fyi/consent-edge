@@ -1,10 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test harness only: the SDK is a library. This gives the tests a real local D1 database in
-  // workerd and gives the type check the Workers runtime types.
+  // Test harness only: the SDK is a library. This gives the tests real local bindings in workerd
+  // (D1, KV, R2, a queue) and gives the type check the Workers runtime types.
   "name": "consentedge-sdk-test",
   "main": "test/support/worker.ts",
   "compatibility_date": "2026-11-01",
+  // The SDK carries the party of a request in an AsyncLocalStorage (`node:async_hooks`).
+  "compatibility_flags": ["nodejs_compat"],
   "d1_databases": [
     {
       "binding": "DB",
@@ -12,4 +14,12 @@
       "database_id": "00000000-0000-0000-0000-000000000000",
     },
   ],
+  "kv_namespaces": [{ "binding": "CACHE", "id": "00000000000000000000000000000000" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "consentedge-sdk-test" }],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "consentedge-sdk-test" }],
+    "consumers": [
+      { "queue": "consentedge-sdk-test", "max_batch_size": 10, "max_batch_timeout": 1 },
+    ],
+  },
 }

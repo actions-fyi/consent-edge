@@ -11,28 +11,16 @@ type Migration = (t: Tables) => string[];
 
 const MIGRATIONS: readonly Migration[] = [
   (t) => [
-    // The app's copy of the events (protocol §6). `body` is the stored event as JSON.
+    // The app's copy of its parties' events (protocol §7). `body` is the stored event as JSON.
     `CREATE TABLE IF NOT EXISTS ${t.events} (
       id TEXT PRIMARY KEY,
       subject TEXT NOT NULL,
       type TEXT NOT NULL,
-      purpose TEXT,
-      document TEXT,
       occurred_at TEXT NOT NULL,
       body TEXT NOT NULL
     )`,
-    `CREATE INDEX IF NOT EXISTS ${t.events}_subject ON ${t.events} (subject, type, purpose)`,
-    // Current state per subject and purpose. `granted` rows carry the revision they are for.
-    `CREATE TABLE IF NOT EXISTS ${t.grants} (
-      subject TEXT NOT NULL,
-      purpose TEXT NOT NULL,
-      state TEXT NOT NULL,
-      revision INTEGER NOT NULL,
-      event TEXT NOT NULL,
-      occurred_at TEXT NOT NULL,
-      PRIMARY KEY (subject, purpose)
-    )`,
-    // Sync digests (protocol §7): per subject and per bucket.
+    `CREATE INDEX IF NOT EXISTS ${t.events}_subject ON ${t.events} (subject, occurred_at)`,
+    // Sync digests (protocol §9): per subject and per bucket.
     `CREATE TABLE IF NOT EXISTS ${t.digests} (
       subject TEXT PRIMARY KEY,
       bucket INTEGER NOT NULL,
@@ -49,45 +37,34 @@ const MIGRATIONS: readonly Migration[] = [
       status TEXT NOT NULL DEFAULT 'pending',
       reason TEXT,
       attempts INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      retry_at TEXT
     )`,
     `CREATE INDEX IF NOT EXISTS ${t.outbox}_status ON ${t.outbox} (status, created_at)`,
-    // Sync metadata and caches: published manifest, core's key set, last reconciliation.
+    // Sync metadata and caches: policy version in force, key sets, last reconciliation.
     `CREATE TABLE IF NOT EXISTS ${t.meta} (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )`,
-    // Published policy versions as announced by core, per document, locale and region.
-    `CREATE TABLE IF NOT EXISTS ${t.documents} (
-      document TEXT NOT NULL,
-      locale TEXT NOT NULL,
-      region TEXT NOT NULL,
-      policy TEXT NOT NULL,
-      revision INTEGER NOT NULL,
-      manifest TEXT NOT NULL,
-      effective_at TEXT NOT NULL,
-      PRIMARY KEY (document, locale, region)
-    )`,
-    // Deletions owed after a withdrawal or objection (legal mapping C6).
+    // Deletions of labelled data owed after a withdrawal.
     `CREATE TABLE IF NOT EXISTS ${t.deletions} (
       subject TEXT NOT NULL,
-      purpose TEXT NOT NULL,
+      declaration TEXT NOT NULL,
       event TEXT NOT NULL,
-      reason TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
       attempts INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       finished_at TEXT,
-      PRIMARY KEY (subject, purpose, event)
+      PRIMARY KEY (subject, declaration, event)
     )`,
     `CREATE INDEX IF NOT EXISTS ${t.deletions}_status ON ${t.deletions} (status, created_at)`,
-    // Data-subject requests the app fulfils (protocol §10).
+    // Data-subject requests the app fulfils (protocol §11).
     `CREATE TABLE IF NOT EXISTS ${t.requests} (
       id TEXT PRIMARY KEY,
       kind TEXT NOT NULL,
       subject TEXT NOT NULL,
-      purpose TEXT,
+      declaration TEXT,
       deadline TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
       attempts INTEGER NOT NULL DEFAULT 0,
@@ -95,7 +72,8 @@ const MIGRATIONS: readonly Migration[] = [
       updated_at TEXT NOT NULL,
       completed_at TEXT,
       download_url TEXT,
-      download_expires_at TEXT
+      download_expires_at TEXT,
+      reported_status TEXT
     )`,
     `CREATE INDEX IF NOT EXISTS ${t.requests}_status ON ${t.requests} (status, updated_at)`,
     // Replay protection: signature IDs and webhook IDs already handled.
@@ -105,43 +83,6 @@ const MIGRATIONS: readonly Migration[] = [
       expires_at TEXT NOT NULL,
       PRIMARY KEY (kind, id)
     )`,
-    // New optional purposes a subject has been told about.
-    `CREATE TABLE IF NOT EXISTS ${t.announced} (
-      subject TEXT NOT NULL,
-      purpose TEXT NOT NULL,
-      revision INTEGER NOT NULL,
-      announced_at TEXT NOT NULL,
-      PRIMARY KEY (subject, purpose)
-    )`,
-  ],
-  (t) => [
-    // The status last reported to core for a request (`POST /v1/requests/{id}/status`).
-    `ALTER TABLE ${t.requests} ADD COLUMN reported_status TEXT`,
-  ],
-  (t) => [
-    // One row per subject: the number of writes that changed its grants. A write inserts the
-    // next number, so two writers that read the same state cannot both commit (the primary key
-    // refuses the second), and the loser computes again from what the winner wrote.
-    `CREATE TABLE IF NOT EXISTS ${t.versions} (
-      subject TEXT NOT NULL,
-      version INTEGER NOT NULL,
-      PRIMARY KEY (subject, version)
-    )`,
-    // When an event core refused for a reason that may pass is offered again.
-    `ALTER TABLE ${t.outbox} ADD COLUMN retry_at TEXT`,
-    // What a notice prompt depends on (protocol §4): the tier of the version in force and the
-    // moment from which a subject must have seen the document.
-    `ALTER TABLE ${t.documents} ADD COLUMN tier TEXT`,
-    `ALTER TABLE ${t.documents} ADD COLUMN notice_from TEXT`,
-    // Every policy version the app ever learned of, to tell when the one a subject saw took
-    // effect.
-    `CREATE TABLE IF NOT EXISTS ${t.policies} (
-      policy TEXT PRIMARY KEY,
-      document TEXT NOT NULL,
-      effective_at TEXT NOT NULL
-    )`,
-    `INSERT OR IGNORE INTO ${t.policies} (policy, document, effective_at)
-       SELECT policy, document, effective_at FROM ${t.documents}`,
   ],
 ];
 
@@ -181,10 +122,6 @@ export async function migrate(db: D1Database, t: Tables, now: number): Promise<v
         db
           .prepare(`INSERT OR IGNORE INTO ${t.migrations} (version, applied_at) VALUES (?, ?)`)
           .bind(version, appliedAt),
-        // The reconciliation limit counts from here until the first completed sync.
-        db
-          .prepare(`INSERT OR IGNORE INTO ${t.meta} (key, value, updated_at) VALUES (?, ?, ?)`)
-          .bind("installed_at", appliedAt, appliedAt),
       ]);
     } catch (error) {
       if ((await appliedVersion(db, t)) < version) throw error;

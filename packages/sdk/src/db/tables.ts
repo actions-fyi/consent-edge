@@ -9,19 +9,14 @@ export const DEFAULT_TABLE_PREFIX = "consentedge_";
 const NAMES = [
   "migrations",
   "events",
-  "grants",
   "digests",
   "buckets",
   "dirty",
   "outbox",
   "meta",
-  "documents",
   "deletions",
   "requests",
   "seen",
-  "announced",
-  "versions",
-  "policies",
 ] as const;
 
 /** The SDK's table names, with the configured prefix applied. */

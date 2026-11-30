@@ -1,7 +1,7 @@
 {
   "name": "@consentedge/sdk",
   "version": "0.0.0",
-  "description": "Integration kit runtime for apps on Cloudflare Workers",
+  "description": "Integration kit runtime for apps on Cloudflare Workers: labelled data, declarations and consent state",
   "license": "Apache-2.0",
   "files": [
     "src"
@@ -14,7 +14,8 @@
   "scripts": {
     "types": "wrangler types",
     "typecheck": "wrangler types && tsgo --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "fixture": "node scripts/build-fixture.ts && oxfmt test/support/consentedge.build.ts"
   },
   "dependencies": {
     "@consentedge/schema": "workspace:*",
@@ -22,18 +23,12 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
+    "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
-    "hono": "catalog:",
+    "esbuild": "catalog:",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"
-  },
-  "peerDependencies": {
-    "hono": "catalog:"
-  },
-  "peerDependenciesMeta": {
-    "hono": {
-      "optional": true
-    }
   }
 }

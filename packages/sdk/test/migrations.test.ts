@@ -1,91 +1,37 @@
+import { env } from "cloudflare:test";
 import { expect, test } from "vitest";
-import { DEFAULT_TABLE_PREFIX, SCHEMA_VERSION } from "../src/index.ts";
-import { ALICE, harness, NEWSLETTER } from "./support/fixtures.ts";
+import { ConfigurationError, SCHEMA_VERSION } from "../src/index.ts";
+import { migrate } from "../src/db/migrations.ts";
+import { tableNames } from "../src/db/tables.ts";
 
-test("the SDK creates its own tables, once, under its prefix", async () => {
-  const h = await harness();
-  const tables = async (): Promise<string[]> =>
-    (
-      await h.db
-        .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ? ORDER BY name",
-        )
-        .bind(`${h.prefix}%`)
-        .all<{ name: string }>()
-    ).results.map((row) => row.name.slice(h.prefix.length));
-
-  expect(await tables()).toEqual([]);
-  await h.ce.migrate();
-  expect(await tables()).toEqual([
-    "announced",
-    "buckets",
-    "deletions",
-    "digests",
-    "dirty",
-    "documents",
-    "events",
-    "grants",
-    "meta",
-    "migrations",
-    "outbox",
-    "policies",
-    "requests",
-    "seen",
-    "versions",
-  ]);
-  expect(DEFAULT_TABLE_PREFIX).toBe("consentedge_");
-
-  // Running again, from this instance or another isolate, changes nothing.
-  await h.ce.sync();
-  await h.ce.grant({ subject: ALICE, purpose: NEWSLETTER });
-  await h.ce.migrate();
-  const second = h.another();
-  await Promise.all([second.migrate(), h.another().migrate()]);
-  expect(await second.entitled(ALICE, NEWSLETTER)).toBe(true);
-  const versions = await h.db
-    .prepare(`SELECT version FROM ${h.prefix}migrations`)
-    .all<{ version: number }>();
-  expect(versions.results.map((row) => row.version)).toEqual(
-    Array.from({ length: SCHEMA_VERSION }, (_, index) => index + 1),
+test("the SDK's tables are created once, under the prefix, by any number of callers", async () => {
+  const t = tableNames(`m${Date.now().toString(36)}_`);
+  await Promise.all([migrate(env.DB, t, 1), migrate(env.DB, t, 2), migrate(env.DB, t, 3)]);
+  await migrate(env.DB, t, 4);
+  const versions = await env.DB.prepare(`SELECT version FROM ${t.migrations}`).all();
+  expect(versions.results).toEqual(
+    Array.from({ length: SCHEMA_VERSION }, (_, index) => ({ version: index + 1 })),
   );
-});
-
-test("isolates that migrate a fresh database at the same time all end up ready", async () => {
-  const h = await harness();
-  const instances = Array.from({ length: 6 }, () => h.another());
-  await Promise.all(instances.map((instance) => instance.migrate()));
-  const versions = await h.db
-    .prepare(`SELECT version FROM ${h.prefix}migrations ORDER BY version`)
-    .all<{ version: number }>();
-  expect(versions.results.at(-1)).toEqual({ version: SCHEMA_VERSION });
-  const columns = await h.db
-    .prepare(`SELECT name FROM pragma_table_info('${h.prefix}requests')`)
+  const tables = await env.DB.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ?",
+  )
+    .bind(`${t.events.slice(0, -"events".length)}%`)
     .all<{ name: string }>();
-  expect(columns.results.filter((column) => column.name === "reported_status")).toHaveLength(1);
+  expect(tables.results.map((row) => row.name).toSorted()).toEqual(Object.values(t).toSorted());
 });
 
-test("tables are created at first use without an explicit migrate", async () => {
-  const h = await harness();
-  expect(await h.ce.entitled(ALICE, NEWSLETTER)).toBe(false);
-  expect((await h.ce.status()).outbox).toEqual({ pending: 0, retrying: 0, rejected: 0 });
+test("no table of the SDK has a place for an IP address, a user agent or free text", async () => {
+  const t = tableNames(`n${Date.now().toString(36)}_`);
+  await migrate(env.DB, t, 1);
+  const columns: string[] = [];
+  for (const name of Object.values(t)) {
+    const info = await env.DB.prepare(`PRAGMA table_info(${name})`).all<{ name: string }>();
+    columns.push(...info.results.map((row) => row.name));
+  }
+  expect(columns.filter((name) => /ip|agent|note|comment|text|message/i.test(name))).toEqual([]);
 });
 
-test("the records hold identifiers only", async () => {
-  const h = await harness();
-  await h.ce.sync();
-  await h.ce.grant({
-    subject: ALICE,
-    purpose: NEWSLETTER,
-    context: { locale: "de", region: "DE" },
-  });
-  const columns = await h.db
-    .prepare(
-      `SELECT m.name AS tbl, p.name AS col FROM sqlite_master m, pragma_table_info(m.name) p
-       WHERE m.type = 'table' AND m.name LIKE ?`,
-    )
-    .bind(`${h.prefix}%`)
-    .all<{ tbl: string; col: string }>();
-  const names = columns.results.map((row) => row.col);
-  expect(names.length).toBeGreaterThan(40);
-  for (const name of names) expect(name).not.toMatch(/ip|agent|email|name$|text|note|comment/i);
+test("a table prefix becomes part of SQL, so its form is checked", () => {
+  expect(() => tableNames("Bad-Prefix;")).toThrow(ConfigurationError);
+  expect(tableNames().events).toBe("consentedge_events");
 });

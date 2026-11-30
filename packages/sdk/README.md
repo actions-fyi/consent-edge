@@ -1,317 +1,713 @@
 # @consentedge/sdk
 
-The integration kit's runtime for TypeScript apps on Cloudflare Workers. It keeps the app's grant
-state in the app's own D1 database, answers entitlement checks from it, and talks to core only in
-the background. No request path of the app depends on core being reachable.
+The integration kit's runtime for TypeScript apps on Cloudflare Workers.
 
-Everything the SDK says to core, and everything it accepts from core, is the protocol in
-`@consentedge/schema`: routes, bodies, tokens, hashes and digests come from that package and are
-not redeclared here.
+- **Inputs enter through the SDK and are labelled there**, each with the declaration its data is
+  collected under. The label travels in the type and at run time.
+- **Code is tied to a declaration in code**: `declaration("newsletter")`, as a decorator on class
+  members or as a wrapper of plain functions. When such code is about to run, the SDK checks the
+  current party's consent. Without it the code does not run and the result is a typed refusal.
+- **Labelled data leaves through the SDK only where its declarations allow**: store writes,
+  responses, outbound requests, queue sends.
+- **The party is set once per request**, from the middleware's signed consent header and the
+  app's own session.
+- **The app keeps a copy of its parties' consent records** in its own D1 database and exchanges
+  it with core in the background. No request path of the app depends on core being reachable.
+  Only `core-client.ts` sends requests to core.
+
+The SDK does not check routes. Serving or refusing a request is the middleware's job
+([PROTOCOL.md](../../PROTOCOL.md) §12). Every protocol type, header name, route and decision
+comes from `@consentedge/schema`.
+
+## Setup
+
+```jsonc
+// wrangler.jsonc
+{ "compatibility_flags": ["nodejs_compat"] } // or "nodejs_als"
+```
 
 ```ts
-import { createConsentedge } from "@consentedge/sdk";
-import generated from "./consentedge.generated.ts"; // emitted by the CLI's build step
+import { withConsentedge } from "@consentedge/sdk";
+import { build } from "./consentedge.build.ts";
+import { jobs, users } from "./stores.ts";
 
-function consentedge(env: Env) {
-  return createConsentedge({
-    generated, // { manifest, sections }
-    app: "example",
-    coreUrl: env.CONSENTEDGE_CORE_URL,
-    signingKey: env.CONSENTEDGE_SIGNING_KEY, // Ed25519 private JWK, as an object or JSON string
+export default withConsentedge<Env>(
+  (env) => ({
+    build,
     db: env.DB,
-    deletion: { "example/newsletter": ({ subject }) => deleteSubscriptions(env, subject) },
-    retention: { "example/newsletter": ({ olderThan }) => deleteOlderThan(env, olderThan) },
-    stores: { "d1:newsletter": { export: exportRows, erase: eraseRows } },
-    deliverExport: (bundle) => putInR2AndSign(env, bundle),
-  });
+    coreUrl: env.CORE_URL,
+    signingKey: env.SIGNING_KEY, // a Worker secret: the app's Ed25519 private JWK
+    siteOrigin: env.SITE_ORIGIN, // the site the middleware stands on
+    session: (request) => readSession(request), // { user, organisation?, authority? } or null
+    stores: [users, jobs],
+  }),
+  {
+    fetch: (request, env, ctx) => app.fetch(request, env, ctx),
+    queue: (batch) => consume(batch),
+    scheduled: () => undefined, // the SDK's maintenance runs on every scheduled event
+  },
+);
+```
+
+`withConsentedge` is the one entry. For every request it
+
+1. answers the SDK's own paths (see "Paths the SDK serves");
+2. sets the party once and carries it through the request;
+3. runs the app's handler;
+4. sets `Consentedge-Processed` to the declarations the request actually processed, and
+   `Consentedge-Identity` when the app's session is news to the middleware.
+
+The instance is made once per `env` object, which is once per isolate. It does no I/O until it
+is used: the SDK's tables are created at first use.
+
+### Why an AsyncLocalStorage and not a parameter
+
+The party travels in an `AsyncLocalStorage` (`node:async_hooks`). Two reasons:
+
+- A decorator on a class member cannot add a parameter to the member. With an explicit context
+  the decorator form and the wrapper form would need different signatures.
+- "Identity is set once per request, not passed to every call." A context parameter would be
+  passed to every call.
+
+The cost is the compatibility flag. Every exported function that needs the party throws a
+`ScopeError` outside the wrapped handlers.
+
+## The build module
+
+The CLI's `build` step emits one module beside the app's `PRIVACY.md`. Its file name is
+`consentedge.build.ts` (`BUILD_FILE_NAME`). Its shape is the type `Build`:
+
+```ts
+// Generated. Do not edit.
+export const build = {
+  v: 0,
+  app: "example",
+  // The snapshot of every declaration of PRIVACY.md (`snapshotDeclarations`), sorted by ID:
+  // id, revision, optional, owner, category, jurisdiction, dependsOn, data, recipients, hosts,
+  // scripts, retention (if any), cookies, storage, block.
+  declarations: [
+    { id: "account", revision: 1, optional: false, owner: "person", dependsOn: [] /* … */ },
+    {
+      id: "newsletter",
+      revision: 1,
+      optional: true,
+      owner: "person",
+      dependsOn: ["account"] /* … */,
+    },
+  ],
+  // PRIVACY.md as it is in the repository. Served unchanged: variables are not filled.
+  privacy: "<!-- consentedge:policy\napp: example\n…",
+  // The route map (`routeMap(graph)`, protocol §13). Served unchanged.
+  routes: { v: 0, app: "example", graph: "sha256:…", routes: [/* … */] },
+} as const;
+
+declare module "@consentedge/sdk" {
+  interface Register {
+    build: typeof build;
+  }
 }
-
-export default {
-  async fetch(request, env, ctx) {
-    const ce = consentedge(env);
-    const url = new URL(request.url);
-    if (url.pathname.startsWith("/consentedge/")) {
-      return ce.handler({ basePath: "/consentedge" })(request, ctx);
-    }
-    const refusal = await ce.guard(subjectOf(request), { purpose: "example/newsletter" });
-    if (refusal) return refusal;
-    // …
-  },
-  scheduled(_controller, env, ctx) {
-    ctx.waitUntil(consentedge(env).scheduled());
-  },
-} satisfies ExportedHandler<Env>;
 ```
 
-`createConsentedge` does no I/O. It is cheap to call per request; an instance kept for the life of
-the isolate additionally reuses what it read (see "Caching").
+- `as const` is what makes the IDs and `dependsOn` lists types.
+- The `declare module` block registers the build's type. From then on `DeclarationId` is
+  `DeclarationIdOf<typeof build>` in every file of the program, and `Reach<Id>` follows
+  `dependsOn`. Without a registered build both are `string`.
+- At start the SDK checks the module: `declarations` against `DeclarationSnapshotSchema`,
+  `routes` against `RouteMapSchema`, the app slug. A module that does not fit throws a
+  `ConfigurationError`.
+- `scripts/build-fixture.ts` writes such a module for the tests
+  (`test/support/consentedge.build.ts`, from `test/support/PRIVACY.md`). It is what the CLI's
+  emitter has to produce.
 
-The protocol is in [PROTOCOL.md](../../PROTOCOL.md). [ARCHITECTURE.md](../../ARCHITECTURE.md) shows where
-the SDK sits and explains labels such as "legal rule C9". The example app
-([examples/app](../../examples/app)) is a complete integration.
+Features are the app's own: each names the declarations it needs. They are an option and a
+second, optional entry of `Register`:
 
-## Commands
-
-```sh
-pnpm --filter @consentedge/sdk typecheck   # wrangler types, then tsgo
-pnpm --filter @consentedge/sdk test        # in workerd, against real local D1
+```ts
+export const features = { digest: ["newsletter"] } as const satisfies Features;
+declare module "@consentedge/sdk" {
+  interface Register {
+    features: typeof features;
+  }
+}
 ```
 
-## What it does
+### A wrong declaration ID does not compile
 
-| Area               | Methods                                                                                                    | Notes                                                                                              |
-| ------------------ | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Recording          | `grant`, `withdraw`, `object`, `accept`, `noticeShown`, `events`                                           | One D1 batch: event, grant, outbox entry. Effective at once                                        |
-| Entitlements       | `entitled`, `decide`, `decisions`, `featureEntitled`, `decideFeature`                                      | The schema package's pure `entitled`, fed from local tables                                        |
-| Guards             | `guard` (plain: `Response` or `null`), `require` (throws), `check`, `middleware` (Hono)                    | By purpose, by feature, or by the manifest's `routes`                                              |
-| Prompts            | `pendingPrompts`, `markAnnounced`                                                                          | Text from the compiled-in sections                                                                 |
-| Background         | `scheduled` (all of it), or `sync`, `flushOutbox`, `processDeletions`, `processRequests`, `sweepRetention` | Never throws because of core                                                                       |
-| Endpoints for core | `handler({ basePath })`                                                                                    | `POST /export`, `POST /erase`, `GET /requests/:id`, `POST /webhooks`, `GET /.well-known/jwks.json` |
-| Identity           | `mintDashboardToken`, `dashboardUrl`, `jwks`                                                               | Token in the URL fragment                                                                          |
-| Storage checks     | `store(id).write(…)`, `store(id).check(…)`, `filterInput`, `fieldNotices`                                  | Explicit: the caller names the data items                                                          |
-| Inspection         | `status`, `migrate`                                                                                        |                                                                                                    |
+```ts
+declaration("newsletters");
+```
 
-## Source layout
+`tsgo` answers:
 
-| File                     | Concern                                                                                  |
-| ------------------------ | ---------------------------------------------------------------------------------------- |
-| `consentedge.ts`         | `createConsentedge`: binds every function below to a context                             |
-| `config.ts`              | Option and callback types                                                                |
-| `context.ts`             | Checks options; holds the migration promise, the imported key and the per-instance cache |
-| `db/migrations.ts`       | The SDK's schema, as an append-only list of migrations                                   |
-| `db/tables.ts`           | Table names for a prefix                                                                 |
-| `db/meta.ts`             | Key-value metadata                                                                       |
-| `state/events.ts`        | `applyEvents`: the one place events are written; grant derivation                        |
-| `state/party.ts`         | A subject's grants and document events, in the form `entitled` takes                     |
-| `state/snapshot.ts`      | Published manifest, document revisions, reconciliation time (cached)                     |
-| `state/digests.ts`       | Subject and bucket digests, root                                                         |
-| `record.ts`              | Building and storing events recorded in the app                                          |
-| `entitlements.ts`        | Decisions; the reconciliation limit                                                      |
-| `guard.ts`               | Plain guard and Hono middleware                                                          |
-| `prompts.ts`             | Pending prompts                                                                          |
-| `core-client.ts`         | The only module that sends requests to core                                              |
-| `outbox.ts`              | Delivery to `POST /v1/events`                                                            |
-| `sync.ts`                | The hash sync procedure and the manifest refresh                                         |
-| `deletions.ts`           | Deletion after withdrawal                                                                |
-| `verify.ts`              | Verifying core's signed requests; core's key set; replay protection                      |
-| `webhook.ts`             | `sync.poke`, `policy.published`, `request.created`                                       |
-| `requests.ts`            | Export and erasure requests and their state                                              |
-| `http.ts`                | The mountable handler                                                                    |
-| `identity.ts`            | Identity tokens, dashboard URL, the app's key set                                        |
-| `storage.ts`, `input.ts` | Checked D1 writes; request-body filter                                                   |
-| `retention.ts`           | Retention sweep                                                                          |
-| `maintenance.ts`         | The scheduled run                                                                        |
-| `declared.ts`            | Pure lookups in a manifest (store items per purpose, purposes per route)                 |
+```
+error TS2345: Argument of type '"newsletters"' is not assignable to parameter of type '"account" | "catalogue" | "newsletter" | "performance-tracking" | "team-directory"'.
+```
 
-Only `core-client.ts` calls `ctx.fetch`. Request-path code (`record.ts`, `entitlements.ts`,
-`guard.ts`, `prompts.ts`, `storage.ts`, `input.ts`, `identity.ts`) must never import it, directly
-or through `sync.ts`/`outbox.ts`. `test/offline.test.ts` counts core's requests to hold that line.
-The one exception is `verify.ts`: verifying a request from core may fetch core's key set, and only
-core's own requests get that far.
+Data wired into code whose declaration does not depend on its label:
 
-## Tables
+```ts
+track(draft); // track is declaration("performance-tracking"); draft is Labelled<string, "account" | "newsletter">
+```
 
-The SDK creates its tables in the app's database at first use (or on `migrate()`), under
-`tablePrefix` (default `consentedge_`). Migrations are safe to run from several isolates at once:
-each runs in one batch with its version row, and a batch that fails because another isolate
-applied the migration first is not an error. To change the schema, append to `MIGRATIONS`; never
-edit a released entry.
+```
+error TS2345: Argument of type 'Labelled<string, "account" | "newsletter">' is not assignable to parameter of type 'Usable<string, "performance-tracking">'.
+  Type 'Labelled<string, "account" | "newsletter">' is not assignable to type 'Labelled<string, "account" | "performance-tracking">'.
+    Type '"account" | "newsletter"' is not assignable to type '"account" | "performance-tracking"'.
+      Type '"newsletter"' is not assignable to type '"account" | "performance-tracking"'.
+```
 
-| Table        | Content                                                                                                                                                          |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `events`     | The app's copy of the events, as JSON, with the columns queries need                                                                                             |
-| `grants`     | Deciding event per subject and purpose: `granted` (with its revision), `withdrawn` or `objected`                                                                 |
-| `digests`    | Digest per subject, with its bucket                                                                                                                              |
-| `buckets`    | Digest per bucket; a missing row is the empty bucket                                                                                                             |
-| `dirty`      | Subjects whose digest is out of date                                                                                                                             |
-| `outbox`     | Events to send (`pending`, with `retry_at` once core refused them for a reason that may pass), and events core refused for good (`rejected`, with core's reason) |
-| `versions`   | A counter per subject that makes two concurrent writers of one subject's grants collide                                                                          |
-| `meta`       | `installed_at`, `reconciled_at`, the published manifest, the deployment's switches and skew window, the sync cursor, core's key set                              |
-| `documents`  | Policy version in force per document, locale and region, with revision, tier and `noticeFrom`                                                                    |
-| `policies`   | Effective date of every policy version the app learned of                                                                                                        |
-| `deletions`  | Deletion orders after withdrawals, until the app's callback has succeeded                                                                                        |
-| `requests`   | Export and erasure requests, their state, and the status last reported to core                                                                                   |
-| `seen`       | Signature IDs and webhook IDs already handled                                                                                                                    |
-| `announced`  | Optional purposes a subject has been told about                                                                                                                  |
-| `migrations` | Applied schema versions                                                                                                                                          |
+A decorated member whose result drops a label (`StepResult<number, "newsletter">` for an input
+labelled `"account"`):
 
-No table has a column for an IP address, a user agent or free text. Error objects passed to
-`onError` are the app's to log; the SDK logs nothing.
+```
+error TS1241: Unable to resolve signature of method decorator when called as an expression.
+  No overload matches this call.
+    The last overload gave the following error.
+      Argument of type '(input: Labelled<string, "account">) => StepResult<number, "newsletter">' is not assignable to parameter of type '((this: M, input: Labelled<string, "account">) => StepResult<number, "newsletter">) & { "the result must also be labelled with": "account"; }'.
+```
 
-## How the parts behave
+`test/types.test.ts` holds these and more as `// @ts-expect-error` lines. The type check is the
+test.
 
-**Published manifest.** Entitlements are decided against the manifest core reports as published
-(`GET /v1/apps/{app}/manifests/current`, fetched by the sync and on `policy.published`), not the
-one compiled into the app. A purpose the app was built with but that is not published yet is off.
-Section text is looked up by hash in the compiled-in `sections`.
+## Labels
 
-**Grants.** `grants` holds the deciding event by the rules of protocol §6 (`computeGrant`). The
-comparison with the purpose's current revision happens when the grant is read, so a breaking
-change needs no rewrite: old grants simply read as `outdated`.
+`Labelled<T, D>` is a value of type `T` labelled with the declarations `D` (a union of IDs).
 
-**Recording.** `applyEvents` reads the pair's existing events, derives the grant, and writes the
-event, the grant, a deletion order (if the purpose ended), the dirty mark and the outbox entry in
-one `db.batch`, which D1 runs as a transaction. The read is not part of that transaction, so the
-batch also inserts the next number of the subject's row in `versions`: of two writers that read
-the same state only one can insert it, and the other reads again and computes the grant from the
-full set (protocol §6: the same events give the same state in any arrival order).
+- The raw value is in a JavaScript private field. It cannot be read, logged, spread, cloned or
+  serialised from outside the SDK. `JSON.stringify` and string conversion give
+  `[labelled account,newsletter]`.
+- `labels` is the sorted list of declarations, as plain data.
+- A value may stand in where more labels are expected, never where fewer are. A label cannot be
+  dropped by assignment.
+- `combine({ a, b })` and `combine([a, b])` join values into one. The labels join: the result
+  carries every label of every part.
+- `field(row, "email")` takes one member. It keeps the labels of the whole.
 
-**Who may record what.** `recordRefusal` of the schema package is applied before anything is
-stored, and core applies the same function at intake: a consent for a person needs that person as
-the actor (legal rule C9); `grant` and `withdraw` are for `consent` purposes and `object` for
-`legitimate_interest` and `source_terms`; the privacy notice cannot be accepted (N2). `grant`
-also refuses a purpose the deployment has switched off and a consent within the skew window after
-a withdrawal, which would not count (`RecordRefusedError` with `code`, and `retryAt` for the
-latter). A consent names the policy version of the privacy notice in force for the context's
-locale and region unless the app passes another.
+**The one rule.** A value may be used by a declaration when every one of its labels is that
+declaration or one it depends on, directly or through others. This set is the declaration's
+_reach_ (`Reach<Id>`). The rule decides what code of a declaration can open, and what a store of
+a declaration accepts. Dependencies are how paths merge into combined labels: `newsletter` uses
+the email address of `account`, so it says `depends-on: account`.
 
-**What the app and core must agree on.** With the published manifest, core reports the purposes
-the deployment has enabled and its skew window. The sync, `policy.published` and every poke store
-them; entitlements, prompts and `grant` use them. If the skew window changes, the stored grants
-are computed again. `disabledPurposes` switches off more, never on.
+The types are an early warning. The enforcement is at run time: every check above is made again
+when the code runs, and a violation throws a `LabelError` that names declarations, never values.
 
-**Sync.** A full run flushes the outbox, refreshes the manifest, the policy versions in force
-(`GET /v1/apps/{app}/policy-versions`: what a missed `policy.published` would have announced;
-`SyncResult.documentsChanged` counts them) and core's key set, compares roots,
-then differing buckets, then exchanges events for each differing subject in both directions.
-Events from core are accepted only if their ID is the hash of their content and their subject is
-the one asked for. A run that had to leave subjects over (`maxSubjectsPerSync`) is not complete, and the next run
-goes on after the subject where it stopped.
-A poke exchanges the named subjects only, and reads the manifest and the deployment's switches.
+## Declaration code
 
-**Events core refuses.** For `in_the_future` and `unknown_purpose` (the app's clock was ahead;
-core has not seen the manifest yet) the event stays `pending` and is offered again with a growing
-delay (one minute, doubling, at most six hours). After the reconciliation limit, and for every
-other reason at once, it is `rejected` for good: it stays in the app's records, leaves the synced
-set (the digests no longer cover it), and a refused `granted` stops counting, with a deletion
-order of reason `rejected` if the purpose thereby ends. A refused withdrawal or objection keeps
-counting in the app: stopping is never undone by a refusal. Every refusal is reported through
-`onError` as an `EventRefusedError` (event ID, type and reason; nothing about the subject). If
-core turns out to hold a rejected event after all, the next exchange takes the mark off.
+`declaration(id)` is one function with two uses.
 
-**Reconciliation limit.** Only a complete full run sets `reconciled_at`. Once
-`now − reconciled_at` exceeds `reconciliationLimitMs`, purposes whose instrument is `consent` are
-decided `reconciliation_overdue`; all others continue.
+As a **wrapper of a plain function**. The function is written with plain parameters. Callers pass
+labelled values; the SDK opens them.
 
-**Deletion.** A withdrawal or objection that becomes the deciding event writes a deletion order in
-the same batch. `processDeletions` calls the purpose's `deletion` callback with the store items
-declared for that purpose alone (`exclusive`) and those it shares (`shared`); the order stays
-pending, and is retried by every scheduled run, until the callback returns. If the subject has
-granted again by then, the order is dropped. A purpose that keeps items for itself alone and has
-no callback keeps its order pending and is reported (`MissingCallbackError`) at every run; only
-a purpose with nothing of its own is closed without a callback.
+```ts
+export const compose = declaration("newsletter")(
+  (user: { email: string | null }, edition: Edition): Draft => ({
+    to: user.email ?? "",
+    subject: edition.title,
+  }),
+);
 
-**Callbacks the declarations need.** The scheduled run compares the declarations with the
-registered callbacks and reports what is missing through `onError`: purposes that store data
-without a `retention` or without a retention callback, purposes that can end and keep items for
-themselves alone without a deletion callback, and stores keyed by a subject without `erase`.
+const draft = await compose(user, edition);
+// Labelled<Draft, "newsletter" | "account" | "catalogue"> | Refused
+```
 
-**Requests.** `/export` and `/erase` record the request under core's ID and fulfil it at once (after
-the response, when the handler is given the `ExecutionContext`). `request.created` only records
-it; the scheduled run fulfils it if core does not call `/export` or `/erase`. A failing request is
-retried up to `MAX_REQUEST_ATTEMPTS` times, then it is `failed`. An erasure checks first that every
-store it has to reach has an `erase` callback: all declared stores with a `subjectKey`, derived
-ones included (legal rule R4), or for one purpose the stores that keep items for it alone. If
-one is missing nothing is erased and the request fails; it never completes with a store left
-untouched. A finished request is reported to
-core at once (`POST /v1/requests/{id}/status`); if core cannot be reached, the scheduled run
-sends the report later. Core also asks on its own, so the report only saves time.
+As a **standard decorator on a class method**. A decorator cannot change the type of a member,
+so the member is written with the outer signature: labelled parameters, and a `StepResult`. It
+opens inputs with `open` and labels its result with `label`.
 
-**Route guard.** A route is checked against the purposes that declare it in the published
-manifest or in the compiled-in one. Before the first sync, when nothing is known to be published,
-a declared route is therefore refused (`purpose_unknown`), not waved through.
+```ts
+class Mailer {
+  @declaration("newsletter")
+  async deliver(
+    draft: Labelled<Draft, "newsletter" | "account">,
+  ): StepResult<number, "newsletter" | "account"> {
+    const response = await outbound("https://mailer.example/send", {
+      method: "POST",
+      body: JSON.stringify(open(draft)),
+    });
+    return label(response.status);
+  }
+}
+```
 
-**Caching.** An instance reuses the manifest, document revisions and reconciliation time it read
-for `cacheTtlMs` (30 s), and core's key set for its lifetime. Writes through the same instance
-invalidate at once; other isolates catch up within the TTL.
+In both forms, when the code is about to run:
+
+1. A `Refused` among the arguments is the result. A step that did not run cannot feed the next.
+2. Every label of every argument must be within the reach of the declaration (`LabelError`
+   otherwise).
+3. The SDK decides whether the current party is entitled to the declaration, with its
+   dependencies, its jurisdiction and Global Privacy Control (protocol §8; see "Decisions").
+4. Not entitled: the code does not run. The result is a `Refused` with `declaration`, `reason`
+   and, for `dependency_not_entitled`, `dependency`.
+5. Entitled: the code runs. Its result is labelled with the declaration and with every label
+   that went in or was opened. The declaration and those labels count as processed.
+
+`Refused` is a value, not an exception. A result that may be a refusal has to be narrowed
+(`isRefused`) before an output accepts it. `respondRefused(refused)` turns it into the problem
+the middleware would answer with.
+
+The decorator needs bundling that lowers standard decorators. Wrangler's bundler (esbuild) does.
+Vitest's default transform does not; `vitest.config.ts` here shows the small plugin that lets
+esbuild do it.
+
+## Inputs
+
+| Call                                   | Gives                                                             |
+| -------------------------------------- | ----------------------------------------------------------------- |
+| `readBody(declaration, schema)`        | The body (JSON, or the string fields of a form), validated        |
+| `readQuery(declaration, name)`         | One query parameter, or `null`                                    |
+| `readHeader(declaration, name)`        | One request header, or `null`                                     |
+| `readCookie(declaration, name)`        | One cookie of the request, or `null`                              |
+| `readParam(declaration, name, value)`  | A path parameter the app's router took from the URL               |
+| `table.select`, `table.first`          | Rows of a D1 table, labelled with the declarations of the columns |
+| `kvStore.get`, `r2Store.get`           | A value as it was written, with the labels it was written with    |
+| `queueStore.receive(message, handler)` | A message as it was sent, handled for the party it was sent for   |
+| `outbound(url, init)`                  | The response of an outbound request, inside declaration code      |
+
+- `readBody` reads the body once per request. Several calls with different schemas each take
+  their part: `readBody("account", AccountSchema)`, `readBody("newsletter", OptInSchema)`.
+- A body that does not fit throws an `InputError`. If the handler lets it pass, the response is a
+  400 problem with the paths and expectations, never the value received.
+- Reading and labelling is not processing. Consent is checked where data is used: in declaration
+  code, at a write, at a response.
+
+## Stores
+
+A store says which declaration its data belongs to. Declare stores at module level and list all
+of them in the `stores` option. A store that is not listed cannot be used (`LabelError`):
+deletion and retention go by that list.
+
+```ts
+export const users = table("DB", "users", {
+  subject: { column: "id", kind: "person" },
+  age: {
+    account: { column: "created_at", unit: "ms" },
+    newsletter: { column: "digest_since", unit: "ms" },
+  },
+  columns: {
+    id: text("account", "not null"),
+    email: text("account"),
+    created_at: integer("account", "not null"),
+    digest_day: text("newsletter"),
+    digest_since: integer("newsletter"),
+  },
+});
+export const previews = kv("CACHE", {
+  declaration: "newsletter",
+  prefix: "preview:",
+  subject: "person",
+});
+export const avatars = r2("FILES", {
+  declaration: "account",
+  prefix: "avatar/",
+  subject: "person",
+});
+export const jobs = queue("JOBS", { declaration: "newsletter", schema: DraftSchema });
+```
+
+The first argument is the name of the binding in the Worker's `env`.
+
+**D1 tables.** `text`, `integer` and `real` name the declaration of a column; nullable unless
+`"not null"`.
+
+- `select(columns, where?, options?)` and `first(…)` label each row with the declarations of the
+  columns read. `where` is equality on columns; `options` are `limit`, `orderBy`, `descending`.
+- `insert(values, { replace? })`, `update(where, values)`, `delete(where)`.
+- `subject` names the column with the subject's opaque ID and the kind of subject.
+- `age` says, per declaration, which column tells how old that declaration's data in a row is.
+  Every declaration with a `retention` needs one (`ConfigurationError` otherwise).
+- A column that is `"not null"` must belong to the declaration of the subject column: other
+  declarations' data is erased by setting it to `NULL`.
+- Table and column names go into SQL as they are; their form is checked.
+
+**KV and R2.** One declaration per store. Keys of a store about subjects are the subject's opaque
+ID, or the ID followed by `:` and more (`u1`, `u1:latest`). `subject: null` is for data about
+nobody.
+
+- KV values rest in an envelope `{ consentedge: 0, labels, body }`. A read gives back the labels
+  that were written. If the declaration has a retention, the value is written with that expiry.
+- R2 objects keep their labels in the custom metadata `consentedge-labels`.
+- A value that was not written through the SDK is not read (`LabelError`).
+
+**Queues.** `send` wraps the message in the envelope and adds the current party, its place and
+whether the GPC signal was set. `receive(message, handler)` runs the handler for that party.
+There is no request and no consent header in a consumer, so decisions come from the app's own
+records, as they are when the message is handled. A party that withdrew in between is refused.
+
+**Writes.** Every write goes through the same steps:
+
+1. A `Refused` among the values is the answer.
+2. A labelled value fits a place when its labels are within the reach of the place's declaration.
+3. The current party must be entitled to every declaration written to. If not, nothing is written
+   and the answer is a `Refused`.
+4. The declarations written to count as processed.
+
+## Outputs
+
+| Call                             | Allowed when                                                                |
+| -------------------------------- | --------------------------------------------------------------------------- |
+| `respond(value, init?)`          | The current party is entitled to every label of the value                   |
+| `respondRefused(refused, init?)` | Always: it is the refusal as a problem                                      |
+| `table.insert`, `table.update`   | See "Writes"                                                                |
+| `kvStore.put`, `r2Store.put`     | See "Writes"                                                                |
+| `queueStore.send`                | See "Writes"                                                                |
+| `outbound(url, init)`            | Inside declaration code, to a host that matches the declaration's `hosts`   |
+| `log(event, fields)`             | Always, but a labelled value is written as its labels, never as its content |
+
+- `respond` sends a string as text and anything else as JSON. Plain data is sent as it is. A
+  labelled value inside plain data is a type error; use `combine`. If the party is not entitled
+  to a label, the response is `respondRefused` for it.
+- `respondRefused` answers `consent_required` (403) with the declaration and the path of the
+  consent page, `declaration_not_offered` (503), or `not_found` (404) for `not_in_jurisdiction`.
+  The problem carries `reason`.
+- `outbound` returns the response as it is. It is inside declaration code, and what that code
+  returns is labelled with the declaration.
+- No declaration allows labelled data in a log.
+
+## The party of a request
+
+The party is one person, one organisation or one anonymous visitor (protocol §2). It is set
+once, before the handler runs:
+
+| The app's session says | The consent header names | Party               | `Consentedge-Identity` |
+| ---------------------- | ------------------------ | ------------------- | ---------------------- |
+| a person               | the same party           | that party          | not set                |
+| a person               | another party, or nobody | the session's party | the identity assertion |
+| nobody                 | an anonymous visitor     | the visitor         | not set                |
+| nobody                 | a person or organisation | nobody              | `none`                 |
+| nobody                 | nobody                   | nobody              | not set                |
+
+- A session with `organisation` makes the organisation the party. The person is the actor. Its
+  authority defaults to none: a member is checked against the organisation's consent and can
+  change nothing. An authorised representative has `authority: ["consent.manage"]`.
+- A session without `organisation` makes the person the party, with both scopes.
+- `identify(session | null)` tells the SDK that the session changed in this request (sign-in,
+  sign-out, switching organisation). The rest of the request runs for the new party, and the
+  response carries the assertion or `none`.
+- The consent header (`Consentedge-Consent`) is verified against the middleware's keys: issuer
+  (`siteOrigin`), audience (the app), type, lifetime. The keys come from the `gateKeys` option, or
+  are read from `/.well-known/consentedge/gate-jwks.json` with `gateFetch`, cached in the
+  instance and in D1, and read again at most once a minute when a token does not verify.
+- A header that does not verify counts for nothing. The failure is reported through `onError`
+  (`area: "consent_header"`).
+- User IDs are opaque IDs (protocol §2). An email address throws a `ConfigurationError`.
+
+`currentParty()` gives the party. `asParty(sessionOrSubject, fn, { region? })` runs `fn` for
+another party, for background work. What it processes counts for the request around it.
+
+### Decisions
+
+`decide` in `src/decide.ts` makes the decision of protocol §8, once per declaration and scope.
+
+- **For the party the consent header names**, the middleware's decision counts: the declaration
+  is entitled exactly when the header's `ent` lists it. One exception: a withdrawal recorded in
+  the app that is later than the consent the header names refuses it (`consent_withdrawn`), so a
+  withdrawal takes effect at once, also while the middleware's state is older. When `ent` does
+  not list a declaration, the reason is worked out from the state the header carries.
+- **For any other party, and without a consent header**, the decision is made from the app's own
+  records and the policy version in force as last read from core: `entitled()` with the grants
+  of `computeConsentState`, the validity (`consentValidity`), the jurisdiction and `gpcRefused`.
+- **The jurisdiction** is the header's. Without a header it is resolved from Cloudflare's
+  location data of the request (`request.cf.country`, `regionCode`), like the middleware does. In
+  a queue consumer it is the one the message carries. Elsewhere it is unknown, which gets the
+  strictest rule and counts as the European Union.
+- **Before the app has read a policy version from core**, nothing is in force locally: no
+  declaration is entitled from local state, required ones included. The first decision asks core
+  for it after the response. `assumeBuildInForce` lets the build stand in, for development.
+
+## The consent query
+
+To leave a feature out up front:
+
+| Call                                  | Answers                                                                |
+| ------------------------------------- | ---------------------------------------------------------------------- |
+| `consentTo(declaration)`              | `{ declaration, entitled, reason, dependency? }` for the current party |
+| `consentToFeature(feature)`           | `{ feature, entitled, declarations }`: every declaration is needed     |
+| `userConsentTo(user, declaration)`    | The same for an opaque user ID, from the app's own records             |
+| `userConsentToFeature(user, feature)` | The same for a feature                                                 |
+
+`user` is the app's opaque ID, or `{ user, organisation?, region? }`.
+
+- A declaration about a person's data is checked against the person.
+- A declaration about an organisation's data is checked against the organisation the person is
+  a member of: `organisation` in the query, else the `organisationOf` option. A person without an
+  organisation gets `wrong_party_kind`. Members have no consent of their own.
+- The place is `region` (`DE`, `US-CA`), else the place of the party's latest consent record,
+  else unknown. Global Privacy Control is a signal of a request and is not applied here.
+
+## Withdrawal, deletion, retention
+
+- `withdraw(declarations)` records a `withdrawn` event for the current party (protocol §7). It
+  counts at once. After the response it is sent to core and the data is deleted. It throws a
+  `RecordRefusedError` with a code: `no_party`, `missing_authority`, or a refusal of
+  `recordRefusal` (`not_optional`, `wrong_party_kind`, `unknown_declaration`).
+- The app cannot record consent. Consent is given on the middleware's page and arrives through
+  sync.
+- **Deletion is driven by the labels.** When a withdrawal is stored, in the app or from core, a
+  deletion order is written for each declaration that then reads `withdrawn`. `processDeletions`
+  carries the orders out:
+  - a table whose subject column belongs to the declaration loses the subject's rows;
+  - any other table has the declaration's columns set to `NULL` for the subject;
+  - a KV or R2 store of the declaration loses the subject's keys.
+  - Only the withdrawn declaration's own data goes. Data of a declaration that depends on it
+    stays: that declaration is no longer entitled, but it was not withdrawn.
+  - An order that a later consent superseded is dropped. A failed order stays and is retried.
+- **Retention.** `sweepRetention` goes through every declaration with a `retention`: rows whose
+  `age` column for that declaration is older are deleted or have the columns set to `NULL`, by
+  the same rule; R2 objects are deleted by their upload time; KV values expire by themselves.
+- **Data-subject requests** (protocol §11). An erasure removes the subject's data from every
+  store, or with `declaration` only the data labelled with it. An export gathers what every
+  store holds about the subject, plus the consent records, and hands it to `deliverExport`. The
+  status is reported to core. After `MAX_REQUEST_ATTEMPTS` failures a request is `failed`.
+- `portalUrl()` gives the privacy portal's URL with a fresh identity token in the fragment.
+
+`maintain()` runs sync, deletions, requests and the retention sweep. `withConsentedge` does it
+on every scheduled event unless `maintainOnSchedule` is `false`.
+
+## Paths the SDK serves
+
+| Path                                    | Content                                                             |
+| --------------------------------------- | ------------------------------------------------------------------- |
+| `/.well-known/consentedge/PRIVACY.md`   | `build.privacy`, `text/markdown; charset=utf-8`                     |
+| `/.well-known/consentedge/routes.json`  | `build.routes`                                                      |
+| `/.well-known/consentedge/identity`     | `{ assertion }` for the request's session, or `{ assertion: null }` |
+| `/.well-known/jwks.json`                | The app's public keys, for the middleware and for core              |
+| `<basePath>/export`, `<basePath>/erase` | Start a data-subject request (signed by core)                       |
+| `<basePath>/requests/{id}`              | Its status (signed by core)                                         |
+| `<basePath>/webhooks`                   | `sync.poke`, `policy.in_force`, `request.created` (signed)          |
+| `<basePath>/.well-known/jwks.json`      | The app's public keys                                               |
+
+`basePath` defaults to `/consentedge`. It is the path part of the base URL the app registers at
+core. Requests from core are verified against core's key set (cached in D1, read again at most
+once a minute after a failure), bound to method, URL and body, and accepted once. A webhook ID
+is handled once. Any other path is the app's.
+
+## Local state
+
+The SDK keeps these tables in the app's D1 database, under `tablePrefix` (`consentedge_`):
+
+| Table                         | Holds                                                            |
+| ----------------------------- | ---------------------------------------------------------------- |
+| `events`                      | The app's copy of its parties' events (protocol §7)              |
+| `outbox`                      | Events still to be sent to core, and those core refused for good |
+| `digests`, `buckets`, `dirty` | The app's side of the digest tree (protocol §9)                  |
+| `meta`                        | The policy version in force, key sets, the sync cursor           |
+| `deletions`                   | Deletions owed after withdrawals                                 |
+| `requests`                    | Data-subject requests                                            |
+| `seen`                        | Signature IDs and webhook IDs already handled                    |
+| `migrations`                  | The schema version                                               |
+
+Nothing derived is stored: grants are computed from the events when they are asked for. No table
+has a column for an IP address, a user agent or free text. `src/db/migrations.ts` holds the
+schema; append a migration to change it.
+
+**Sync** (`src/sync.ts`) is the procedure of protocol §9: send the outbox, read the policy
+version in force and core's keys, compare roots, then buckets, then subjects, and exchange the
+missing events both ways. It never throws because of core. A run exchanges at most
+`maxSubjectsPerSync` subjects and the next goes on where it stopped. An event from core is
+accepted only with its own ID, subject and app. An event core refuses for a reason that may pass
+is offered again with a growing delay, for a week; any other refusal is final, and the event
+leaves the synced set. A refused withdrawal keeps counting in the app.
+
+## What the analyzer relies on
+
+The static analysis reads this API from source code. It is meant to find every call below by
+name, as a **named import from `@consentedge/sdk`**, with the declaration ID as a **string
+literal**. The SDK has no other way to tie code or data to a declaration: no dynamic dispatch on
+IDs, no registration by string at run time. A call whose ID is not a literal should be reported.
+
+**Declaration markers**
+
+| Form                                         | The step is          |
+| -------------------------------------------- | -------------------- |
+| `declaration("<id>")(<function expression>)` | The wrapped function |
+| `@declaration("<id>")` on a class method     | The method           |
+
+A marker's labels are its ID. Its node carries that label and every label that leads into it.
+
+**Inputs** (graph `source` in brackets)
+
+| Call                                                            | Label                                                                       |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `readBody("<id>", schema)` [`body`]                             | `<id>`                                                                      |
+| `readQuery("<id>", "<name>")` [`query`]                         | `<id>`                                                                      |
+| `readHeader("<id>", "<name>")` [`headers`]                      | `<id>`                                                                      |
+| `readCookie("<id>", "<name>")` [`cookies`]                      | `<id>`                                                                      |
+| `readParam("<id>", "<name>", value)` [`params`]                 | `<id>`                                                                      |
+| `<table>.select([...columns], …)`, `<table>.first(…)` [`store`] | The declarations of the columns named                                       |
+| `<kv>.get(key)`, `<r2>.get(key)` [`store`]                      | The store's declaration and its reach                                       |
+| `<queue>.receive(message, handler)` [`store`]                   | The queue's declaration and its reach; the value is the handler's parameter |
+| `outbound(url, init)` inside a step [`external`]                | The step's declaration                                                      |
+
+**Stores** are module-level constants made by a call with literal arguments:
+
+| Definition                                                                        | Target name           |
+| --------------------------------------------------------------------------------- | --------------------- |
+| `table("<BINDING>", "<name>", { subject, age?, columns: { c: text("<id>") … } })` | `d1:<BINDING>.<name>` |
+| `kv("<BINDING>", { declaration: "<id>", prefix: "<p>", subject })`                | `kv:<BINDING>/<p>`    |
+| `r2("<BINDING>", { declaration: "<id>", prefix: "<p>", subject })`                | `r2:<BINDING>/<p>`    |
+| `queue("<BINDING>", { declaration: "<id>" })`                                     | `queue:<BINDING>`     |
+
+Column helpers are `text`, `integer` and `real`; their first argument is the column's
+declaration. The target names are the stores' `id` at run time.
+
+**Steps that keep labels** (no declaration of their own)
+
+| Call                               | Edge                                         |
+| ---------------------------------- | -------------------------------------------- |
+| `combine({ … })`, `combine([ … ])` | From every part to the result: a merge       |
+| `field(value, "<key>")`            | From the value to the result                 |
+| `open(value)`                      | From the value into the step it is called in |
+| `label(value)`                     | The step's result                            |
+
+**Outputs** (graph `sink` in brackets)
+
+| Call                                                                   | Target                                        |
+| ---------------------------------------------------------------------- | --------------------------------------------- |
+| `respond(value, init?)` [`response`]                                   |                                               |
+| `<table>.insert(values, …)`, `<table>.update(where, values)` [`store`] | `d1:<BINDING>.<name>`, per column of `values` |
+| `<kv>.put(key, value)`, `<r2>.put(key, value)` [`store`]               | The store's ID                                |
+| `<queue>.send(value)` [`store`]                                        | `queue:<BINDING>`                             |
+| `outbound(url, init)` inside a step [`host`]                           | The host of a literal URL                     |
+
+**Not data paths.** `consentTo`, `consentToFeature`, `userConsentTo`, `userConsentToFeature`,
+`withdraw`, `identify`, `asParty`, `currentParty`, `portalUrl`, `maintain`, `log`,
+`respondRefused`, `isRefused`, `isLabelled`, `withConsentedge`.
+
+**Reading around the SDK** is what the analyzer has to find, because the SDK cannot: `request.json()`,
+`request.headers`, `env.<BINDING>` and the global `fetch` in app code are inputs with
+`sdk: false` (`input_around_sdk`). The `session` callback is the one place that reads the
+request by itself: it reads the app's session cookie.
+
+**Entries.** The SDK does not know the app's routes. The analyzer takes them from the app's
+router.
+
+## Options
+
+| Option                                | Meaning                                                             | Default            |
+| ------------------------------------- | ------------------------------------------------------------------- | ------------------ |
+| `build`                               | The `build` export of `consentedge.build.ts`                        | required           |
+| `db`                                  | The app's D1 database                                               | required           |
+| `coreUrl`                             | Core's base URL                                                     | required           |
+| `signingKey`                          | The app's Ed25519 private JWK, or its JSON                          | required           |
+| `siteOrigin`                          | The origin of the site the middleware stands on                     | required           |
+| `session`                             | `(request) => { user, organisation?, authority? } \| null`          | required           |
+| `organisationOf`                      | `(user) => organisation \| null`, for the consent query             | none               |
+| `features`                            | `{ name: [declaration IDs] }`                                       | none               |
+| `stores`                              | Every store of labelled data                                        | none               |
+| `basePath`                            | Path of the endpoints for core                                      | `/consentedge`     |
+| `gateKeys`                            | The middleware's public keys, instead of reading them from the site | read from the site |
+| `gateFetch`, `fetch`, `outboundFetch` | `fetch` for the middleware's keys, for core, for `outbound`         | the global `fetch` |
+| `consentValidity`                     | How long a consent lasts on this site                               | `P1Y`              |
+| `assumeBuildInForce`                  | Let the build stand in until a policy version was read from core    | `false`            |
+| `maintainOnSchedule`                  | Run `maintain()` on every scheduled event                           | `true`             |
+| `maxSubjectsPerSync`                  | Most subjects exchanged in one sync run                             | 100                |
+| `cacheTtlMs`                          | How long an isolate reuses the policy version it read from D1       | 30 000             |
+| `tablePrefix`                         | Prefix of the SDK's tables                                          | `consentedge_`     |
+| `portalUrl`, `coreIssuer`             | The privacy portal; the issuer of core's signatures                 | from `coreUrl`     |
+| `deliverExport`                       | Stores an export bundle and returns `{ url, expiresAt }`            | exports fail       |
+| `now`                                 | Clock in epoch milliseconds                                         | `Date.now`         |
+| `onError`                             | Told about failures of background work. The SDK itself logs nothing | none               |
+
+## Errors
+
+| Error                                                            | When                                                                     |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `ConfigurationError`                                             | Options, the build or a store definition cannot be used                  |
+| `ScopeError`                                                     | Called outside the handlers `withConsentedge` wraps                      |
+| `LabelError`                                                     | Labelled data used where its labels do not allow: a fault of the program |
+| `InputError`                                                     | A request input does not fit its schema                                  |
+| `RecordRefusedError`                                             | A withdrawal that the record rules do not allow                          |
+| `CoreUnreachableError`, `CoreResponseError`, `EventRefusedError` | Background work with core; reported through `onError`                    |
+
+A `Refused` is not an error.
 
 ## Choices
 
-What the protocol leaves to the SDK. Each can change while the protocol is at version 0.
+Where the model and PROTOCOL.md leave something open, this is what the SDK does.
 
-1. **Nothing published, nothing on.** Until the first manifest has been fetched from core every
-   purpose is `purpose_unknown`. `useCompiledManifestUntilSynced` is for local development.
-2. **Reconciliation limit:** seven days by default; `null` disables it. Before the first complete
-   sync it counts from the creation of the tables. A poke's partial sync does not count. The
-   decision reason `reconciliation_overdue` is the SDK's own; it is not a protocol reason.
-3. **Document revisions** reach the app through `policy.published` and, as the recovery for a
-   missed webhook, through the list of versions in force that every full sync reads. The current
-   revision of a document is the highest one announced for any locale and region. Both carry the
-   tier and `noticeFrom`, from which the notice prompts follow.
-4. **Instrument to document:** `contract` → `terms`, `processor_agreement` →
-   `processing_agreement`, `confidentiality_terms` → `data_use` (`instrumentDocuments`).
-5. **"Deployment has the purpose enabled"** is read from core with the published manifest.
-   Until core has said, a published manifest's required purposes are on and its optional ones
-   off, as core starts them; with the compiled-in manifest as a stand-in everything is on.
-   `disabledPurposes` is an additional local switch.
-6. **Recording** is for person and organisation subjects of this app. A person is its own actor by
-   default, with the authority the event type needs. An organisation's `granted`, `withdrawn`,
-   `objected` and `accepted` need an explicit actor. Authority that does not cover the event type
-   is refused locally rather than sent to core to be rejected.
-7. **Events core rejects** are retried or leave the synced set, and a rejected consent does not
-   count (see "Events core refuses"). `status().outbox` shows `pending`, `retrying` and
-   `rejected`. Deleting what was stored on a consent core never accepted is the stricter reading
-   of C6; the deletion callback is told the reason `rejected`.
-8. **`request_completed` is recorded by core, not by the app.** The app reports the status of a
-   finished request (`POST /v1/requests/{id}/status`) and answers `GET /requests/{id}`; core
-   records the event.
-9. **Erasure does not delete consent records.** The SDK's own events about the subject are
-   evidence and would return with the next sync anyway. An export includes them.
-10. **Deletion scope.** The callback is told which items are stored for the purpose alone; items
-    that also name another purpose are listed separately and left to the app, whatever the state
-    of the other purpose.
-11. **Prompts.** `announcement` is a new kind beside the protocol's `consent`, `acceptance` and
-    `notice`: an optional consent purpose the subject never answered and was not told about.
-    Whether it was shown is local state (`markAnnounced`), not an event. A `notice` is due for a
-    notice document the subject was never shown (`cause: "first"`), and for any document the
-    subject was shown or accepted that changed since by an additive or breaking change
-    (`cause: "changed"`, with the `tier`): the subject must have seen a version that took effect
-    at or after the document's `noticeFrom`, as in core's own evaluation. Editorial changes pass
-    silently. A document that needs a new acceptance gets the acceptance prompt only.
-12. **Storage check.** An item that names several purposes may be stored while at least one of
-    them is entitled. A write that lists no items is refused.
-13. **Input filter.** Declared inputs are the items with operation `collect` in purposes whose
-    `routes` cover the path. Body fields map to data items by an explicit `fields` map, otherwise
-    by identical name. Top level only.
-14. **Route patterns:** `*` matches any run of characters; a trailing `/*` also matches the bare
-    prefix.
-15. **Webhook and signature replay.** A signature `jti` is accepted once (kept until it expires);
-    a webhook `id` is ignored for seven days after it was handled.
-16. **Core's key set** is fetched when none is cached, by every full sync, and at most once a
-    minute per isolate when a signature fails with an unknown key.
-17. **`/export` and `/erase` answer `202`** with `{ id }`; the ID is core's request ID.
-18. **`status().manifestIsCompiled`** compares the published manifest with the compiled-in one by
-    canonical form and without the `commit`, so a module checked into the repository (placeholder
-    commit) matches the manifest CI pushed from the same declarations.
-19. **`dashboardUrl`** defaults to `/user/` under `coreUrl`, where core serves the user dashboard.
-20. **Core's answers carry the protocol header.** An answer without a supported
-    `Consentedge-Protocol` value is not taken for core's (`CoreResponseError`,
-    `unsupported_protocol_version`). The key set at `/.well-known/jwks.json` is exempt.
-21. **`fieldNotices(route, fields)`** returns, per form field, the purposes that collect its data
-    item on the route with instrument, retention, recipients and section text (legal rule N3).
-    Rendering is the app's.
-22. **`instrumentDocuments` must not name a notice document**, and `accept` refuses one.
+| Choice                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------- |
+| The build module is `consentedge.build.ts`, exports `build` and registers its type by module augmentation            |
+| Labels join by union; a value is usable by a declaration when its labels are within the declaration's reach          |
+| A refusal is a value (`Refused`), and it passes through the steps and writes it is handed to                         |
+| For the party the consent header names, `ent` decides; a later withdrawal in the app's records overrides it          |
+| The middleware's state is not used for another party than the one it names                                           |
+| Without a consent header the jurisdiction comes from `request.cf`; in the background it is unknown unless given      |
+| Nothing is entitled from local state before a policy version was read from core                                      |
+| "Processed" is: declaration code that ran with the labels that went in, declarations written to, labels responded    |
+| A write checks the current party's consent, also when the row is about somebody else; use `asParty` for that         |
+| A feature is a name for a list of declarations, given in the options; it is entitled when all of them are            |
+| A query for a user ID picks the party by the declaration's owner; the organisation comes from `organisationOf`       |
+| A member's authority defaults to none; a person's own to both scopes                                                 |
+| Withdrawal deletes the declaration's own data, not the data of declarations that depend on it                        |
+| A row goes when its subject column belongs to the declaration; otherwise the declaration's columns are set to `NULL` |
+| The age of data is given per declaration and table; KV uses the retention as expiry; R2 goes by upload time          |
+| An erasure does not remove the app's copy of the consent records: core holds them, and sync would bring them back    |
+| A transient refusal by core is retried for a week                                                                    |
+| `not_in_jurisdiction` answers 404; `declaration_not_offered` 503; every other refusal `consent_required` 403         |
+| The identity assertion names the site's origin as `aud` and is valid for five minutes                                |
 
-## Known gaps
+## Limits
 
-- No client for `GET /v1/entitlements`: the app decides locally and never needs it.
-- Device subjects are not recorded (they belong to the gate).
-- An export does not check that every store has an `export` callback; only erasure is strict.
-- The owner of a purpose is not checked when recording: a person can consent to a purpose whose
-  data belongs to an organisation, which core's user dashboard refuses. The entitlement function
-  asks for both parties' consent there; which of the two is meant is open.
-- Bucket digests are recomputed by whichever run refreshes a dirty subject; two overlapping runs
-  can leave a bucket digest one step behind until that bucket is touched again. The effect is one
-  superfluous or one late exchange, never a wrong grant.
-- The storage wrapper checks what the caller declares, not what the SQL does. The flow framework
-  is the place for stronger guarantees.
+- **Audience of a response.** Labels name declarations, not subjects. `respond` checks that the
+  current party is entitled to the labels. It cannot tell whose data the value is.
+- **Opening is checked at run time and by the analyzer, not by the types.** `open(value)` accepts
+  any labelled value in the types; the reach is checked when it runs. `label(value)` is typed
+  `Labelled<T, never>` so that it fits the declared result, which the decorator checks.
+- **A store without a schema takes anything in the types.** `kv` and `queue` without `schema` hold
+  `unknown`, so a wrongly labelled value is caught at run time only.
+- **Inside declaration code values are plain.** Nothing in the SDK stops such code from writing
+  them to `console.log` or the global `fetch`. That is the analyzer's to find.
+- **The same zone.** A Worker's `fetch` to its own zone may not pass through the middleware. Then
+  the middleware's keys cannot be read from the site: pass `gateKeys`, or a service binding's
+  `fetch` as `gateFetch`.
+- **Cookies and local storage as outputs** have no API here. The app sets cookies on its
+  responses itself; the middleware enforces the patterns.
+- **An R2 export** lists keys, sizes and upload times, not contents.
+- **Request events.** The app does not record `request_export` or `request_erasure` itself.
+  Requests are filed in the privacy portal and arrive from core.
+- **No reconciliation limit.** Local consent keeps counting however long ago the last sync was.
 
-## Tests
+## What the flow prototype showed
 
-The SDK against the real core Worker is covered by the end-to-end suite in `examples/app/e2e`.
+The SDK's labels grew out of a prototype (`packages/flow`, removed). What it measured still
+holds for the design kept here:
 
-`pnpm --filter @consentedge/sdk test` runs in workerd through `@cloudflare/vitest-plugin` against
-a real local D1 database (`wrangler.jsonc` exists only for this). Each test gets its own table
-prefix. Core is played by `test/support/core-double.ts`, a fetch handler built from the schema
-package that follows the protocol, can be made unreachable, and signs requests as core does. It is
-the remote party, not a fake of a binding.
+- **Compile-time labels stay readable and cheap.** A wrong wiring is a short error that names
+  the offending declaration (see above). The number of declarations had no measurable effect on
+  the type check up to 100; the cost is per call, 0.03 to 0.06 ms in `tsgo`.
+- **The run-time cost is small against a D1 query**: 2 to 3 µs per step in the prototype, against
+  270 to 430 µs for a local D1 point read.
+- **Keep the types slim.** Declarations only. Every further type parameter shows up in every
+  error.
+- **The run-time check stays.** The types are an early warning, not the enforcement.
+- **Values need an envelope where they rest.** For KV the labels are in the value, not in the
+  metadata.
+- **Step-by-step adoption works**: converted and unconverted code share a Worker, a database and
+  a queue. `readParam` is the explicit way to label a value at the edge.
+
+What did not carry over: labels that name subjects and cohorts, lineage records, purposes that
+intersect on a join (labels now join by union), and processors with declared inputs (now
+`declaration(id)`).
+
+## Commands and tests
+
+```sh
+pnpm --filter @consentedge/sdk typecheck   # wrangler types, then tsgo; includes test/types.test.ts
+pnpm --filter @consentedge/sdk test        # vitest in workerd
+pnpm --filter @consentedge/sdk fixture     # after changing test/support/PRIVACY.md
+```
+
+Tests run in workerd through `@cloudflare/vitest-plugin`, against real local D1, KV, R2 and a
+real queue (`wrangler.jsonc` is the test harness only). Nothing is faked.
+
+- `test/support/core-double.ts` plays core: a fetch handler that follows the protocol (routes,
+  tokens, digests, record rules) and keeps its events in memory. It is the remote party, not a
+  binding.
+- `test/support/harness.ts` builds one world per test: fresh keys, a fresh table prefix, a
+  middleware that signs consent headers as the real one does, a clock, and `call(input, fn)`,
+  which runs `fn` inside a request to the wrapped handlers.
+- `test/support/app.ts` is a small app: stores, declaration code in both forms, features.
+- `test/support/worker.ts` is the test Worker. Its queue consumer keeps what it receives, so a
+  test can see what went through the real queue.

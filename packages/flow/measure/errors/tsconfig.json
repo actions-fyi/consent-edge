@@ -1,7 +1,0 @@
-{
-  "extends": "../../../../tsconfig.base.json",
-  "compilerOptions": {
-    "types": ["../../example/worker-configuration.d.ts"]
-  },
-  "include": ["wrong-wiring.ts"]
-}
