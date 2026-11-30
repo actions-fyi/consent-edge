@@ -1,0 +1,383 @@
+{
+  "declarations": [
+    {
+      "block": "sha256:8eb0c9d751ca2e6246513f78d3f2b315e9e9f4379967b0ee6341723ee01e2d76",
+      "category": "necessary",
+      "cookies": ["session"],
+      "data": {
+        "account.email": ["collect", "store", "use"]
+      },
+      "dependsOn": [],
+      "hosts": [],
+      "id": "account",
+      "jurisdiction": [],
+      "optional": false,
+      "owner": "person",
+      "recipients": [],
+      "retention": "P2Y",
+      "revision": 1,
+      "scripts": [],
+      "storage": []
+    },
+    {
+      "block": "sha256:648796652d218d318fda16551686ce04553d4cf3e8744b44b6dde61f82ed11e7",
+      "category": "necessary",
+      "cookies": [],
+      "data": {
+        "catalogue.editions": ["store", "use"]
+      },
+      "dependsOn": [],
+      "hosts": [],
+      "id": "catalogue",
+      "jurisdiction": [],
+      "optional": false,
+      "owner": "public",
+      "recipients": [],
+      "revision": 1,
+      "scripts": [],
+      "storage": []
+    },
+    {
+      "block": "sha256:7e8549566815a8482e5a9bb25570d05906024ef1fb88c963c135baf97858ebdc",
+      "category": "functionality",
+      "cookies": [],
+      "data": {
+        "newsletter.day": ["collect", "store", "use"]
+      },
+      "dependsOn": ["account", "catalogue"],
+      "hosts": ["mailer.example"],
+      "id": "newsletter",
+      "jurisdiction": [],
+      "optional": true,
+      "owner": "person",
+      "recipients": ["example-mailer"],
+      "retention": "P1Y",
+      "revision": 1,
+      "scripts": [],
+      "storage": []
+    },
+    {
+      "block": "sha256:a5ea24ac2c4013a6df3f8c425b26dcfe6054c85a546353746eb204e72e57cc0d",
+      "category": "performance",
+      "cookies": ["_perf_*"],
+      "data": {
+        "usage.page_views": ["collect", "store", "use"]
+      },
+      "dependsOn": [],
+      "hosts": [],
+      "id": "performance-tracking",
+      "jurisdiction": [],
+      "optional": true,
+      "owner": "person",
+      "recipients": [],
+      "retention": "P90D",
+      "revision": 1,
+      "scripts": [],
+      "storage": []
+    }
+  ],
+  "graph": {
+    "app": "fixture",
+    "edges": [
+      {
+        "from": "src/index.ts#consume:receive:queue:JOBS",
+        "to": "src/newsletter.ts#Mailer.deliver:step:newsletter"
+      },
+      {
+        "from": "src/newsletter.ts#Mailer.deliver:external:mailer.example",
+        "to": "src/newsletter.ts#Mailer.deliver:step:newsletter"
+      },
+      {
+        "from": "src/newsletter.ts#Mailer.deliver:step:newsletter",
+        "to": "src/newsletter.ts#Mailer.deliver:outbound:mailer.example"
+      },
+      {
+        "from": "src/newsletter.ts#compose:step:newsletter",
+        "to": "src/routes.ts#app.post(/newsletter/:id):send:queue:JOBS"
+      },
+      {
+        "from": "src/routes.ts#app.get(/):cookies:_perf_id:performance-tracking",
+        "to": "src/tracking.ts#track:step:performance-tracking"
+      },
+      {
+        "from": "src/routes.ts#app.get(/users/:id):first:d1:DB.users(email,id)",
+        "to": "src/routes.ts#app.get(/users/:id):respond"
+      },
+      {
+        "from": "src/routes.ts#app.post(/newsletter/:id):first:d1:DB.users(email)",
+        "to": "src/newsletter.ts#compose:step:newsletter"
+      },
+      {
+        "from": "src/routes.ts#app.post(/newsletter/:id):get:kv:CACHE/edition:",
+        "to": "src/newsletter.ts#compose:step:newsletter"
+      },
+      {
+        "from": "src/routes.ts#app.post(/signup):body:account",
+        "to": "src/routes.ts#app.post(/signup):field:email"
+      },
+      {
+        "from": "src/routes.ts#app.post(/signup):body:account",
+        "to": "src/routes.ts#app.post(/signup):field:id"
+      },
+      {
+        "from": "src/routes.ts#app.post(/signup):combine",
+        "to": "src/routes.ts#app.post(/signup):respond"
+      },
+      {
+        "from": "src/routes.ts#app.post(/signup):field:email",
+        "to": "src/routes.ts#app.post(/signup):insert:d1:DB.users.email"
+      },
+      {
+        "from": "src/routes.ts#app.post(/signup):field:id",
+        "to": "src/routes.ts#app.post(/signup):combine"
+      },
+      {
+        "from": "src/routes.ts#app.post(/signup):field:id",
+        "to": "src/routes.ts#app.post(/signup):insert:d1:DB.users.id"
+      },
+      {
+        "from": "src/tracking.ts#track:step:performance-tracking",
+        "to": "src/tracking.ts#recordView:insert:d1:DB.page_views.path"
+      },
+      {
+        "from": "src/tracking.ts#track:step:performance-tracking",
+        "to": "src/tracking.ts#recordView:insert:d1:DB.page_views.seen_at"
+      },
+      {
+        "from": "src/tracking.ts#track:step:performance-tracking",
+        "to": "src/tracking.ts#recordView:insert:d1:DB.page_views.user_id"
+      }
+    ],
+    "entries": [
+      {
+        "inputs": ["src/routes.ts#app.get(/):cookies:_perf_id:performance-tracking"],
+        "kind": "page",
+        "method": "GET",
+        "path": "/"
+      },
+      {
+        "inputs": [
+          "src/routes.ts#app.post(/newsletter/:id):first:d1:DB.users(email)",
+          "src/routes.ts#app.post(/newsletter/:id):get:kv:CACHE/edition:",
+          "src/routes.ts#app.post(/newsletter/:id):params:id:account"
+        ],
+        "kind": "api",
+        "method": "POST",
+        "path": "/newsletter/:id"
+      },
+      {
+        "inputs": ["src/routes.ts#app.post(/signup):body:account"],
+        "kind": "api",
+        "method": "POST",
+        "path": "/signup"
+      },
+      {
+        "inputs": [
+          "src/routes.ts#app.get(/users/:id):first:d1:DB.users(email,id)",
+          "src/routes.ts#app.get(/users/:id):params:id:account"
+        ],
+        "kind": "api",
+        "method": "GET",
+        "path": "/users/:id"
+      }
+    ],
+    "nodes": [
+      {
+        "at": "src/index.ts#consume",
+        "id": "src/index.ts#consume:receive:queue:JOBS",
+        "kind": "input",
+        "labels": ["account", "catalogue", "newsletter"],
+        "name": "queue:JOBS",
+        "sdk": true,
+        "source": "store"
+      },
+      {
+        "at": "src/newsletter.ts#Mailer.deliver",
+        "id": "src/newsletter.ts#Mailer.deliver:external:mailer.example",
+        "kind": "input",
+        "labels": ["newsletter"],
+        "name": "mailer.example",
+        "sdk": true,
+        "source": "external"
+      },
+      {
+        "at": "src/newsletter.ts#Mailer.deliver",
+        "id": "src/newsletter.ts#Mailer.deliver:outbound:mailer.example",
+        "kind": "output",
+        "labels": ["account", "catalogue", "newsletter"],
+        "sink": "host",
+        "target": "mailer.example"
+      },
+      {
+        "at": "src/newsletter.ts#Mailer.deliver",
+        "id": "src/newsletter.ts#Mailer.deliver:step:newsletter",
+        "kind": "step",
+        "labels": ["account", "catalogue", "newsletter"]
+      },
+      {
+        "at": "src/newsletter.ts#compose",
+        "id": "src/newsletter.ts#compose:step:newsletter",
+        "kind": "step",
+        "labels": ["account", "catalogue", "newsletter"]
+      },
+      {
+        "at": "src/routes.ts#app.get(/)",
+        "id": "src/routes.ts#app.get(/):cookies:_perf_id:performance-tracking",
+        "kind": "input",
+        "labels": ["performance-tracking"],
+        "name": "_perf_id",
+        "sdk": true,
+        "source": "cookies"
+      },
+      {
+        "at": "src/routes.ts#app.get(/users/:id)",
+        "id": "src/routes.ts#app.get(/users/:id):first:d1:DB.users(email,id)",
+        "kind": "input",
+        "labels": ["account"],
+        "name": "d1:DB.users",
+        "sdk": true,
+        "source": "store"
+      },
+      {
+        "at": "src/routes.ts#app.get(/users/:id)",
+        "id": "src/routes.ts#app.get(/users/:id):params:id:account",
+        "kind": "input",
+        "labels": ["account"],
+        "name": "id",
+        "sdk": true,
+        "source": "params"
+      },
+      {
+        "at": "src/routes.ts#app.get(/users/:id)",
+        "id": "src/routes.ts#app.get(/users/:id):respond",
+        "kind": "output",
+        "labels": ["account"],
+        "sink": "response"
+      },
+      {
+        "at": "src/routes.ts#app.post(/newsletter/:id)",
+        "id": "src/routes.ts#app.post(/newsletter/:id):first:d1:DB.users(email)",
+        "kind": "input",
+        "labels": ["account"],
+        "name": "d1:DB.users",
+        "sdk": true,
+        "source": "store"
+      },
+      {
+        "at": "src/routes.ts#app.post(/newsletter/:id)",
+        "id": "src/routes.ts#app.post(/newsletter/:id):get:kv:CACHE/edition:",
+        "kind": "input",
+        "labels": ["catalogue"],
+        "name": "kv:CACHE/edition:",
+        "sdk": true,
+        "source": "store"
+      },
+      {
+        "at": "src/routes.ts#app.post(/newsletter/:id)",
+        "id": "src/routes.ts#app.post(/newsletter/:id):params:id:account",
+        "kind": "input",
+        "labels": ["account"],
+        "name": "id",
+        "sdk": true,
+        "source": "params"
+      },
+      {
+        "at": "src/routes.ts#app.post(/newsletter/:id)",
+        "id": "src/routes.ts#app.post(/newsletter/:id):send:queue:JOBS",
+        "kind": "output",
+        "labels": ["account", "catalogue", "newsletter"],
+        "sink": "store",
+        "target": "queue:JOBS"
+      },
+      {
+        "at": "src/routes.ts#app.post(/signup)",
+        "id": "src/routes.ts#app.post(/signup):body:account",
+        "kind": "input",
+        "labels": ["account"],
+        "sdk": true,
+        "source": "body"
+      },
+      {
+        "at": "src/routes.ts#app.post(/signup)",
+        "id": "src/routes.ts#app.post(/signup):combine",
+        "kind": "step",
+        "labels": ["account"]
+      },
+      {
+        "at": "src/routes.ts#app.post(/signup)",
+        "id": "src/routes.ts#app.post(/signup):field:email",
+        "kind": "step",
+        "labels": ["account"]
+      },
+      {
+        "at": "src/routes.ts#app.post(/signup)",
+        "id": "src/routes.ts#app.post(/signup):field:id",
+        "kind": "step",
+        "labels": ["account"]
+      },
+      {
+        "at": "src/routes.ts#app.post(/signup)",
+        "id": "src/routes.ts#app.post(/signup):insert:d1:DB.users.created_at",
+        "kind": "output",
+        "labels": ["account"],
+        "sink": "store",
+        "target": "d1:DB.users"
+      },
+      {
+        "at": "src/routes.ts#app.post(/signup)",
+        "id": "src/routes.ts#app.post(/signup):insert:d1:DB.users.email",
+        "kind": "output",
+        "labels": ["account"],
+        "sink": "store",
+        "target": "d1:DB.users"
+      },
+      {
+        "at": "src/routes.ts#app.post(/signup)",
+        "id": "src/routes.ts#app.post(/signup):insert:d1:DB.users.id",
+        "kind": "output",
+        "labels": ["account"],
+        "sink": "store",
+        "target": "d1:DB.users"
+      },
+      {
+        "at": "src/routes.ts#app.post(/signup)",
+        "id": "src/routes.ts#app.post(/signup):respond",
+        "kind": "output",
+        "labels": ["account"],
+        "sink": "response"
+      },
+      {
+        "at": "src/tracking.ts#recordView",
+        "id": "src/tracking.ts#recordView:insert:d1:DB.page_views.path",
+        "kind": "output",
+        "labels": ["performance-tracking"],
+        "sink": "store",
+        "target": "d1:DB.page_views"
+      },
+      {
+        "at": "src/tracking.ts#recordView",
+        "id": "src/tracking.ts#recordView:insert:d1:DB.page_views.seen_at",
+        "kind": "output",
+        "labels": ["performance-tracking"],
+        "sink": "store",
+        "target": "d1:DB.page_views"
+      },
+      {
+        "at": "src/tracking.ts#recordView",
+        "id": "src/tracking.ts#recordView:insert:d1:DB.page_views.user_id",
+        "kind": "output",
+        "labels": ["performance-tracking"],
+        "sink": "store",
+        "target": "d1:DB.page_views"
+      },
+      {
+        "at": "src/tracking.ts#track",
+        "id": "src/tracking.ts#track:step:performance-tracking",
+        "kind": "step",
+        "labels": ["performance-tracking"]
+      }
+    ],
+    "v": 0
+  },
+  "v": 0
+}

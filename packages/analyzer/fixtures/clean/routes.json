@@ -1,0 +1,80 @@
+{
+  "v": 0,
+  "app": "fixture",
+  "graph": "sha256:aaaae48f958b1f5a42d1fca41d0cb52663d5a513436a15d7f39941cf6874482e",
+  "routes": [
+    {
+      "kind": "page",
+      "method": "GET",
+      "path": "/",
+      "inputs": [
+        {
+          "id": "src/routes.ts#app.get(/):cookies:_perf_id:performance-tracking",
+          "source": "cookies",
+          "name": "_perf_id",
+          "declarations": ["performance-tracking"]
+        }
+      ],
+      "declarations": ["performance-tracking"]
+    },
+    {
+      "kind": "api",
+      "method": "POST",
+      "path": "/newsletter/:id",
+      "inputs": [
+        {
+          "id": "src/routes.ts#app.post(/newsletter/:id):first:d1:DB.users(email)",
+          "source": "store",
+          "name": "d1:DB.users",
+          "declarations": ["account", "catalogue", "newsletter"]
+        },
+        {
+          "id": "src/routes.ts#app.post(/newsletter/:id):get:kv:CACHE/edition:",
+          "source": "store",
+          "name": "kv:CACHE/edition:",
+          "declarations": ["account", "catalogue", "newsletter"]
+        },
+        {
+          "id": "src/routes.ts#app.post(/newsletter/:id):params:id:account",
+          "source": "params",
+          "name": "id",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account", "catalogue", "newsletter"]
+    },
+    {
+      "kind": "api",
+      "method": "POST",
+      "path": "/signup",
+      "inputs": [
+        {
+          "id": "src/routes.ts#app.post(/signup):body:account",
+          "source": "body",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account"]
+    },
+    {
+      "kind": "api",
+      "method": "GET",
+      "path": "/users/:id",
+      "inputs": [
+        {
+          "id": "src/routes.ts#app.get(/users/:id):first:d1:DB.users(email,id)",
+          "source": "store",
+          "name": "d1:DB.users",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/routes.ts#app.get(/users/:id):params:id:account",
+          "source": "params",
+          "name": "id",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account"]
+    }
+  ]
+}
