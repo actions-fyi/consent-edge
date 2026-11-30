@@ -7,7 +7,9 @@ import {
   canonicalGraph,
   hashGraph,
   INPUT_SOURCES,
+  isRequestEntry,
   NodeIdSchema,
+  REQUEST_ENTRY_KINDS,
   ROUTE_METHODS,
   RoutePathSchema,
   type DataGraph,
@@ -22,7 +24,7 @@ export const ROUTE_MAP_CONTENT_TYPE = "application/json";
 /** Valibot schema for one route of the map. */
 export const MappedRouteSchema = v.strictObject({
   /** `api`: refused with a problem. `page`: interrupted with the consent page. */
-  kind: v.picklist(["api", "page"]),
+  kind: v.picklist(REQUEST_ENTRY_KINDS),
   method: v.picklist(ROUTE_METHODS),
   path: RoutePathSchema,
   /** The route's inputs, sorted by ID, each with the declarations its data can reach. */
@@ -34,7 +36,10 @@ export const MappedRouteSchema = v.strictObject({
       declarations: DeclarationIdListSchema,
     }),
   ),
-  /** Every declaration the route can reach: the union over its inputs, sorted. */
+  /**
+   * Every declaration the route can reach, sorted: the union over its inputs and over the steps
+   * and outputs its code runs without an input.
+   */
   declarations: DeclarationIdListSchema,
 });
 /** One route of the map. */
@@ -56,9 +61,13 @@ export const RouteMapSchema = v.strictObject({
 export type RouteMap = v.InferOutput<typeof RouteMapSchema>;
 
 /**
- * Projects the graph onto its routes (protocol §13). For every entry and each of its inputs: the
- * declarations the input's data can reach are the labels of the input and of every node that can
- * be reached from it along the edges.
+ * Projects the graph onto its routes (protocol §13): the entries a request reaches. Queue and
+ * scheduled entries are left out; a route that is no data path stays, with no declaration.
+ *
+ * For every route and each of its inputs: the declarations the input's data can reach are the
+ * labels of the input and of every node that can be reached from it along the edges. The route's
+ * declarations are those of its inputs and what can be reached the same way from the nodes it
+ * `runs`.
  */
 export async function routeMap(graph: DataGraph): Promise<RouteMap> {
   const canonical = canonicalGraph(graph);
@@ -83,7 +92,7 @@ export async function routeMap(graph: DataGraph): Promise<RouteMap> {
     return [...labels].toSorted();
   };
 
-  const routes = canonical.entries.map((entry) => {
+  const routes = canonical.entries.filter(isRequestEntry).map((entry) => {
     const inputs = entry.inputs.flatMap((id) => {
       const node = byId.get(id);
       if (node?.kind !== "input") return [];
@@ -101,7 +110,12 @@ export async function routeMap(graph: DataGraph): Promise<RouteMap> {
       method: entry.method,
       path: entry.path,
       inputs,
-      declarations: [...new Set(inputs.flatMap((input) => input.declarations))].toSorted(),
+      declarations: [
+        ...new Set([
+          ...inputs.flatMap((input) => input.declarations),
+          ...entry.runs.flatMap(reach),
+        ]),
+      ].toSorted(),
     };
   });
   return { v: PROTOCOL_VERSION, app: canonical.app, graph: await hashGraph(graph), routes };

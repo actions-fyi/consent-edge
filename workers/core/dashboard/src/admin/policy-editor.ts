@@ -329,9 +329,8 @@ export async function compareWith(
 
 /**
  * Sets the revisions a change needs (protocol §5, "Revision rules"): a declaration whose change
- * is breaking gets the revision after the one in force, and a revision that was raised without
- * a breaking change goes back to the one in force. Returns the content unchanged when the
- * comparison has no such violation.
+ * is breaking gets the revision after the one in force. A revision that was raised by hand stays:
+ * it is allowed. Returns the content unchanged when the comparison has no such violation.
  */
 export async function fixRevisions(inForce: string | null, content: string): Promise<string> {
   const comparison = await compareWith(inForce, content);
@@ -344,9 +343,6 @@ export async function fixRevisions(inForce: string | null, content: string): Pro
     const revision = error.declaration === undefined ? undefined : before.get(error.declaration);
     if (error.declaration === undefined || revision === undefined) continue;
     if (error.code === "breaking_without_revision") wanted.set(error.declaration, revision + 1);
-    if (error.code === "revision_raised_without_breaking_change") {
-      wanted.set(error.declaration, revision);
-    }
   }
   if (wanted.size === 0) return content;
   return formatPrivacyMd({

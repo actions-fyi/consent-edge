@@ -58,6 +58,7 @@ export function storedComparison(comparison: PolicyComparison): StoredComparison
   return {
     reasons: comparison.reasons,
     errors: comparison.errors,
+    notes: comparison.notes,
     askAgain: comparison.askAgain,
     declarations: comparison.declarations,
     text: comparison.text,

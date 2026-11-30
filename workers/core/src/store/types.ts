@@ -5,6 +5,7 @@
 import type {
   AddedCategory,
   ChangeError,
+  ChangeNote,
   ChangeReason,
   ConsentProof,
   CspMode,
@@ -70,6 +71,8 @@ export interface AppInput {
 export interface StoredComparison {
   reasons: ChangeReason[];
   errors: ChangeError[];
+  /** What the comparison points out without forbidding it, such as a revision raised by itself. */
+  notes: ChangeNote[];
   askAgain: string[];
   declarations: DeclarationChange[];
   text: "unchanged" | "editorial";

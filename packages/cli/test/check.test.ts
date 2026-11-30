@@ -2,8 +2,9 @@
  * `consentedge check`, end to end on the analyzer's fixture projects.
  */
 import { readdirSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { entryKey, hashGraph, parseLock } from "@consentedge/schema";
 import { expect, test } from "vitest";
 import { EXIT } from "../src/index.ts";
 import {
@@ -15,6 +16,7 @@ import {
   GENERATED,
   lineOf,
   report,
+  tempDir,
   touch,
 } from "./helpers.ts";
 
@@ -29,7 +31,7 @@ test("the clean project passes, and nothing is written", async () => {
   const result = await cli(["check"], { cwd: root });
   expect(result.stderr).toBe("");
   expect(result.stdout).toMatch(
-    /^consentedge check: fixture\n {2}25 nodes, 17 edges, 4 entries, 2 background handlers\n {2}graph sha256:[0-9a-f]{64}\n\nok: the data paths and the declarations agree\n$/,
+    /^consentedge check: fixture\n {2}25 nodes, 17 edges, 6 entries \(4 routes\)\n {2}graph sha256:[0-9a-f]{64}\n\nok: the data paths and the declarations agree\n$/,
   );
   expect(result.code).toBe(EXIT.ok);
   expect(await contents(root, [...GENERATED, "PRIVACY.md"])).toEqual(before);
@@ -51,8 +53,8 @@ test("--json prints the report", async () => {
     warnings: [],
     stale: [],
   });
-  expect(result.graph).toMatchObject({ nodes: 25, edges: 17, entries: 4 });
-  expect(result.graph?.background.map((entry) => entry.kind)).toEqual(["queue", "scheduled"]);
+  // The entries are the four routes, the queue consumer and the scheduled job.
+  expect(result.graph).toMatchObject({ nodes: 25, edges: 17, entries: 6, routes: 4 });
 });
 
 test("--root names the project", async () => {
@@ -177,14 +179,25 @@ test("a revision that went down is invalid", async () => {
   ]);
 });
 
-test("a revision raised by hand without a breaking change is a warning", async () => {
+test("a revision raised without a breaking change is allowed: no warning, only stale files", async () => {
   const root = await fixture("clean");
   await edit(root, "PRIVACY.md", (text) => text.replace("revision: 1", "revision: 2"));
   const result = await report(root);
-  expect(result.warnings).toHaveLength(1);
-  expect(result.warnings[0]).toContain("Revision of account was raised without a breaking change");
+  expect(result.invalid).toEqual([]);
+  expect(result.warnings).toEqual([]);
   expect(result.raise).toEqual([]);
   expect(result.drift).toEqual([]);
+  expect(result.declarations).toEqual([
+    {
+      declaration: "account",
+      status: "changed",
+      tier: "breaking",
+      reasons: [{ code: "revision_raised", tier: "breaking" }],
+    },
+  ]);
+  expect(result.stale).toEqual(["consentedge.lock.json", "consentedge.build.ts"]);
+  expect((await cli(["update"], { cwd: root })).code).toBe(EXIT.ok);
+  expect(await report(root)).toMatchObject({ code: EXIT.ok, warnings: [], stale: [] });
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -245,18 +258,46 @@ test("a generated file a formatter has laid out differently is not stale", async
 test("a route that reads nothing is in the route map and is no data path", async () => {
   const root = await fixture("clean", "differences/static-route");
   const result = await report(root);
-  // No difference of the data paths, so no drift; the route map and the build module are stale.
-  expect(result).toMatchObject({ differences: [], drift: [], code: EXIT.failed });
-  expect(result.stale).toEqual(["routes.json", "consentedge.build.ts"]);
+  // The entry is a difference of the graph. It concerns no node, so it is no drift, and no
+  // declaration has to change for it. The generated files are stale.
+  expect(result.differences).toEqual([
+    { element: "entry", change: "added", key: "GET /health", nodes: [], touches: [] },
+  ]);
+  expect(result).toMatchObject({ drift: [], raise: [], code: EXIT.failed });
+  expect(result.stale).toEqual([...GENERATED]);
   expect((await cli(["update"], { cwd: root })).code).toBe(EXIT.ok);
+  expect(await report(root)).toMatchObject({ code: EXIT.ok, differences: [], stale: [] });
   const routes = JSON.parse(await readFile(path.join(root, "routes.json"), "utf8")) as {
     routes: { path: string; declarations: string[] }[];
   };
   expect(routes.routes.find((route) => route.path === "/health")).toMatchObject({
     declarations: [],
   });
-  const lock = await readFile(path.join(root, "consentedge.lock.json"), "utf8");
-  expect(lock).not.toContain("/health");
+  // The lock file holds the same graph the route map names by its hash.
+  const lock = parseLock(await readFile(path.join(root, "consentedge.lock.json"), "utf8"));
+  if (!lock.ok) throw new Error("The lock file does not parse");
+  expect(lock.lock.graph.entries.map(entryKey)).toContain("GET /health");
+  expect((routes as unknown as { graph: string }).graph).toBe(await hashGraph(lock.lock.graph));
+});
+
+test("an app whose only route reads nothing writes its first lock file", async () => {
+  const root = await tempDir();
+  await writeFile(
+    path.join(root, "tsconfig.json"),
+    await readFile(path.join(FIXTURES, "clean/tsconfig.json"), "utf8"),
+  );
+  await writeFile(
+    path.join(root, "PRIVACY.md"),
+    "<!-- consentedge:policy\napp: bare\nlocale: en\n-->\n\n# Privacy policy\n\nWe process nothing.\n",
+  );
+  await mkdir(path.join(root, "src"));
+  await writeFile(
+    path.join(root, "src/index.ts"),
+    'import { respond } from "@consentedge/sdk";\nimport { Hono } from "hono";\nconst app = new Hono();\napp.get("/health", () => respond({ ok: true }));\nexport default app;\n',
+  );
+  expect(await report(root)).toMatchObject({ drift: [], invalid: [], locked: false });
+  expect((await cli(["update"], { cwd: root })).code).toBe(EXIT.ok);
+  expect(await report(root)).toMatchObject({ code: EXIT.ok, status: "ok" });
 });
 
 // ---------------------------------------------------------------------------------------------

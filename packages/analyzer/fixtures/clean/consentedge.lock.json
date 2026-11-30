@@ -153,7 +153,8 @@
         "inputs": ["src/routes.ts#app.get(/):cookies:_perf_id:performance-tracking"],
         "kind": "page",
         "method": "GET",
-        "path": "/"
+        "path": "/",
+        "runs": []
       },
       {
         "inputs": [
@@ -163,13 +164,15 @@
         ],
         "kind": "api",
         "method": "POST",
-        "path": "/newsletter/:id"
+        "path": "/newsletter/:id",
+        "runs": []
       },
       {
         "inputs": ["src/routes.ts#app.post(/signup):body:account"],
         "kind": "api",
         "method": "POST",
-        "path": "/signup"
+        "path": "/signup",
+        "runs": ["src/routes.ts#app.post(/signup):insert:d1:DB.users.created_at"]
       },
       {
         "inputs": [
@@ -178,7 +181,23 @@
         ],
         "kind": "api",
         "method": "GET",
-        "path": "/users/:id"
+        "path": "/users/:id",
+        "runs": []
+      },
+      {
+        "at": "src/index.ts#<module>",
+        "inputs": [
+          "src/index.ts#consume:receive:queue:JOBS",
+          "src/newsletter.ts#Mailer.deliver:external:mailer.example"
+        ],
+        "kind": "queue",
+        "runs": []
+      },
+      {
+        "at": "src/index.ts#<module>",
+        "inputs": [],
+        "kind": "scheduled",
+        "runs": []
       }
     ],
     "nodes": [

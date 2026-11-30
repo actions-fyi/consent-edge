@@ -7,8 +7,11 @@ import {
   declarationsForRequest,
   detectDrift,
   diffGraph,
+  entryKey,
   formatLock,
   hashGraph,
+  isDataPath,
+  isRequestEntry,
   LOCK_FILE_NAME,
   parseLock,
   routeMap,
@@ -68,9 +71,9 @@ function graph(change: (draft: DataGraph) => void = () => {}): DataGraph {
       { from: "step:profile", to: "out:export" },
     ],
     entries: [
-      { kind: "api", method: "POST", path: "/api/signup", inputs: ["in:signup.email"] },
-      { kind: "page", method: "GET", path: "/shop/:id", inputs: ["in:view.path"] },
-      { kind: "page", method: "GET", path: "/", inputs: [] },
+      { kind: "api", method: "POST", path: "/api/signup", inputs: ["in:signup.email"], runs: [] },
+      { kind: "page", method: "GET", path: "/shop/:id", inputs: ["in:view.path"], runs: [] },
+      { kind: "page", method: "GET", path: "/", inputs: [], runs: [] },
     ],
   };
   change(draft);
@@ -175,7 +178,8 @@ describe("the data-path graph (§13)", () => {
     ],
     [
       "entries are unique",
-      (draft) => draft.entries.push({ kind: "api", method: "GET", path: "/", inputs: [] }),
+      (draft) =>
+        draft.entries.push({ kind: "api", method: "GET", path: "/", inputs: [], runs: [] }),
       ["duplicate_entry"],
     ],
     [
@@ -186,11 +190,93 @@ describe("the data-path graph (§13)", () => {
           method: "PUT",
           path: "/x",
           inputs: ["step:profile", "missing"],
+          runs: [],
         }),
       ["unknown_input", "unknown_input"],
     ],
+    [
+      "what an entry runs are steps and outputs",
+      (draft) =>
+        draft.entries.push({
+          kind: "api",
+          method: "PUT",
+          path: "/x",
+          inputs: [],
+          runs: ["in:view.path", "missing", "step:profile", "out:users"],
+        }),
+      ["unknown_run", "unknown_run"],
+    ],
+    [
+      "queue and scheduled entries are unique by kind and place",
+      (draft) =>
+        draft.entries.push(
+          { kind: "queue", at: "src/index.ts#default", inputs: [], runs: [] },
+          { kind: "scheduled", at: "src/index.ts#default", inputs: [], runs: [] },
+          { kind: "queue", at: "src/index.ts#default", inputs: ["in:view.path"], runs: [] },
+        ),
+      ["duplicate_entry"],
+    ],
   ])("validity: %s", (_name, change, expected) => {
     expect(codes(graph(change))).toEqual(expected);
+  });
+
+  test("queue and scheduled handlers are entries, after the request entries", () => {
+    const withHandlers = graph((draft) => {
+      draft.entries.unshift(
+        { kind: "scheduled", at: "src/index.ts#default", inputs: [], runs: ["out:users"] },
+        { kind: "queue", at: "src/z.ts#default", inputs: ["in:view.path"], runs: [] },
+        { kind: "queue", at: "src/index.ts#default", inputs: [], runs: [] },
+      );
+    });
+    expect(validateGraph(withHandlers, IDS)).toEqual([]);
+    expect(canonicalGraph(withHandlers).entries.map(entryKey)).toEqual([
+      "GET /",
+      "POST /api/signup",
+      "GET /shop/:id",
+      "queue src/index.ts#default",
+      "queue src/z.ts#default",
+      "scheduled src/index.ts#default",
+    ]);
+    expect(withHandlers.entries.map(isRequestEntry)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+    ]);
+    expect(withHandlers.entries.map(isDataPath)).toEqual([true, true, false, true, true, false]);
+    // A handler entry has no method or path, and a request entry no place.
+    expect(
+      codes(
+        graph((draft) => {
+          (draft.entries as unknown[]).push({
+            kind: "queue",
+            method: "GET",
+            path: "/",
+            inputs: [],
+          });
+        }),
+      ),
+    ).toContain("schema");
+  });
+
+  test("the inputs and runs of an entry are sorted, each once", () => {
+    const canonical = canonicalGraph(
+      graph((draft) => {
+        draft.entries.push({
+          kind: "api",
+          method: "PUT",
+          path: "/x",
+          inputs: ["in:view.path", "in:signup.email", "in:view.path"],
+          runs: ["step:profile", "out:users", "step:profile"],
+        });
+      }),
+    );
+    expect(canonical.entries.find((entry) => entryKey(entry) === "PUT /x")).toMatchObject({
+      inputs: ["in:signup.email", "in:view.path"],
+      runs: ["out:users", "step:profile"],
+    });
   });
 
   test("the dropped label is named", () => {
@@ -341,33 +427,89 @@ describe("diffGraph (§13)", () => {
       draft.edges.shift();
       const node = draft.nodes[4];
       if (node?.kind === "output") node.target = "us.analytics.example";
-      draft.entries = draft.entries.filter((entry) => entry.path !== "/");
+      draft.entries = draft.entries.filter((entry) => entryKey(entry) !== "GET /");
       (draft.entries[1] as DataGraph["entries"][number]).inputs = [];
     });
     expect(diffGraph(graph(), after).differences).toEqual([
-      { element: "node", change: "changed", key: "out:analytics", touches: ["perf"] },
-      { element: "node", change: "added", key: "out:crm", touches: ["account", "ads"] },
+      {
+        element: "node",
+        change: "changed",
+        key: "out:analytics",
+        nodes: ["out:analytics"],
+        touches: ["perf"],
+      },
+      {
+        element: "node",
+        change: "added",
+        key: "out:crm",
+        nodes: ["out:crm"],
+        touches: ["account", "ads"],
+      },
       {
         element: "edge",
         change: "removed",
         key: "in:signup.email -> step:normalise",
+        nodes: ["in:signup.email", "step:normalise"],
         touches: ["account"],
       },
       {
         element: "edge",
         change: "added",
         key: "step:normalise -> out:crm",
+        nodes: ["out:crm", "step:normalise"],
         touches: ["account", "ads"],
       },
-      { element: "entry", change: "removed", key: "GET /", touches: [] },
-      { element: "entry", change: "changed", key: "GET /shop/:id", touches: ["perf"] },
+      { element: "entry", change: "removed", key: "GET /", nodes: [], touches: [] },
+      {
+        element: "entry",
+        change: "changed",
+        key: "GET /shop/:id",
+        nodes: ["in:view.path"],
+        touches: ["perf"],
+      },
     ]);
   });
 
   test("a changed label touches the declarations before and after", () => {
     const after = graph((draft) => ((draft.nodes[4] as GraphNode).labels = ["ads"]));
     expect(diffGraph(graph(), after).differences).toEqual([
-      { element: "node", change: "changed", key: "out:analytics", touches: ["ads", "perf"] },
+      {
+        element: "node",
+        change: "changed",
+        key: "out:analytics",
+        nodes: ["out:analytics"],
+        touches: ["ads", "perf"],
+      },
+    ]);
+  });
+
+  test("an entry touches what it reads and what it runs; handlers are entries like any other", () => {
+    const after = graph((draft) => {
+      draft.entries.push(
+        { kind: "api", method: "POST", path: "/rebuild", inputs: [], runs: ["out:analytics"] },
+        {
+          kind: "queue",
+          at: "src/index.ts#default",
+          inputs: ["in:signup.email"],
+          runs: ["out:analytics"],
+        },
+      );
+    });
+    expect(diffGraph(graph(), after).differences).toEqual([
+      {
+        element: "entry",
+        change: "added",
+        key: "POST /rebuild",
+        nodes: ["out:analytics"],
+        touches: ["perf"],
+      },
+      {
+        element: "entry",
+        change: "added",
+        key: "queue src/index.ts#default",
+        nodes: ["in:signup.email", "out:analytics"],
+        touches: ["account", "perf"],
+      },
     ]);
   });
 });
@@ -398,6 +540,7 @@ describe("detectDrift (§13): one rule", () => {
             element: "node",
             change: "changed",
             key: "out:analytics",
+            nodes: ["out:analytics"],
             touches: ["perf"],
           },
           reason: "declaration_unchanged",
@@ -459,10 +602,83 @@ describe("detectDrift (§13): one rule", () => {
     const result = detectDrift(diffGraph(graph(), after), all);
     expect(result.drift).toEqual([
       {
-        difference: { element: "node", change: "added", key: "in:raw", touches: [] },
+        difference: {
+          element: "node",
+          change: "added",
+          key: "in:raw",
+          nodes: ["in:raw"],
+          touches: [],
+        },
         reason: "unlabelled",
         tier: "breaking",
       },
+    ]);
+  });
+
+  test("an entry without inputs is no data path: it comes, changes and goes without drift", () => {
+    const more = graph((draft) => {
+      draft.entries.push(
+        { kind: "api", method: "GET", path: "/health", inputs: [], runs: [] },
+        { kind: "scheduled", at: "src/index.ts#default", inputs: [], runs: [] },
+      );
+      (draft.entries[2] as DataGraph["entries"][number]).kind = "api";
+    });
+    const diff = diffGraph(graph(), more);
+    expect(diff.differences.map((entry) => [entry.change, entry.key, entry.nodes])).toEqual([
+      ["changed", "GET /", []],
+      ["added", "GET /health", []],
+      ["added", "scheduled src/index.ts#default", []],
+    ]);
+    const none = { ok: true, drift: [], raise: [], tier: null };
+    expect(detectDrift(diff, all)).toEqual(none);
+    expect(detectDrift(diffGraph(more, graph()), all)).toEqual(none);
+    // The first lock of an app whose only route reads nothing.
+    const bare: DataGraph = {
+      v: 0,
+      app: "example",
+      nodes: [],
+      edges: [],
+      entries: [{ kind: "api", method: "GET", path: "/health", inputs: [], runs: [] }],
+    };
+    expect(detectDrift(diffGraph(null, bare), { declarations: [] })).toEqual(none);
+  });
+
+  test("an entry that starts to read or run something is a data path again", () => {
+    const reads = graph((draft) => {
+      (draft.entries[2] as DataGraph["entries"][number]).inputs = ["in:view.path"];
+    });
+    expect(detectDrift(diffGraph(graph(), reads), all).drift.map((entry) => entry.reason)).toEqual([
+      "declaration_unchanged",
+    ]);
+    const runs = graph((draft) => {
+      (draft.entries[2] as DataGraph["entries"][number]).runs = ["out:users"];
+    });
+    const result = detectDrift(diffGraph(graph(), runs), all);
+    expect(result.drift.map((entry) => [entry.reason, entry.declaration, entry.tier])).toEqual([
+      ["declaration_unchanged", "account", "additive"],
+    ]);
+    expect(detectDrift(diffGraph(graph(), runs), changed(all, "account", "editorial")).ok).toBe(
+      true,
+    );
+    // An entry whose only node has no label is not "no data path".
+    const unlabelled = graph((draft) => {
+      draft.nodes.push({ id: "step:raw", kind: "step", labels: [] });
+      draft.entries.push({
+        kind: "api",
+        method: "GET",
+        path: "/raw",
+        inputs: [],
+        runs: ["step:raw"],
+      });
+    });
+    expect(
+      detectDrift(diffGraph(graph(), unlabelled), all).drift.map((entry) => [
+        entry.difference.element,
+        entry.reason,
+      ]),
+    ).toEqual([
+      ["node", "unlabelled"],
+      ["entry", "unlabelled"],
     ]);
   });
 
@@ -612,6 +828,48 @@ describe("the route map (§13)", () => {
     });
     const map = await routeMap(simple);
     expect(map.routes.map((route) => route.declarations)).toEqual([[], ["account"], ["perf"]]);
+  });
+
+  test("a route also reaches what its code runs without an input", async () => {
+    const withRuns = graph((draft) => {
+      draft.nodes.push(
+        { id: "step:rebuild", kind: "step", labels: ["ads"] },
+        { id: "out:index", kind: "output", labels: ["ads"], sink: "store", target: "kv:index" },
+      );
+      draft.edges.push({ from: "step:rebuild", to: "out:index" });
+      (draft.entries[2] as DataGraph["entries"][number]).runs = ["step:rebuild"];
+      (draft.entries[1] as DataGraph["entries"][number]).runs = ["out:analytics"];
+    });
+    expect(validateGraph(withRuns, IDS)).toEqual([]);
+    const map = await routeMap(withRuns);
+    expect(
+      map.routes.map((route) => [route.path, route.inputs.length, route.declarations]),
+    ).toEqual([
+      ["/", 0, ["ads"]],
+      ["/api/signup", 1, ["account", "perf"]],
+      ["/shop/:id", 1, ["account", "perf"]],
+    ]);
+    expect(declarationsForRequest(map, "GET", "/")?.declarations).toEqual(["ads"]);
+  });
+
+  test("only request entries are routes; the hash is of the whole graph", async () => {
+    const withHandlers = graph((draft) => {
+      draft.entries.push(
+        { kind: "queue", at: "src/index.ts#default", inputs: ["in:view.path"], runs: [] },
+        { kind: "scheduled", at: "src/index.ts#default", inputs: [], runs: ["out:users"] },
+      );
+    });
+    const map = await routeMap(withHandlers);
+    expect(map.routes).toEqual((await routeMap(graph())).routes);
+    expect(map.graph).toBe(await hashGraph(withHandlers));
+    expect(map.graph).not.toBe(await hashGraph(graph()));
+    expect(v.is(RouteMapSchema, map)).toBe(true);
+    expect(
+      v.is(RouteMapSchema, {
+        ...map,
+        routes: [{ kind: "queue", method: "GET", path: "/", inputs: [], declarations: [] }],
+      }),
+    ).toBe(false);
   });
 
   const map: Pick<RouteMap, "routes"> = {

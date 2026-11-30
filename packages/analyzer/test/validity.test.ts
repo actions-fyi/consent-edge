@@ -4,6 +4,7 @@
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { entryKey } from "@consentedge/schema";
 import { expect, test } from "vitest";
 import { analyzed, fixture, nodeOf } from "./helpers.ts";
 
@@ -69,7 +70,7 @@ test("an input read around the SDK says from where, and is part of its entry", a
     source: "body",
     sdk: false,
   });
-  expect(graph.entries.find((entry) => entry.path === "/signup")?.inputs).toEqual([
+  expect(graph.entries.find((entry) => entryKey(entry) === "POST /signup")?.inputs).toEqual([
     `${signup}:body:account`,
     `${signup}:raw:body`,
     `${signup}:raw:headers`,

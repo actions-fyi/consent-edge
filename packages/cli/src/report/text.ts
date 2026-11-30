@@ -28,10 +28,10 @@ export function statusLine(report: CheckReport): string {
 export function textReport(report: CheckReport): string {
   const out: string[] = [];
   if (report.app !== undefined && report.graph) {
-    const { nodes, edges, entries, background } = report.graph;
+    const { nodes, edges, entries, routes } = report.graph;
     out.push(
       `consentedge check: ${report.app}`,
-      `  ${nodes} nodes, ${edges} edges, ${entries} entries, ${background.length} background handlers`,
+      `  ${nodes} nodes, ${edges} edges, ${entries} entries (${routes} routes)`,
       `  graph ${report.graph.hash}`,
       "",
     );

@@ -275,11 +275,11 @@ export const en = {
   "policy.error.app_mismatch": "The policy names another site",
   "policy.error.breaking_without_revision":
     "A breaking change needs the declaration's revision raised",
-  "policy.error.revision_raised_without_breaking_change":
-    "The revision was raised, but nothing breaking changed",
   "policy.error.revision_decreased": "The revision went down",
   "policy.error.revision_not_above_history":
     "A declaration that comes back must start above every revision it had",
+  "policy.note.revision_raised_without_breaking_change":
+    "The revision was raised and nothing in the declaration itself is breaking. It counts as a new revision: a data path may have changed in the code",
   "policy.ask_again": "People who allowed these are asked again:",
   "policy.text": "Text",
   "policy.changes": "Changes",

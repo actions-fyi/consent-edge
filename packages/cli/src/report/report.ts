@@ -4,6 +4,7 @@
  */
 import {
   hashGraph,
+  isRequestEntry,
   LOCK_FILE_NAME,
   type ChangeCode,
   type DeclarationId,
@@ -19,7 +20,7 @@ import type { Inspection, InvalidPolicy } from "../inspect.ts";
 export interface DriftEntry {
   element: GraphDifference["element"];
   change: GraphDifference["change"];
-  /** A node's ID, an edge as `from -> to`, an entry as `METHOD path`. */
+  /** A node's ID, an edge as `from -> to`, an entry by its key (`METHOD path` or `kind at`). */
   key: string;
   reason: DriftReason;
   /** The declaration concerned; absent when the difference touches none. */
@@ -46,9 +47,10 @@ export interface CheckReport {
     hash: string;
     nodes: number;
     edges: number;
+    /** Every entry: the routes, and the queue and scheduled handlers. */
     entries: number;
-    /** Queue and scheduled handlers. The graph has no entry for them. */
-    background: { kind: string; at: string; inputs: string[] }[];
+    /** The entries a request reaches: those of the route map. */
+    routes: number;
   };
   /** Whether the repository has a lock file. */
   locked: boolean;
@@ -133,13 +135,9 @@ export async function checkReport(inspection: Inspection): Promise<CheckReport> 
       }),
   ];
 
-  const warnings = comparison.errors
-    .filter((error) => error.code === "revision_raised_without_breaking_change")
-    .map(
-      (error) =>
-        `${error.message}. A policy version with this is not approved (protocol §5), unless a breaking change of the data paths raised it.`,
-    );
-  if (analysis.graph.entries.length === 0) {
+  const warnings: string[] = [];
+  const routes = analysis.graph.entries.filter(isRequestEntry).length;
+  if (routes === 0) {
     warnings.push("The app has no route: the route map is empty.");
   }
 
@@ -171,7 +169,7 @@ export async function checkReport(inspection: Inspection): Promise<CheckReport> 
       nodes: analysis.graph.nodes.length,
       edges: analysis.graph.edges.length,
       entries: analysis.graph.entries.length,
-      background: analysis.background,
+      routes,
     },
     locked: inspection.lock !== null,
     declarations: comparison.declarations.flatMap((entry) =>

@@ -247,12 +247,18 @@ test("the revisions a change needs are set, and no others", async () => {
   const content = required.ok ? required.content : "";
   expect(await fixRevisions(POLICY, content)).toBe(content);
 
-  // A revision raised for nothing goes back.
+  // A revision raised by hand is allowed: it stays, as a new revision with a note.
   const raised = candidateWith(policy, "newsletter", {
     ...draftOf(policy.declarations[1]!),
     revision: "5",
   });
-  expect(policyOf(await fixRevisions(POLICY, raised.content)).declarations[1]?.revision).toBe(1);
+  expect(await fixRevisions(POLICY, raised.content)).toBe(raised.content);
+  const byHand = await compareWith(POLICY, raised.content);
+  expect(byHand?.errors).toEqual([]);
+  expect(byHand?.notes.map((note) => [note.code, note.declaration])).toEqual([
+    ["revision_raised_without_breaking_change", "newsletter"],
+  ]);
+  expect(byHand?.askAgain).toEqual(["newsletter"]);
 
   // Without a version in force, and for content that does not parse, nothing changes.
   expect(await fixRevisions(null, content)).toBe(content);

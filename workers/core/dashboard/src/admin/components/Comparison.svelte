@@ -1,14 +1,15 @@
 <script lang="ts">
   /**
    * What a comparison of two policies found (protocol §5): the reasons with their tiers, the
-   * revision rules that are broken, and the declarations people are asked about again.
+   * revision rules that are broken, the notes, and the declarations people are asked about
+   * again.
    */
   import { label, t } from "../../shared/i18n/locale.svelte.ts";
   import type { StoredComparison } from "../api.ts";
   import { tierTone } from "../tones.ts";
 
   interface Props {
-    comparison: Pick<StoredComparison, "reasons" | "errors" | "askAgain" | "text">;
+    comparison: Pick<StoredComparison, "reasons" | "errors" | "notes" | "askAgain" | "text">;
     /** True for a first version: there is nothing to compare with. */
     first?: boolean;
   }
@@ -52,6 +53,15 @@
         </li>
       {/each}
     </ul>
+  {/if}
+  {#if comparison.notes.length > 0}
+    <div class="notice warn" role="note" data-testid="comparison-notes">
+      <ul class="grow">
+        {#each comparison.notes as note, index (index)}
+          <li>{label("policy.note", note.code)} · <code>{note.declaration}</code></li>
+        {/each}
+      </ul>
+    </div>
   {/if}
   {#if comparison.askAgain.length > 0}
     <p data-testid="ask-again">

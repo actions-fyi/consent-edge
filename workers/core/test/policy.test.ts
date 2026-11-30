@@ -206,6 +206,25 @@ test("a change that breaks the revision rules is not approved", async () => {
   ]);
 });
 
+test("a revision raised without a change of the declaration is approved, with a note", async () => {
+  await inForce(APP);
+  // The repository raised the revision because a data path changed. Core cannot see that.
+  const observed = await observe(APP, privacyMd(APP, { newsletterRevision: 2 }));
+  expect(observed.body.version).toMatchObject({ number: 2, tier: "breaking" });
+  const detail = await callAdmin<Json>(`/apps/${APP}/policy/versions/2`);
+  expect(detail.body["comparison"]).toMatchObject({
+    errors: [],
+    reasons: [{ tier: "breaking", code: "revision_raised", declaration: "newsletter" }],
+    notes: [{ code: "revision_raised_without_breaking_change", declaration: "newsletter" }],
+    askAgain: ["newsletter"],
+  });
+  expect((await approve(APP, 2, { variables: VARIABLES })).status).toBe(200);
+  expect(await versions()).toEqual([
+    [2, "in_force"],
+    [1, "superseded"],
+  ]);
+});
+
 test("a declaration that comes back must start above the revisions it had in force", async () => {
   await inForce(APP, privacyMd(APP, { newsletterRevision: 3 }));
   await observe(APP, privacyMd(APP, { newsletterRevision: 3, withoutAnalytics: true }));

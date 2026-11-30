@@ -103,7 +103,7 @@ export const build = {
   routes: {
     v: 0,
     app: "example",
-    graph: "sha256:1cffc246c19407c987393a45c907b37af1ea7cbacbdc20a9ae26744dd1d76dee",
+    graph: "sha256:96e0e182a64a70fd2a2accf3370a5a5797f7be2048ce0f80d209a7ff23dacc5f",
     routes: [
       {
         kind: "api",

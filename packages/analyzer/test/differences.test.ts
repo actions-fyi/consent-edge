@@ -7,7 +7,11 @@ import path from "node:path";
 import {
   compareDeclarations,
   detectDrift,
+  declarationsForRequest,
   diffGraph,
+  entryKey,
+  hashGraph,
+  routeMap,
   snapshotDeclarations,
   type GraphDifference,
 } from "@consentedge/schema";
@@ -18,6 +22,7 @@ const signup = "src/routes.ts#app.post(/signup)";
 const show = "src/routes.ts#app.get(/users/:id)";
 const email = "src/routes.ts#app.get(/users/:id/email)";
 const newsletter = "src/routes.ts#app.post(/newsletter/:id)";
+const publish = "src/routes.ts#publish";
 
 /** Each overlay of `fixtures/differences` and the differences it makes to the clean project. */
 const CASES: Record<string, string[]> = {
@@ -39,8 +44,14 @@ const CASES: Record<string, string[]> = {
   ],
   "edge-added": [
     `edge added ${signup}:field:id -> ${signup}:insert:d1:DB.users.created_at [account]`,
+    // An input now leads to the write of created_at: the entry no longer names it in runs.
+    "entry changed POST /signup [account]",
   ],
-  "edge-removed": [`edge removed ${signup}:field:id -> ${signup}:insert:d1:DB.users.id [account]`],
+  "edge-removed": [
+    `edge removed ${signup}:field:id -> ${signup}:insert:d1:DB.users.id [account]`,
+    // No input leads to the write of id any more: the entry names it in runs.
+    "entry changed POST /signup [account]",
+  ],
   "entry-added": [
     `node added ${email}:first:d1:DB.users(email) [account]`,
     `node added ${email}:params:id:account [account]`,
@@ -56,6 +67,16 @@ const CASES: Record<string, string[]> = {
     "entry removed GET /users/:id [account]",
   ],
   "entry-changed": ["entry changed GET /users/:id [account]"],
+  // Code tied to a declaration that no input leads into: the entry names what it runs.
+  "entry-runs": [
+    `node added ${publish}:put:kv:CACHE/edition: [catalogue]`,
+    `node added ${publish}:step:catalogue [catalogue]`,
+    "entry added POST /editions [catalogue]",
+  ],
+};
+
+/** A difference that is no data path: the overlay adds a route that reads and runs nothing. */
+const NO_DATA_PATH: Record<string, string[]> = {
   "static-route": ["entry added GET /health []"],
 };
 
@@ -71,7 +92,7 @@ async function differences(name: string): Promise<GraphDifference[]> {
   return diffGraph(clean.graph, changed.graph).differences;
 }
 
-test.each(Object.entries(CASES))(
+test.each(Object.entries({ ...CASES, ...NO_DATA_PATH }))(
   "%s: the diff lists exactly what changed",
   async (name, expected) => {
     expect((await differences(name)).map(line)).toEqual(expected);
@@ -125,6 +146,41 @@ test.each(Object.keys(CASES))(
     }
   },
 );
+
+test("a route that reads nothing comes and goes without drift", async () => {
+  const clean = await analyzed(path.join(FIXTURES, "clean"));
+  const snapshots = await snapshotDeclarations(clean.policy);
+  const unchanged = compareDeclarations(snapshots, snapshots);
+  const found = await differences("static-route");
+  expect(found.map((difference) => difference.nodes)).toEqual([[]]);
+  const none = { ok: true, drift: [], raise: [], tier: null };
+  expect(detectDrift({ differences: found }, unchanged)).toEqual(none);
+  const changed = await analyzed(await fixture("clean", "differences/static-route"));
+  expect(detectDrift(diffGraph(changed.graph, clean.graph), unchanged)).toEqual(none);
+  // The route is in the graph and in the route map, with no declaration.
+  const route = (await routeMap(changed.graph)).routes.find((entry) => entry.path === "/health");
+  expect(route).toEqual({
+    kind: "api",
+    method: "GET",
+    path: "/health",
+    inputs: [],
+    declarations: [],
+  });
+  expect((await routeMap(changed.graph)).graph).toBe(await hashGraph(changed.graph));
+});
+
+test("a declaration whose code runs in a route's handler is in the route map for that route", async () => {
+  const changed = await analyzed(await fixture("clean", "differences/entry-runs"));
+  expect(changed.graph.entries.find((entry) => entryKey(entry) === "POST /editions")).toEqual({
+    kind: "api",
+    method: "POST",
+    path: "/editions",
+    inputs: [],
+    runs: [`${publish}:put:kv:CACHE/edition:`, `${publish}:step:catalogue`],
+  });
+  const map = await routeMap(changed.graph);
+  expect(declarationsForRequest(map, "POST", "/editions")?.declarations).toEqual(["catalogue"]);
+});
 
 test("without a stored graph everything is added, and new declarations match it", async () => {
   const clean = await analyzed(path.join(FIXTURES, "clean"));

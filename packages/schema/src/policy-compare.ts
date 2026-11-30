@@ -53,7 +53,6 @@ export interface ChangeReason {
 export const CHANGE_ERROR_CODES = [
   "app_mismatch",
   "breaking_without_revision",
-  "revision_raised_without_breaking_change",
   "revision_decreased",
   "revision_not_above_history",
 ] as const;
@@ -64,6 +63,25 @@ export type ChangeErrorCode = (typeof CHANGE_ERROR_CODES)[number];
 export interface ChangeError {
   code: ChangeErrorCode;
   declaration?: DeclarationId;
+  message: string;
+}
+
+/** Codes of what a comparison points out without it being a violation. */
+export const CHANGE_NOTE_CODES = [
+  /**
+   * The revision was raised and nothing in the declaration itself is breaking. That is allowed:
+   * the repository raises a revision when a data path changed, which the declaration does not
+   * show.
+   */
+  "revision_raised_without_breaking_change",
+] as const;
+/** One of {@link CHANGE_NOTE_CODES}. */
+export type ChangeNoteCode = (typeof CHANGE_NOTE_CODES)[number];
+
+/** Something a comparison points out to the reader. It does not stand in the way of approval. */
+export interface ChangeNote {
+  code: ChangeNoteCode;
+  declaration: DeclarationId;
   message: string;
 }
 
@@ -96,6 +114,8 @@ export interface PolicyComparison {
   reasons: ChangeReason[];
   /** Rule violations. The policy must not be approved while there are any. */
   errors: ChangeError[];
+  /** What the reader should know and no rule forbids, in declaration order. */
+  notes: ChangeNote[];
   /**
    * The optional declarations whose change is breaking: grants for them read `outdated`, and
    * the parties must be asked again (protocol §7).
@@ -231,14 +251,30 @@ function revisionErrors(
       message: `${declaration} has a breaking change; its revision must be raised above ${previous.revision}`,
     });
   }
-  if (!breakingChange && next.revision > previous.revision) {
-    errors.push({
-      code: "revision_raised_without_breaking_change",
-      declaration,
-      message: `Revision of ${declaration} was raised without a breaking change; a revision is raised only by a breaking change`,
-    });
-  }
   return errors;
+}
+
+/**
+ * A raised revision is a new revision of the declaration whatever else changed. Where nothing in
+ * the declaration itself is breaking, the comparison says so: a data path changed, or someone
+ * raised it by hand.
+ */
+function revisionNotes(
+  previous: DeclarationSnapshot,
+  next: DeclarationSnapshot,
+  reasons: ChangeReason[],
+): ChangeNote[] {
+  const breakingChange = reasons.some(
+    (reason) => reason.tier === "breaking" && reason.code !== "revision_raised",
+  );
+  if (breakingChange || next.revision <= previous.revision) return [];
+  return [
+    {
+      code: "revision_raised_without_breaking_change",
+      declaration: next.id,
+      message: `Revision of ${next.id} was raised and nothing in the declaration itself is breaking; it counts as a new revision`,
+    },
+  ];
 }
 
 /**
@@ -248,7 +284,10 @@ function revisionErrors(
  * It works on snapshots (definition and block hash), so a lock file or a policy version is
  * enough; the texts are not needed. The result lists every declaration of either side with
  * `unchanged`, `editorial`, `additive` or `breaking`, the reasons, the violations of the revision
- * rules, and the optional declarations whose parties must be asked again.
+ * rules, the notes, and the optional declarations whose parties must be asked again.
+ *
+ * A raised revision is always a breaking change of the declaration (`revision_raised`), also
+ * when nothing else in it changed.
  */
 export function compareDeclarations(
   previous: readonly DeclarationSnapshot[] | null,
@@ -260,6 +299,7 @@ export function compareDeclarations(
   const history = options.history ?? {};
   const declarations: DeclarationChange[] = [];
   const errors: ChangeError[] = [];
+  const notes: ChangeNote[] = [];
 
   for (const id of [...new Set([...before.keys(), ...after.keys()])].toSorted(compare)) {
     const old = before.get(id);
@@ -269,6 +309,7 @@ export function compareDeclarations(
     if (old && current) {
       reasons = diffDeclaration(old, current);
       errors.push(...revisionErrors(old, current, reasons));
+      notes.push(...revisionNotes(old, current, reasons));
       status = reasons.length === 0 ? "unchanged" : "changed";
     } else if (current) {
       status = "added";
@@ -307,6 +348,7 @@ export function compareDeclarations(
     text: "unchanged",
     reasons,
     errors,
+    notes,
     askAgain: declarations
       .filter(
         (declaration) =>

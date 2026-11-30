@@ -457,13 +457,19 @@ Free text outside the blocks, the order of the parts, the locale and labels are 
 
 **Revision rules.** A violation is an error; a version with errors is not approved.
 
-| Code                                      | Rule                                                             |
-| ----------------------------------------- | ---------------------------------------------------------------- |
-| `breaking_without_revision`               | A breaking change raises the declaration's revision              |
-| `revision_raised_without_breaking_change` | Nothing else raises it                                           |
-| `revision_decreased`                      | A revision never decreases                                       |
-| `revision_not_above_history`              | A declaration that comes back starts above every revision it had |
-| `app_mismatch`                            | Both policies belong to the same app                             |
+| Code                         | Rule                                                             |
+| ---------------------------- | ---------------------------------------------------------------- |
+| `breaking_without_revision`  | A breaking change raises the declaration's revision              |
+| `revision_decreased`         | A revision never decreases                                       |
+| `revision_not_above_history` | A declaration that comes back starts above every revision it had |
+| `app_mismatch`               | Both policies belong to the same app                             |
+
+**A raised revision is a new revision, whatever else changed.** The repository raises a
+revision when a data path changed (§13). Core cannot see the data paths, so it does not ask why
+a revision went up: `revision_raised` is a breaking change by itself, and the parties are asked
+again for that declaration. Where nothing in the declaration itself is breaking, the result
+carries a note, `{ code: "revision_raised_without_breaking_change", declaration, message }`, in
+`notes`. A note is shown to the privacy contact and does not stand in the way of approval.
 
 The result also lists `askAgain`: the optional declarations whose change is breaking. Grants for
 them read `outdated` (§7).
@@ -1225,8 +1231,15 @@ DataGraph = { v: 0, app,
          | { kind: "step",   id, labels, at? }
          | { kind: "output", id, labels, at?, sink, target? } ],
   edges: [ { from, to } ],
-  entries: [ { kind: "api" | "page", method, path, inputs: [node ID] } ] }
+  entries: [ { kind: "api" | "page",        method, path, inputs: [node ID], runs: [node ID] }
+           | { kind: "queue" | "scheduled", at,           inputs: [node ID], runs: [node ID] } ] }
 ```
+
+An **entry** is where the app's code starts to run. A request reaches an `api` or `page` entry,
+named by method and path pattern. Nothing from outside reaches a `queue` or `scheduled` entry:
+it is the Worker's queue consumer or scheduled job, named by `at`, the place where the handler
+is given to the SDK. The **key** of an entry (`entryKey`) is `METHOD path` or `kind at`; a graph
+has each key once.
 
 | Member   | Meaning                                                                                                  |
 | -------- | -------------------------------------------------------------------------------------------------------- |
@@ -1237,11 +1250,23 @@ DataGraph = { v: 0, app,
 | `sink`   | `response`, `store`, `host`, `cookie`, `storage`                                                         |
 | `method` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, or `ALL`                                     |
 | `path`   | A route pattern: `/`, or segments of literal text, `:name` for one segment, and a final `*` for the rest |
+| `inputs` | The input nodes the entry's code reads                                                                   |
+| `runs`   | The steps and outputs the entry's code runs that none of its inputs leads to                             |
 
 A step with one incoming edge transforms; with several it merges.
 
-**Canonical form.** Nodes by ID, edges by `from` then `to`, entries by path then method; labels
-and inputs sorted; equal edges once. The graph hash is the canonical hash of that. **hash**
+`runs` is for code that processes under a declaration without data from an input: a function
+tied to a declaration that takes no argument, or a write of a plain value to a labelled store.
+Such a node starts a path of its own, and the entry names it so that the path belongs to the
+entry.
+
+**An entry without inputs and without `runs` is no data path** (`isDataPath`). It is in the
+graph, in the lock file and, if a request reaches it, in the route map, so that the middleware
+knows the route. A difference of such an entry is not drift.
+
+**Canonical form.** Nodes by ID; edges by `from` then `to`; request entries by path then method,
+then the queue and scheduled entries by kind then `at`; labels, `inputs` and `runs` sorted, each
+value once; equal edges once. The graph hash is the canonical hash of that. **hash**
 
 **Lock file.** `consentedge.lock.json` in the repository holds
 `{ v: 0, graph, declarations: [snapshot] }`: the graph and the declarations as they last agreed.
@@ -1250,23 +1275,26 @@ and one final `LF`.
 
 **Validity** (`validateGraph`), on every run:
 
-| Code                                                                                                 | Rule                                                                                                                                         |
-| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unlabelled`                                                                                         | Every node has a label: every path is labelled                                                                                               |
-| `unknown_label`                                                                                      | Every label names a declaration                                                                                                              |
-| `label_dropped`                                                                                      | A node carries every label of the nodes that lead into it. Labels are consistent where paths merge, and a label cannot be dropped on the way |
-| `input_around_sdk`                                                                                   | No input is read around the SDK                                                                                                              |
-| `duplicate_node`, `unknown_node`, `self_edge`, `wrong_direction`, `duplicate_entry`, `unknown_input` | The structure is sound                                                                                                                       |
+| Code                                                                                                                | Rule                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unlabelled`                                                                                                        | Every node has a label: every path is labelled                                                                                               |
+| `unknown_label`                                                                                                     | Every label names a declaration                                                                                                              |
+| `label_dropped`                                                                                                     | A node carries every label of the nodes that lead into it. Labels are consistent where paths merge, and a label cannot be dropped on the way |
+| `input_around_sdk`                                                                                                  | No input is read around the SDK                                                                                                              |
+| `duplicate_node`, `unknown_node`, `self_edge`, `wrong_direction`, `duplicate_entry`, `unknown_input`, `unknown_run` | The structure is sound                                                                                                                       |
 
 **Change detection is the structural difference.** `diffGraph(stored, current)` compares nodes
-by ID, edges by their ends and entries by method and path, and lists every element that was
-added, removed or changed, with the declarations it **touches**: the labels of the node before
-and after, of both ends of an edge, of the inputs of an entry. It knows nothing else.
+by ID, edges by their ends and entries by key, and lists every element that was added, removed
+or changed, with the **nodes** it concerns, before and after (the node itself, both ends of an
+edge, the `inputs` and `runs` of an entry), and the declarations it **touches**: the labels of
+those nodes. It knows nothing else.
 
 **Drift** is any difference not matched by a corresponding difference in the declarations.
 `detectDrift(graphDiff, declarationDiff)` applies one rule to every difference:
 
-1. A difference that touches no declaration is drift (`unlabelled`).
+0. A difference that concerns no node is no data path and never drift. Only an entry without
+   inputs and without `runs`, before and after, is such a difference.
+1. Any other difference that touches no declaration is drift (`unlabelled`).
 2. For each declaration it touches: drift if neither policy has it (`unknown_declaration`),
    drift if the declaration did not change (`declaration_unchanged`), matched otherwise.
 3. What it weighs follows from what it touches: a removal is `editorial`; anything else is
@@ -1276,12 +1304,14 @@ and after, of both ends of an edge, of the inputs of an entry. It knows nothing 
    Where it is less, the declaration is listed in `raise`: the analyzer raises its revision.
 
 `declarationDiff` is the result of `compareDeclarations` between the lock's declarations and the
-current ones (§5).
+current ones (§5). A revision raised this way is all core sees of the change of the data path:
+the declaration may be the same otherwise, and core accepts that (§5).
 
 ### Route map
 
-`routeMap(graph)` projects the graph onto its entries. The app serves the result next to its
-`PRIVACY.md` (§12).
+`routeMap(graph)` projects the graph onto its request entries. Queue and scheduled entries are
+not in it: no request reaches them. `graph` is the hash of the whole graph, the one in the lock
+file. The app serves the result next to its `PRIVACY.md` (§12).
 
 ```
 RouteMap = { v: 0, app, graph: <graph hash>,
@@ -1291,7 +1321,10 @@ RouteMap = { v: 0, app, graph: <graph hash>,
 ```
 
 The declarations an input can reach are the labels of the input and of every node reachable from
-it along the edges. A route's `declarations` are the union over its inputs.
+it along the edges. A route's `declarations` are the union over its inputs and over what can be
+reached the same way from the nodes it `runs`. So a declaration whose code runs in a route's
+handler belongs to the route, also when no input leads into that code. A route that is no data
+path has no declarations.
 
 `declarationsForRequest(routeMap, method, path)`:
 
@@ -1351,7 +1384,7 @@ of a list of IDs. The SDK's `declaration(id)` takes its ID type from it.
 | Proof of consent | The interaction on the page that asked, kept beside the consent record                            |
 | Receipt          | The middleware's signature over a consent record                                                  |
 | Request          | A data-subject request: export or erasure                                                         |
-| Revision         | A counter on a declaration. Raised only by a breaking change; a grant is valid for one revision   |
+| Revision         | A counter on a declaration. A grant is valid for one revision; raising it asks the parties again  |
 | Route map        | Every endpoint and page of an app with the declarations it can reach                              |
 | Skew window      | The time within which a grant after a withdrawal does not count                                   |
 | Subject          | A party as records name it: a device, a person or an organisation                                 |

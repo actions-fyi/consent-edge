@@ -41,10 +41,10 @@ test("routes of a mounted router get its prefix; a middleware's inputs count for
   ];
   expect(graph.entries).toEqual([
     // Outside /api/*: the middleware does not run, and the handler reads nothing.
-    { kind: "api", method: "GET", path: "/about", inputs: [] },
-    { kind: "api", method: "GET", path: "/api/accounts/:id", inputs },
+    { kind: "api", method: "GET", path: "/about", inputs: [], runs: [] },
+    { kind: "api", method: "GET", path: "/api/accounts/:id", inputs, runs: [] },
     // A final optional parameter gives two patterns.
-    { kind: "api", method: "GET", path: "/api/accounts/:id/copy", inputs },
-    { kind: "api", method: "GET", path: "/api/accounts/:id/copy/:format", inputs },
+    { kind: "api", method: "GET", path: "/api/accounts/:id/copy", inputs, runs: [] },
+    { kind: "api", method: "GET", path: "/api/accounts/:id/copy/:format", inputs, runs: [] },
   ]);
 });

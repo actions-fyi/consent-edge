@@ -7,6 +7,8 @@ import {
   type DataGraph,
   type GraphEntry,
   type GraphNode,
+  type HandlerEntry,
+  type RequestEntry,
 } from "@consentedge/schema";
 import type ts from "typescript";
 import { placeOf, printable, relativeFile } from "./names.ts";
@@ -42,6 +44,18 @@ export type NodeSpec = {
   | { kind: "step" }
   | { kind: "output"; sink: Sink; target?: string | undefined }
 );
+
+/** What the analysis found of an entry: the handles of its inputs and of every node its code makes. */
+interface Found {
+  inputs: Set<string>;
+  nodes: Set<string>;
+}
+/** A request entry before the graph is made. */
+export type PendingRequestEntry = Omit<RequestEntry, "inputs" | "runs"> & Found;
+/** A queue or scheduled entry before the graph is made. */
+export type PendingHandlerEntry = Omit<HandlerEntry, "inputs" | "runs"> & Found;
+/** An entry before the graph is made. */
+export type PendingEntry = PendingRequestEntry | PendingHandlerEntry;
 
 interface Pending {
   spec: NodeSpec;
@@ -142,12 +156,35 @@ export class GraphBuilder {
   }
 
   /**
-   * Makes the graph, in canonical order. `entries` name their inputs by handle. Also returns
+   * What an entry runs (protocol §13): the steps and outputs its code makes that none of its
+   * inputs leads to.
+   */
+  #runs(entry: Found): string[] {
+    const next = new Map<string, string[]>();
+    for (const edge of this.#edges.values()) {
+      next.set(edge.from, [...(next.get(edge.from) ?? []), edge.to]);
+    }
+    const reached = new Set(entry.inputs);
+    const queue = [...entry.inputs];
+    for (let handle = queue.pop(); handle !== undefined; handle = queue.pop()) {
+      for (const to of next.get(handle) ?? []) {
+        if (reached.has(to)) continue;
+        reached.add(to);
+        queue.push(to);
+      }
+    }
+    return [...entry.nodes].filter(
+      (handle) => !reached.has(handle) && this.#nodes.get(handle)?.spec.kind !== "input",
+    );
+  }
+
+  /**
+   * Makes the graph, in canonical order. `entries` name their nodes by handle. Also returns
    * where every node is, and a function from handles to IDs.
    */
   finish(
     app: string,
-    entries: readonly (Omit<GraphEntry, "inputs"> & { inputs: Iterable<string> })[],
+    entries: readonly PendingEntry[],
   ): { graph: DataGraph; locations: Record<string, NodeLocation>; id: (handle: string) => string } {
     const ids = this.#ids();
     const labels = this.#labels();
@@ -191,7 +228,11 @@ export class GraphBuilder {
       app,
       nodes,
       edges: [...this.#edges.values()].map((edge) => ({ from: id(edge.from), to: id(edge.to) })),
-      entries: entries.map((entry) => ({ ...entry, inputs: [...entry.inputs].map(id) })),
+      entries: entries.map(({ nodes: _nodes, ...entry }): GraphEntry => ({
+        ...entry,
+        inputs: [...entry.inputs].map(id),
+        runs: this.#runs({ inputs: entry.inputs, nodes: _nodes }).map(id),
+      })),
     });
     return { graph, locations, id };
   }

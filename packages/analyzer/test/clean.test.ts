@@ -1,6 +1,12 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DataGraphSchema, canonicalGraph, hashGraph, routeMap } from "@consentedge/schema";
+import {
+  DataGraphSchema,
+  canonicalGraph,
+  hashGraph,
+  isRequestEntry,
+  routeMap,
+} from "@consentedge/schema";
 import * as v from "valibot";
 import { expect, test } from "vitest";
 import { analyzed, edgesOf, fixture, FIXTURES, nodeOf } from "./helpers.ts";
@@ -24,12 +30,13 @@ test("the clean project gives a valid graph without problems", async () => {
 
 test("every route is an entry by method and path pattern, with the inputs it reads", async () => {
   const { graph } = await analyzed(clean);
-  expect(graph.entries).toEqual([
+  expect(graph.entries.filter(isRequestEntry)).toEqual([
     {
       kind: "page",
       method: "GET",
       path: "/",
       inputs: ["src/routes.ts#app.get(/):cookies:_perf_id:performance-tracking"],
+      runs: [],
     },
     {
       kind: "api",
@@ -40,12 +47,15 @@ test("every route is an entry by method and path pattern, with the inputs it rea
         "src/routes.ts#app.post(/newsletter/:id):get:kv:CACHE/edition:",
         "src/routes.ts#app.post(/newsletter/:id):params:id:account",
       ],
+      runs: [],
     },
     {
       kind: "api",
       method: "POST",
       path: "/signup",
       inputs: ["src/routes.ts#app.post(/signup):body:account"],
+      // The column gets a plain value: no input leads to this write.
+      runs: ["src/routes.ts#app.post(/signup):insert:d1:DB.users.created_at"],
     },
     {
       kind: "api",
@@ -55,13 +65,14 @@ test("every route is an entry by method and path pattern, with the inputs it rea
         "src/routes.ts#app.get(/users/:id):first:d1:DB.users(email,id)",
         "src/routes.ts#app.get(/users/:id):params:id:account",
       ],
+      runs: [],
     },
   ]);
 });
 
-test("the queue consumer and the scheduled job are found, with the inputs they read", async () => {
-  const { background, graph } = await analyzed(clean);
-  expect(background).toEqual([
+test("the queue consumer and the scheduled job are entries, with the inputs they read", async () => {
+  const { graph } = await analyzed(clean);
+  expect(graph.entries.filter((entry) => !isRequestEntry(entry))).toEqual([
     {
       kind: "queue",
       at: "src/index.ts#<module>",
@@ -69,10 +80,19 @@ test("the queue consumer and the scheduled job are found, with the inputs they r
         "src/index.ts#consume:receive:queue:JOBS",
         "src/newsletter.ts#Mailer.deliver:external:mailer.example",
       ],
+      runs: [],
     },
-    { kind: "scheduled", at: "src/index.ts#<module>", inputs: [] },
+    // The scheduled job reads nothing and runs nothing labelled: an entry, and no data path.
+    { kind: "scheduled", at: "src/index.ts#<module>", inputs: [], runs: [] },
   ]);
-  // Their nodes are in the graph, though the graph has no entry for them.
+  // They come after the request entries, and the route map does not have them.
+  expect(graph.entries.map(isRequestEntry)).toEqual([true, true, true, true, false, false]);
+  expect((await routeMap(graph)).routes.map((route) => `${route.method} ${route.path}`)).toEqual([
+    "GET /",
+    "POST /newsletter/:id",
+    "POST /signup",
+    "GET /users/:id",
+  ]);
   expect(nodeOf(graph, "src/index.ts#consume:receive:queue:JOBS")).toEqual({
     kind: "input",
     id: "src/index.ts#consume:receive:queue:JOBS",

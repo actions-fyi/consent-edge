@@ -16,7 +16,7 @@ There is no detector for a particular kind of change, here or in the CLI. The fi
 ```ts
 import { analyze } from "@consentedge/analyzer";
 
-const { graph, locations, background, problems } = analyze({
+const { graph, locations, problems } = analyze({
   root: "/path/to/app", // holds tsconfig.json
   app: policy.app, // from the app's PRIVACY.md
   declarations: policy.declarations, // for what depends on what
@@ -30,7 +30,6 @@ load the project of `tsconfig.json`. It throws a `ProjectError` when the project
 | -------------- | ------------------------------------------------------------------------------------- |
 | `graph`        | The `DataGraph`, in canonical order                                                   |
 | `locations`    | File, line and column of every node, and a note why a node has no label. For messages |
-| `background`   | The queue and scheduled handlers with the inputs they read (see "Entries")            |
 | `problems`     | What the analysis cannot work with: a route it cannot read, no entry at all           |
 | `buildModules` | The `consentedge.build.ts` files of the project. They are never analyzed              |
 
@@ -116,9 +115,15 @@ Labelled data handed to the global `fetch` also makes an output `host`.
   counts for every entry.
 - An entry is a `page` when its handlers answer with HTML: a router's `c.html(...)`, or a string
   literal that starts with `text/html`. Otherwise it is `api`.
-- **Queue and scheduled handlers** are followed like requests. Their nodes and edges are in the
-  graph. The graph of protocol §13 has no entry for them (an entry is a method and a path), so
-  they are returned beside it, in `background`.
+- **Queue and scheduled handlers** are followed like requests. Each is an entry of kind `queue`
+  or `scheduled`, named by `at`: the place where the handlers are given to `withConsentedge`.
+  They are in the graph and the lock file, and not in the route map.
+- **What an entry runs.** Besides its `inputs`, an entry names in `runs` the steps and outputs
+  its code makes that none of its inputs leads to: a function tied to a declaration that takes
+  no input, or a write of a plain value to a labelled store. So the route map lists the
+  declaration for the route, and the middleware does not report `processed_unmapped` for it.
+- A route that reads nothing and runs nothing is an entry with empty `inputs` and `runs`. It is
+  no data path (protocol §13) and never drift.
 
 ### Node IDs
 
@@ -144,8 +149,6 @@ Labelled data handed to the global `fetch` also makes an output `host`.
 - `where` conditions of a table read are not edges into the read.
 - `declaration("<id>")` kept in a variable and applied later is not recognised; the call is
   reported as one that cannot be followed.
-- A step or a write that no input leads to is in the graph but in no entry, because an entry
-  names inputs. The route map therefore does not list its declaration for the route.
 - The analyzer does not check that data only flows into declarations that depend on its labels.
   The SDK's types and its run time do.
 - `app.onError` handlers are not followed.
@@ -160,13 +163,13 @@ pnpm --filter @consentedge/analyzer test
 Vitest in Node. The fixture projects are in `fixtures/`; they import `@consentedge/sdk` and
 `hono` without having them installed, which the analysis does not need.
 
-| Fixture               | Shows                                                                                                                                                                                            |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `clean/`              | A complete app: router, stores, both forms of declaration code, queue, scheduled. Its `consentedge.lock.json`, `routes.json` and `consentedge.build.ts` are written by the CLI                   |
-| `differences/<kind>/` | Overlays of `clean/`: files that replace its files. One for each kind of structural difference: node, edge and entry, added, removed and changed. `static-route` adds a route that reads nothing |
-| `invalid/<rule>/`     | Overlays that break one rule each: reads around the SDK, an unknown label, an ID that is no literal, a call that cannot be followed, a label dropped at the console                              |
-| `forms/`              | The wrapper around an arrow function, a function expression and a declared function; the decorator; steps that call steps; an app without a router                                               |
-| `cross-module/`       | A value followed through four modules; the SDK re-exported by a module of the app; a mounted router; a middleware                                                                                |
+| Fixture               | Shows                                                                                                                                                                                                                                                                                                      |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clean/`              | A complete app: router, stores, both forms of declaration code, queue, scheduled. Its `consentedge.lock.json`, `routes.json` and `consentedge.build.ts` are written by the CLI                                                                                                                             |
+| `differences/<kind>/` | Overlays of `clean/`: files that replace its files. One for each kind of structural difference: node, edge and entry, added, removed and changed. `static-route` adds a route that reads nothing, which is no data path; `entry-runs` adds a route whose handler runs declaration code no input leads into |
+| `invalid/<rule>/`     | Overlays that break one rule each: reads around the SDK, an unknown label, an ID that is no literal, a call that cannot be followed, a label dropped at the console                                                                                                                                        |
+| `forms/`              | The wrapper around an arrow function, a function expression and a declared function; the decorator; steps that call steps; an app without a router                                                                                                                                                         |
+| `cross-module/`       | A value followed through four modules; the SDK re-exported by a module of the app; a mounted router; a middleware                                                                                                                                                                                          |
 
 `test/inline.test.ts` writes small projects in the test, one for each thing the analysis follows
 or finds. The CLI's tests run the commands on the same fixtures.

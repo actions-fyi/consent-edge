@@ -75,6 +75,7 @@ test("an app without a router has one entry for everything", async () => {
       method: "ALL",
       path: "/*",
       inputs: [name, "src/steps.ts#send:external:mail.example"],
+      runs: [],
     },
   ]);
 });

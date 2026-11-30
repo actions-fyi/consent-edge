@@ -281,11 +281,11 @@ export const de: Catalogue = {
   "policy.error.app_mismatch": "Die Datenschutzerklärung nennt eine andere Website",
   "policy.error.breaking_without_revision":
     "Eine wesentliche Änderung verlangt eine höhere Revision der Deklaration",
-  "policy.error.revision_raised_without_breaking_change":
-    "Die Revision wurde erhöht, aber nichts Wesentliches hat sich geändert",
   "policy.error.revision_decreased": "Die Revision ist gesunken",
   "policy.error.revision_not_above_history":
     "Eine Deklaration, die zurückkehrt, muss über jeder Revision beginnen, die sie je hatte",
+  "policy.note.revision_raised_without_breaking_change":
+    "Die Revision wurde erhöht, und nichts in der Deklaration selbst ist wesentlich. Sie gilt als neue Revision: Ein Datenpfad im Code kann sich geändert haben",
   "policy.ask_again": "Wer diese erlaubt hat, wird erneut gefragt:",
   "policy.text": "Text",
   "policy.changes": "Änderungen",

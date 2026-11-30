@@ -46,7 +46,7 @@ pnpm test:e2e       # Playwright, see ../README.md
 | `/setup`                           | `Setup`                   | Four steps: privacy contact (required), template variable values, rights sections, review                                                          |
 | `/apps`, `/apps/new`, `/apps/:app` | `Apps`, `AppEdit`         | Sites: key set, endpoints, middleware origin, consent validity, CSP mode, regional rules with sources and review status, own variables and contact |
 | `/policy`, `/policy/:app`          | `Policy`                  | What waits for a decision across sites; every version of one site                                                                                  |
-| `/policy/:app/:number`             | `PolicyDetail`            | Facts, tier and reasons, broken revision rules, diff, the text as served, the `PRIVACY.md`; approve and reject                                     |
+| `/policy/:app/:number`             | `PolicyDetail`            | Facts, tier and reasons, broken revision rules, notes, diff, the text as served, the `PRIVACY.md`; approve and reject                              |
 | `/policy/:app/edit`                | `PolicyEditor`            | The policy of a site without the SDK: text with line numbers, declaration form, live validation, comparison                                        |
 | `/findings`                        | `Findings`                | Findings, drift, CSP violations; add a finding to a declaration of an authored policy                                                              |
 | `/records`                         | `Records`                 | Record search, export of one party                                                                                                                 |
@@ -63,7 +63,8 @@ How the parts work:
   languages.
 - **Comparison while writing** uses `comparePolicies` in the browser against the version in force,
   without the history of earlier versions. Core's comparison decides at approval.
-  `fixRevisions` sets the revisions the revision rules ask for.
+  `fixRevisions` sets the revisions the revision rules ask for. A revision raised by hand stays: the
+  comparison shows it as a note (protocol §5).
 - **Diff.** `policySections` turns a `PRIVACY.md` into sections (header, free text, one per
   declaration with its attribute lines); `diffSections` compares them.
 - **Who writes a policy** (`siteKind`): the source of a site's newest version. `served`: the app

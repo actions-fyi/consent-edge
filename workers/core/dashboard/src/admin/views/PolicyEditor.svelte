@@ -99,11 +99,7 @@
   });
 
   const fixable = $derived(
-    comparison?.errors.some(
-      (entry) =>
-        entry.code === "breaking_without_revision" ||
-        entry.code === "revision_raised_without_breaking_change",
-    ) ?? false,
+    comparison?.errors.some((entry) => entry.code === "breaking_without_revision") ?? false,
   );
 
   function applyHeader(): void {

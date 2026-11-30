@@ -1,24 +1,19 @@
 /**
  * The entries of an app (protocol §13): every route of its routers by method and path pattern,
- * with the inputs its handlers read. Also the queue and scheduled handlers, which the graph has
- * no entry for.
+ * and its queue and scheduled handlers, each with the nodes its code makes.
  */
-import { RoutePathSchema, ROUTE_METHODS, type GraphEntry } from "@consentedge/schema";
-import type ts from "typescript";
+import { RoutePathSchema, ROUTE_METHODS, type RouteMethod } from "@consentedge/schema";
 import * as v from "valibot";
-import type { AnalyzerProblem, Effects, Interpreter } from "./interpreter.ts";
-import { relativeFile } from "./names.ts";
+import type { PendingEntry, PendingHandlerEntry, PendingRequestEntry } from "./builder.ts";
+import {
+  mergeEffects,
+  noEffects,
+  type AnalyzerProblem,
+  type Effects,
+  type Interpreter,
+} from "./interpreter.ts";
+import { placeOf, relativeFile } from "./names.ts";
 import { EMPTY, value, type RawKind, type Route, type Router, type Value } from "./value.ts";
-
-/** An entry with its inputs as handles of the builder. */
-export type PendingEntry = Omit<GraphEntry, "inputs"> & { inputs: Set<string> };
-
-/** A handler that no request reaches: a queue consumer or a scheduled job. */
-export interface PendingBackground {
-  kind: "queue" | "scheduled";
-  site: ts.Node;
-  inputs: Set<string>;
-}
 
 const raw = (kind: RawKind): Value => value({ raw: new Set([kind]) });
 const NEXT = value({ benign: true });
@@ -84,11 +79,6 @@ function flatten(router: Router, prefix: string, seen: ReadonlySet<Router>): Fla
   ];
 }
 
-function merge(into: Effects, from: Effects): void {
-  for (const input of from.inputs) into.inputs.add(input);
-  into.page ||= from.page;
-}
-
 /**
  * Follows every handler of the app and returns its entries. Call it after
  * `interpreter.runModules()`.
@@ -96,38 +86,46 @@ function merge(into: Effects, from: Effects): void {
 export function findEntries(
   interpreter: Interpreter,
   root: string,
-): { entries: PendingEntry[]; background: PendingBackground[]; problems: AnalyzerProblem[] } {
+): { entries: PendingEntry[]; problems: AnalyzerProblem[] } {
   const problems: AnalyzerProblem[] = [];
-  const background: PendingBackground[] = [];
-  const always: Effects = { inputs: new Set(), page: false };
+  const handlers = new Map<string, PendingHandlerEntry>();
+  /** Several handlers given at the same place are one entry. */
+  const addHandler = (kind: PendingHandlerEntry["kind"], at: string, found: Effects): void => {
+    const key = `${kind} ${at}`;
+    const entry = handlers.get(key) ?? { kind, at, inputs: new Set(), nodes: new Set() };
+    for (const input of found.inputs) entry.inputs.add(input);
+    for (const node of found.nodes) entry.nodes.add(node);
+    handlers.set(key, entry);
+  };
+  const always = noEffects();
   let fetches = 0;
   for (const wrapped of interpreter.wrapped) {
     if (wrapped.fetch) {
       fetches++;
-      merge(always, interpreter.run(wrapped.fetch, [raw("request"), raw("env"), EMPTY]));
+      mergeEffects(always, interpreter.run(wrapped.fetch, [raw("request"), raw("env"), EMPTY]));
     }
     if (wrapped.queue) {
       const found = interpreter.run(wrapped.queue, [raw("batch"), raw("env"), EMPTY]);
-      background.push({ kind: "queue", site: wrapped.site, inputs: found.inputs });
+      addHandler("queue", placeOf(root, wrapped.site), found);
     }
     if (wrapped.scheduled) {
       const found = interpreter.run(wrapped.scheduled, [EMPTY, raw("env"), EMPTY]);
-      background.push({ kind: "scheduled", site: wrapped.site, inputs: found.inputs });
+      addHandler("scheduled", placeOf(root, wrapped.site), found);
     }
   }
 
   const mounted = new Set(
     interpreter.routers.flatMap((router) => router.mounts.map((mount) => mount.router)),
   );
-  const entries = new Map<string, PendingEntry>();
+  const entries = new Map<string, PendingRequestEntry>();
   const methods: readonly string[] = ROUTE_METHODS;
   for (const router of interpreter.routers) {
     if (mounted.has(router)) continue;
     const flat = flatten(router, "", new Set());
     const follow = (route: Route): Effects => {
-      const found: Effects = { inputs: new Set(), page: false };
+      const found = noEffects();
       for (const handler of route.handlers) {
-        merge(found, interpreter.run(handler, [raw("context"), NEXT]));
+        mergeEffects(found, interpreter.run(handler, [raw("context"), NEXT]));
       }
       return found;
     };
@@ -153,20 +151,22 @@ export function findEntries(
         continue;
       }
       const found = follow(route);
-      merge(found, always);
+      mergeEffects(found, always);
       for (const entry of middleware) {
-        if (middlewareCovers(entry.path, path)) merge(found, entry.effects);
+        if (middlewareCovers(entry.path, path)) mergeEffects(found, entry.effects);
       }
       for (const method of route.methods) {
         for (const pattern of patterns) {
           const key = `${method} ${pattern}`;
-          const entry = entries.get(key) ?? {
+          const entry: PendingRequestEntry = entries.get(key) ?? {
             kind: "api",
-            method: method as GraphEntry["method"],
+            method: method as RouteMethod,
             path: pattern,
-            inputs: new Set<string>(),
+            inputs: new Set(),
+            nodes: new Set(),
           };
           for (const input of found.inputs) entry.inputs.add(input);
+          for (const node of found.nodes) entry.nodes.add(node);
           if (found.page) entry.kind = "page";
           entries.set(key, entry);
         }
@@ -181,7 +181,8 @@ export function findEntries(
       method: "ALL",
       path: "/*",
       inputs: always.inputs,
+      nodes: always.nodes,
     });
   }
-  return { entries: [...entries.values()], background, problems };
+  return { entries: [...entries.values(), ...handlers.values()], problems };
 }

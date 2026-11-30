@@ -1,6 +1,7 @@
 /**
  * Small projects written in the test, one for each thing the analysis has to follow or find.
  */
+import { entryKey, isRequestEntry, routeMap } from "@consentedge/schema";
 import { expect, test } from "vitest";
 import { analyzed, edgesOf, nodeOf, project, type Analyzed } from "./helpers.ts";
 
@@ -83,6 +84,7 @@ export default app;
       method: "GET",
       path: "/items/:id",
       inputs: ["src/index.ts#app.get(/items/:id):params:id:account"],
+      runs: [],
     },
   ]);
 });
@@ -298,11 +300,12 @@ export const worker = withConsentedge(() => ({}), {
     "src/consumer.ts#queue:receive:queue:JOBS -> src/index.ts#digest:step:newsletter",
     "src/index.ts#digest:step:newsletter -> src/consumer.ts#handle:put:kv:CACHE/preview:",
   ]);
-  expect(result.background).toEqual([
+  expect(result.graph.entries.filter((entry) => !isRequestEntry(entry))).toEqual([
     {
       kind: "queue",
       at: "src/consumer.ts#<module>",
       inputs: ["src/consumer.ts#queue:receive:queue:JOBS"],
+      runs: [],
     },
   ]);
 });
@@ -486,7 +489,7 @@ export default withConsentedge(() => ({}), { fetch: (request: Request, env: unkn
 
 function entries(result: Analyzed): string[] {
   return result.graph.entries.map(
-    (entry) => `${entry.kind} ${entry.method} ${entry.path} ${entry.inputs.length}`,
+    (entry) => `${entry.kind} ${entryKey(entry)} ${entry.inputs.length}`,
   );
 }
 
@@ -560,8 +563,56 @@ export default withConsentedge(() => ({}), {
       method: "GET",
       path: "/a",
       inputs: ["src/index.ts#fetch:headers:x-trace:account"],
+      runs: [],
     },
   ]);
+});
+
+test("code tied to a declaration that takes no input belongs to the route that runs it", async () => {
+  const root = await project({
+    "src/index.ts": `
+import { declaration, kv, readQuery, respond } from "@consentedge/sdk";
+import { Hono } from "hono";
+const previews = kv("CACHE", { declaration: "newsletter", prefix: "preview:", subject: "person" });
+const warm = declaration("newsletter")(async () => { await previews.put("u1", "empty"); });
+const app = new Hono();
+app.post("/warm", async () => { await warm(); return respond("ok"); });
+app.post("/both", async () => { await warm(); return respond(readQuery("account", "q")); });
+app.get("/health", () => respond("ok"));
+export default app;
+`,
+  });
+  const result = await analyzed(root);
+  expect(result.problems).toEqual([]);
+  expect(result.issues).toEqual([]);
+  const step = "src/index.ts#warm:step:newsletter";
+  const put = "src/index.ts#warm:put:kv:CACHE/preview:";
+  expect(result.graph.entries).toEqual([
+    {
+      kind: "api",
+      method: "POST",
+      path: "/both",
+      inputs: ["src/index.ts#app.post(/both):query:q:account"],
+      runs: [put, step],
+    },
+    { kind: "api", method: "GET", path: "/health", inputs: [], runs: [] },
+    { kind: "api", method: "POST", path: "/warm", inputs: [], runs: [put, step] },
+  ]);
+  const map = await routeMap(result.graph);
+  expect(map.routes.map((route) => [`${route.method} ${route.path}`, route.declarations])).toEqual([
+    ["POST /both", ["account", "newsletter"]],
+    ["GET /health", []],
+    ["POST /warm", ["newsletter"]],
+  ]);
+});
+
+test("a node an input leads to is not in runs, also through other nodes", async () => {
+  const result = await handler(`
+    const row = await users.first(["email"], {});
+    await previews.put("u1", await digest(row));
+    return respond("ok");
+  `);
+  expect(result.graph.entries.map((entry) => entry.runs)).toEqual([[]]);
 });
 
 test("a route path that is not a string literal is a problem with its place", async () => {

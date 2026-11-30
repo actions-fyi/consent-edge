@@ -149,7 +149,10 @@ app's server records origin `app`, the middleware origin `gate`. `screen()` in
 - **Nothing is discarded.** A row of `policies` is never deleted and its content never changes.
 - **Comparison.** The new content is compared with the version in force (`comparePolicies`),
   with the highest revision every declaration ever had in force as history. Tier, reasons, rule
-  violations and the declarations to ask again are stored with the version.
+  violations, notes and the declarations to ask again are stored with the version. A revision
+  raised without another change of the declaration is no violation: the repository raises it
+  when a data path changed, and core cannot see the data paths. It is a new revision, with a
+  note for the privacy contact.
 - **Superseding.** A new version supersedes earlier versions that are still `pending`. An
   `approved` version that waits for its date stays. When a version comes into force, the one in
   force and every earlier `pending` or `approved` version are superseded in the same

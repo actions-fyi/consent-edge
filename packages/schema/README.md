@@ -50,7 +50,7 @@ numbers are those of PROTOCOL.md.
 | `template.ts`                                                                   | 4      | `parseTemplate`, `renderTemplate`, `templateVariables`, `VariableValuesSchema`                                                                                                              |
 | `render.ts`                                                                     | 4      | `renderPolicy`, `policyVariables`, `PolicyView`, `RightsSection`, `CHOICE_LABELS`                                                                                                           |
 | `own-section.ts`                                                                | 4      | `CONSENTEDGE_SECTION`, `CONSENTEDGE_SECTION_VERSION`, `consentedgeDeclaration`, `withConsentedgeSection`                                                                                    |
-| `tiers.ts`, `policy-compare.ts`                                                 | 5      | `compareDeclarations`, `comparePolicies`, `CHANGE_CODES`, `compareTiers`, `maxTier`, `tierAtLeast`                                                                                          |
+| `tiers.ts`, `policy-compare.ts`                                                 | 5      | `compareDeclarations`, `comparePolicies`, `CHANGE_CODES`, `CHANGE_NOTE_CODES`, `compareTiers`, `maxTier`, `tierAtLeast`                                                                     |
 | `policy-version.ts`                                                             | 6      | `PolicyVersionSchema`, `canTransition`, `isDueToComeIntoForce`, `isNewPolicyContent`, `nextPolicyVersionNumber`, `missingVariables`                                                         |
 | `events.ts`                                                                     | 7      | `EventSchema`, `StoredEventSchema`, `parseEvent`, `eventId`, `withEventId`, `verifyEventId`, `REQUIRED_AUTHORITY`, `hasRequiredAuthority`                                                   |
 | `proof.ts`                                                                      | 7      | `ConsentProofSchema`, `encodeTrace`, `decodeTrace`, `thinTrace`, `summarizeTrace`, `hashProof`, `landingWithinButton`, `verifyProof`, `verifyConsentProof`                                  |
@@ -68,7 +68,7 @@ numbers are those of PROTOCOL.md.
 | `consent-page.ts`                                                               | 12     | `CONSENT_BUTTONS`, `CONSENT_BUTTON_LABELS`, `consentChoices`, `NOT_OFFERED_WARNING`                                                                                                         |
 | `enforcement.ts`                                                                | 12     | `cookieDecision`, `storageDecision`, `scriptDecision`, `hostDecision`, `withdrawalScope`, `computeCsp`                                                                                      |
 | `findings.ts`                                                                   | 12     | `FindingSchema`, `DriftReportSchema`, `CspViolationSchema`, `parseCspReport`, `cspFinding`, `findingKey`                                                                                    |
-| `graph.ts`                                                                      | 13     | `DataGraphSchema`, `canonicalGraph`, `hashGraph`, `validateGraph`, `diffGraph`, `detectDrift`, `LockSchema`, `formatLock`, `parseLock`                                                      |
+| `graph.ts`                                                                      | 13     | `DataGraphSchema`, `entryKey`, `isRequestEntry`, `isDataPath`, `canonicalGraph`, `hashGraph`, `validateGraph`, `diffGraph`, `detectDrift`, `LockSchema`, `formatLock`, `parseLock`          |
 | `route-map.ts`                                                                  | 13     | `RouteMapSchema`, `routeMap`, `declarationsForRequest`                                                                                                                                      |
 | `routes.ts`                                                                     | 11     | `ROUTES`, `APP_ROUTES`, `buildPath`                                                                                                                                                         |
 | `api/*.ts`                                                                      | 9, 11  | A schema and a type for every request, response and webhook body                                                                                                                            |
@@ -110,38 +110,42 @@ Where the model had to be made concrete, the choice is stated in PROTOCOL.md as 
 rule. Each can still change while the protocol is at version 0; the ones marked **hash** change
 IDs or digests.
 
-| Choice                                                                                                          | Where |
-| --------------------------------------------------------------------------------------------------------------- | ----- |
-| Declarations are HTML comments with `name: value` lines; markers are whole lines                                | §3    |
-| Lists of a declaration are sorted in the model; a required declaration without category is `necessary` **hash** | §3    |
-| Text is normalised (NFC, `LF`, trailing spaces) before it is hashed **hash**                                    | §3    |
-| A missing `retention` means no limit, which is longer than any limit                                            | §5    |
-| An optional declaration needs a category that does not behave like `necessary`, and a text block                | §3    |
-| A declaration applies only where its dependencies apply                                                         | §3    |
-| Name patterns: `*` only; host patterns: exact or a leading `*.`; script patterns: host, host and path, or path  | §3    |
-| A script pattern's path is applied to script tags; the Content-Security-Policy is by host                       | §12   |
-| Conditions are `{{#if jurisdiction …}}` and `{{#unless jurisdiction …}}`; they do not nest                      | §4    |
-| Only the variables of the branches that are rendered are needed to render; all are needed to approve            | §4    |
-| A category change is additive; widening an optional declaration is breaking, a required one additive            | §5    |
-| One lifecycle state, `pending`, for a version that was observed or authored and awaits approval                 | §6    |
-| Every event names its app; a consent record is one event for all declarations of one act **hash**               | §7    |
-| An offered declaration that is not granted reads `declined`, which is not a withdrawal                          | §7    |
-| The proof of consent is kept beside the event and named by its hash **hash**                                    | §7    |
-| The trace records the class of a key, never the key; 32 768 characters and 4096 samples at most                 | §7    |
-| The receipt is a JWS over the event ID and does not expire                                                      | §7    |
-| A merge is one `merged` event that names the carried grants; their validity counts from the visitor's consent   | §7    |
-| The policy version of a side of a merge is that of its latest consent record                                    | §7    |
-| The default validity `P1Y` counts as 365 days                                                                   | §7    |
-| An unknown location, and a country with regional rules but no known region, get the fallback rule               | §8    |
-| An unknown location is covered by `EU` and `EEA` selectors and by no country or region                          | §8    |
-| A grant given while the GPC signal was set is not refused by the signal                                         | §8    |
-| A new policy version asks again, also when every grant still stands                                             | §8    |
-| The visitor cookie lasts 400 days; the party cookie one hour                                                    | §12   |
-| An API request is told from a page by `Sec-Fetch-Mode`, then by `Accept`                                        | §12   |
-| `consent_required` is status 403; `declaration_not_offered` is status 503                                       | §12   |
-| An inline script is allowed unless it names a declaration with `data-consentedge-declaration`                   | §12   |
-| A node carries every label of the nodes that lead into it; a breaking difference needs a breaking change        | §13   |
-| A route pattern has literal segments, `:name` and a final `*`; the most specific route wins                     | §13   |
+| Choice                                                                                                              | Where |
+| ------------------------------------------------------------------------------------------------------------------- | ----- |
+| Declarations are HTML comments with `name: value` lines; markers are whole lines                                    | §3    |
+| Lists of a declaration are sorted in the model; a required declaration without category is `necessary` **hash**     | §3    |
+| Text is normalised (NFC, `LF`, trailing spaces) before it is hashed **hash**                                        | §3    |
+| A missing `retention` means no limit, which is longer than any limit                                                | §5    |
+| An optional declaration needs a category that does not behave like `necessary`, and a text block                    | §3    |
+| A declaration applies only where its dependencies apply                                                             | §3    |
+| Name patterns: `*` only; host patterns: exact or a leading `*.`; script patterns: host, host and path, or path      | §3    |
+| A script pattern's path is applied to script tags; the Content-Security-Policy is by host                           | §12   |
+| Conditions are `{{#if jurisdiction …}}` and `{{#unless jurisdiction …}}`; they do not nest                          | §4    |
+| Only the variables of the branches that are rendered are needed to render; all are needed to approve                | §4    |
+| A category change is additive; widening an optional declaration is breaking, a required one additive                | §5    |
+| One lifecycle state, `pending`, for a version that was observed or authored and awaits approval                     | §6    |
+| Every event names its app; a consent record is one event for all declarations of one act **hash**                   | §7    |
+| An offered declaration that is not granted reads `declined`, which is not a withdrawal                              | §7    |
+| The proof of consent is kept beside the event and named by its hash **hash**                                        | §7    |
+| The trace records the class of a key, never the key; 32 768 characters and 4096 samples at most                     | §7    |
+| The receipt is a JWS over the event ID and does not expire                                                          | §7    |
+| A merge is one `merged` event that names the carried grants; their validity counts from the visitor's consent       | §7    |
+| The policy version of a side of a merge is that of its latest consent record                                        | §7    |
+| The default validity `P1Y` counts as 365 days                                                                       | §7    |
+| An unknown location, and a country with regional rules but no known region, get the fallback rule                   | §8    |
+| An unknown location is covered by `EU` and `EEA` selectors and by no country or region                              | §8    |
+| A grant given while the GPC signal was set is not refused by the signal                                             | §8    |
+| A new policy version asks again, also when every grant still stands                                                 | §8    |
+| The visitor cookie lasts 400 days; the party cookie one hour                                                        | §12   |
+| An API request is told from a page by `Sec-Fetch-Mode`, then by `Accept`                                            | §12   |
+| `consent_required` is status 403; `declaration_not_offered` is status 503                                           | §12   |
+| An inline script is allowed unless it names a declaration with `data-consentedge-declaration`                       | §12   |
+| A node carries every label of the nodes that lead into it; a breaking difference needs a breaking change            | §13   |
+| A route pattern has literal segments, `:name` and a final `*`; the most specific route wins                         | §13   |
+| A raised revision is a new revision whatever else changed; alone it is a note, not an error                         | §5    |
+| Queue and scheduled handlers are entries, named by where they are given to the SDK; only request entries are routes | §13   |
+| An entry names in `runs` the steps and outputs no input of it leads to; a route reaches their declarations too      | §13   |
+| An entry without inputs and without `runs` is no data path: its difference concerns no node and is never drift      | §13   |
 
 ## Tests
 

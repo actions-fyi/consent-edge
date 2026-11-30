@@ -230,6 +230,7 @@ test("a comparison lists reasons with their tiers, broken rules, and who is aske
         { tier: "editorial", code: "text_changed", declaration: "newsletter" },
       ],
       errors: [{ code: "breaking_without_revision", declaration: "analytics", message: "…" }],
+      notes: [],
       askAgain: ["analytics"],
       text: "unchanged",
     },
@@ -243,8 +244,31 @@ test("a comparison lists reasons with their tiers, broken rules, and who is aske
   expect(body).toContain("People who allowed these are asked again:");
 });
 
+test("a revision raised by itself is a note in the comparison, not a broken rule", () => {
+  const body = html(Comparison, {
+    comparison: {
+      reasons: [{ tier: "breaking", code: "revision_raised", declaration: "analytics" }],
+      errors: [],
+      notes: [
+        {
+          code: "revision_raised_without_breaking_change",
+          declaration: "analytics",
+          message: "…",
+        },
+      ],
+      askAgain: ["analytics"],
+      text: "unchanged",
+    },
+  });
+  expect(body).not.toContain('role="alert"');
+  expect(body).toContain('data-testid="comparison-notes"');
+  expect(body).toContain("It counts as a new revision");
+  expect(body).toContain("<code>analytics</code>");
+  expect(body).toContain("People who allowed these are asked again:");
+});
+
 test("a comparison without reasons says what kind of nothing it is", () => {
-  const none = { reasons: [], errors: [], askAgain: [] };
+  const none = { reasons: [], errors: [], notes: [], askAgain: [] };
   expect(html(Comparison, { comparison: { ...none, text: "unchanged" }, first: true })).toContain(
     "This is the first version",
   );

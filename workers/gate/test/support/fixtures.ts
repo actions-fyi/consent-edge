@@ -146,6 +146,7 @@ const entry = (kind: "api" | "page", method: string, path: string, inputs: strin
   method,
   path,
   inputs,
+  runs: [],
 });
 
 const GRAPH = {

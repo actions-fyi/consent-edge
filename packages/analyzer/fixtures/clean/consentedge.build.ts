@@ -84,7 +84,7 @@ export const build = {
   routes: {
     v: 0,
     app: "fixture",
-    graph: "sha256:aaaae48f958b1f5a42d1fca41d0cb52663d5a513436a15d7f39941cf6874482e",
+    graph: "sha256:b61d88a40f82dafbbebbaec8e28b41999c912d62d0a7e0dba2d456e588e7172c",
     routes: [
       {
         kind: "page",

@@ -45,8 +45,8 @@ const graph: DataGraph = {
     { from: "compose", to: "drafts.write" },
   ],
   entries: [
-    { kind: "api", method: "POST", path: "/signup", inputs: ["signup.body"] },
-    { kind: "api", method: "POST", path: "/newsletter/:id", inputs: ["users.row"] },
+    { kind: "api", method: "POST", path: "/signup", inputs: ["signup.body"], runs: [] },
+    { kind: "api", method: "POST", path: "/newsletter/:id", inputs: ["users.row"], runs: [] },
   ],
 };
 

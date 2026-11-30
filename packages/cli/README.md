@@ -145,16 +145,14 @@ Invalid wins over not in line: a run with both exits with 3.
 
 Where the protocol is silent, the simplest thing was chosen.
 
-| Choice                                                                                                                                                                                                                                                                                     |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `PRIVACY.md`, the lock file and `routes.json` are at the project root. Only the build module can be placed elsewhere                                                                                                                                                                       |
-| `update` refuses to write while there is drift. There is no flag to accept drift: the declaration has to change, if only its text                                                                                                                                                          |
-| A revision is raised to one above the lock file's                                                                                                                                                                                                                                          |
-| **A route that reads nothing is no data path.** It is in the route map, so the middleware knows the route, and not in the lock file's graph (`dataPaths`). A difference that touches no declaration could never be matched by one, so `detectDrift` would call such a route drift for ever |
-| `check` also fails on stale files, so that CI needs one command                                                                                                                                                                                                                            |
-| A revision that went down against the lock file is invalid. A revision raised by hand without a breaking change is a warning                                                                                                                                                               |
-| Staleness compares content, so generated files survive a formatter                                                                                                                                                                                                                         |
-| The queue and scheduled handlers are reported in `graph.background`. They are not entries of the graph                                                                                                                                                                                     |
+| Choice                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PRIVACY.md`, the lock file and `routes.json` are at the project root. Only the build module can be placed elsewhere                                    |
+| `update` refuses to write while there is drift. There is no flag to accept drift: the declaration has to change, if only its text                       |
+| A revision is raised to one above the lock file's                                                                                                       |
+| `check` also fails on stale files, so that CI needs one command                                                                                         |
+| A revision that went down against the lock file is invalid. A revision raised by hand is allowed: it is a new revision of the declaration (protocol §5) |
+| Staleness compares content, so generated files survive a formatter                                                                                      |
 
 ## Layout
 

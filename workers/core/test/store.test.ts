@@ -28,7 +28,14 @@ function version(number: number, more: Partial<PolicyCreate> = {}): PolicyCreate
     ownSection: 1,
     tier: "editorial",
     comparedWith: null,
-    comparison: { reasons: [], errors: [], askAgain: [], declarations: [], text: "unchanged" },
+    comparison: {
+      reasons: [],
+      errors: [],
+      notes: [],
+      askAgain: [],
+      declarations: [],
+      text: "unchanged",
+    },
     createdAt: at(number),
     ...more,
   };

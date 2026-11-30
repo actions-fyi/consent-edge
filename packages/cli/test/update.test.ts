@@ -6,6 +6,7 @@ import path from "node:path";
 import { readExportedLiteral } from "@consentedge/analyzer";
 import {
   DeclarationSnapshotSchema,
+  entryKey,
   hashGraph,
   parseLock,
   parsePrivacyMd,
@@ -68,11 +69,13 @@ test("the lock file holds the graph and the declarations as the schema writes th
   const policy = parsePrivacyMd(await readFile(path.join(root, "PRIVACY.md"), "utf8"));
   if (!policy.ok) throw new Error("PRIVACY.md does not parse");
   expect(parsed.lock.declarations).toEqual(await snapshotDeclarations(policy.policy));
-  expect(parsed.lock.graph.entries.map((entry) => `${entry.method} ${entry.path}`)).toEqual([
+  expect(parsed.lock.graph.entries.map(entryKey)).toEqual([
     "GET /",
     "POST /newsletter/:id",
     "POST /signup",
     "GET /users/:id",
+    "queue src/index.ts#<module>",
+    "scheduled src/index.ts#<module>",
   ]);
 });
 
@@ -83,6 +86,8 @@ test("routes.json is the route map of the graph", async () => {
   const lock = parseLock(await readFile(path.join(root, "consentedge.lock.json"), "utf8"));
   if (!lock.ok) throw new Error("The lock file does not parse");
   expect(v.parse(RouteMapSchema, routes)).toEqual(await routeMap(lock.lock.graph));
+  // Only request entries are routes.
+  expect((routes as { routes: { method: string; path: string }[] }).routes).toHaveLength(4);
   expect((routes as { graph: string }).graph).toBe(await hashGraph(lock.lock.graph));
 });
 

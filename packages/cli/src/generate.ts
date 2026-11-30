@@ -77,10 +77,8 @@ export interface GenerateInput {
   privacy: string;
   /** The snapshots of its declarations, sorted by ID. */
   declarations: DeclarationSnapshot[];
-  /** The whole graph: the route map is made from it. */
+  /** The graph: the lock file keeps it, and the route map is made from it. */
   graph: DataGraph;
-  /** The graph the lock file keeps: the data paths. */
-  locked: DataGraph;
   /** Where the build module goes, relative to the project root. */
   modulePath: string;
 }
@@ -89,7 +87,7 @@ export interface GenerateInput {
 export async function generate(input: GenerateInput): Promise<GeneratedFile[]> {
   const lock: Lock = {
     v: PROTOCOL_VERSION,
-    graph: input.locked,
+    graph: input.graph,
     declarations: input.declarations,
   };
   const lockText = formatLock(lock);

@@ -24,7 +24,6 @@ import {
   parsePrivacyMd,
   snapshotDeclarations,
   validateGraph,
-  type DataGraph,
   type DeclarationId,
   type DeclarationSnapshot,
   type DriftResult,
@@ -86,7 +85,7 @@ export interface Inspection {
   lock: Lock | null;
   /** What is wrong with a lock file that cannot be read. */
   lockIssues: Diagnostic[];
-  /** The structural difference between the lock file's graph and the current data paths. */
+  /** The structural difference between the lock file's graph and the current graph. */
   graphDiff: GraphDiff;
   /** The difference between the lock file's declarations and the current ones. */
   comparison: PolicyComparison;
@@ -103,15 +102,6 @@ export interface Inspection {
   files: GeneratedFile[];
   /** The paths of the generated files that are missing or hold something else. */
   stale: string[];
-}
-
-/**
- * The data paths of a graph: the graph without the entries that read nothing. Such a route is no
- * data path. It belongs in the route map, so that the middleware knows it, and not in the lock
- * file: a difference that touches no declaration could never be matched by one.
- */
-export function dataPaths(graph: DataGraph): DataGraph {
-  return { ...graph, entries: graph.entries.filter((entry) => entry.inputs.length > 0) };
 }
 
 async function read(file: string): Promise<string | undefined> {
@@ -208,7 +198,7 @@ export async function inspect(
     });
   }
 
-  const graphDiff = diffGraph(lock?.graph ?? null, dataPaths(analysis.graph));
+  const graphDiff = diffGraph(lock?.graph ?? null, analysis.graph);
   const comparison = compareDeclarations(lock?.declarations ?? null, declarations);
   const drift = detectDrift(graphDiff, comparison);
   const unraised = comparison.errors.flatMap((error) =>
@@ -224,7 +214,6 @@ export async function inspect(
     privacy,
     declarations,
     graph: analysis.graph,
-    locked: dataPaths(analysis.graph),
     modulePath,
   });
   const stale: string[] = [];

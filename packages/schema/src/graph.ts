@@ -106,19 +106,76 @@ export const RoutePathSchema = v.pipe(
   v.minLength(1),
 );
 
+/** The kinds of an entry a request reaches: an API endpoint or a web page. */
+export const REQUEST_ENTRY_KINDS = ["api", "page"] as const;
+/** The kinds of an entry no request reaches: a queue consumer or a scheduled job. */
+export const HANDLER_ENTRY_KINDS = ["queue", "scheduled"] as const;
+
+/** What every entry says of the code it runs. */
+const entryNodes = {
+  /** The IDs of the input nodes the entry's code reads, sorted. */
+  inputs: v.array(NodeIdSchema),
+  /**
+   * The IDs of the steps and outputs the entry's code runs that none of its inputs leads to,
+   * sorted: code tied to a declaration that takes no input, or a write of a plain value.
+   */
+  runs: v.array(NodeIdSchema),
+};
+
 /**
- * Valibot schema for an entry of the graph: an API endpoint or a web page, by method and path
- * pattern, with the inputs that enter through it.
+ * Valibot schema for an entry a request reaches (protocol §13): an API endpoint or a web page, by
+ * method and path pattern.
  */
-export const GraphEntrySchema = v.strictObject({
-  kind: v.picklist(["api", "page"]),
+export const RequestEntrySchema = v.strictObject({
+  kind: v.picklist(REQUEST_ENTRY_KINDS),
   method: v.picklist(ROUTE_METHODS),
   path: RoutePathSchema,
-  /** The IDs of the entry's input nodes, sorted. */
-  inputs: v.array(NodeIdSchema),
+  ...entryNodes,
 });
+/** An entry a request reaches. */
+export type RequestEntry = v.InferOutput<typeof RequestEntrySchema>;
+
+/**
+ * Valibot schema for an entry no request reaches (protocol §13): a queue consumer or a scheduled
+ * job. `at` says where the handler is given to the SDK: a file and a symbol, without line
+ * numbers.
+ */
+export const HandlerEntrySchema = v.strictObject({
+  kind: v.picklist(HANDLER_ENTRY_KINDS),
+  at: name,
+  ...entryNodes,
+});
+/** An entry no request reaches. */
+export type HandlerEntry = v.InferOutput<typeof HandlerEntrySchema>;
+
+/**
+ * Valibot schema for an entry of the graph (protocol §13): where the app's code starts to run,
+ * with the nodes that start a data path there.
+ */
+export const GraphEntrySchema = v.variant("kind", [RequestEntrySchema, HandlerEntrySchema]);
 /** An entry of the graph. */
 export type GraphEntry = v.InferOutput<typeof GraphEntrySchema>;
+
+/** Whether a request reaches the entry. Only such entries are in the route map. */
+export function isRequestEntry(entry: GraphEntry): entry is RequestEntry {
+  return entry.kind === "api" || entry.kind === "page";
+}
+
+/**
+ * The key of an entry (protocol §13): `METHOD path` for a request entry, `kind at` for a queue
+ * or scheduled handler. No two entries of a graph have the same key.
+ */
+export function entryKey(entry: GraphEntry): string {
+  return isRequestEntry(entry) ? `${entry.method} ${entry.path}` : `${entry.kind} ${entry.at}`;
+}
+
+/**
+ * Whether the entry starts a data path (protocol §13): it reads an input or runs a labelled step
+ * or output. An entry that does neither is no data path: a route that only says "ok".
+ */
+export function isDataPath(entry: Pick<GraphEntry, "inputs" | "runs">): boolean {
+  return entry.inputs.length > 0 || entry.runs.length > 0;
+}
 
 /** Most nodes, edges and entries of a graph. */
 export const MAX_GRAPH_ELEMENTS = 100_000;
@@ -134,8 +191,12 @@ export const DataGraphSchema = v.strictObject({
 /** The data-path graph of an app: inputs, steps, outputs, with labels. */
 export type DataGraph = v.InferOutput<typeof DataGraphSchema>;
 
-function entryKey(entry: Pick<GraphEntry, "method" | "path">): string {
-  return `${entry.method} ${entry.path}`;
+/** Request entries by path then method, then the other entries by kind then place. */
+function compareEntries(a: GraphEntry, b: GraphEntry): number {
+  if (isRequestEntry(a)) {
+    return isRequestEntry(b) ? compare(a.path, b.path) || compare(a.method, b.method) : -1;
+  }
+  return isRequestEntry(b) ? 1 : compare(entryKey(a), entryKey(b));
 }
 
 function edgeKey(edge: GraphEdge): string {
@@ -144,7 +205,8 @@ function edgeKey(edge: GraphEdge): string {
 
 /**
  * The graph in canonical order (protocol §13): nodes by ID, edges by `from` then `to`, entries by
- * path then method; labels and the inputs of an entry sorted; equal edges once. Two graphs that
+ * path then method, followed by the queue and scheduled entries by kind then place; labels and
+ * the `inputs` and `runs` of an entry sorted, each ID once; equal edges once. Two graphs that
  * mean the same have the same canonical form.
  */
 export function canonicalGraph(graph: DataGraph): DataGraph {
@@ -157,8 +219,12 @@ export function canonicalGraph(graph: DataGraph): DataGraph {
       .toSorted((a, b) => compare(a.id, b.id)),
     edges: [...edges.values()].toSorted((a, b) => compare(a.from, b.from) || compare(a.to, b.to)),
     entries: graph.entries
-      .map((entry) => ({ ...entry, inputs: [...new Set(entry.inputs)].toSorted(compare) }))
-      .toSorted((a, b) => compare(a.path, b.path) || compare(a.method, b.method)),
+      .map((entry) => ({
+        ...entry,
+        inputs: [...new Set(entry.inputs)].toSorted(compare),
+        runs: [...new Set(entry.runs)].toSorted(compare),
+      }))
+      .toSorted(compareEntries),
   };
 }
 
@@ -238,10 +304,12 @@ export const GRAPH_ISSUE_CODES = [
   "label_dropped",
   /** An input is read around the SDK. */
   "input_around_sdk",
-  /** An entry appears twice (same method and path). */
+  /** An entry appears twice (same key). */
   "duplicate_entry",
   /** An entry names an input that is not an input node of the graph. */
   "unknown_input",
+  /** An entry names in `runs` what is not a step or an output of the graph. */
+  "unknown_run",
 ] as const;
 /** One of {@link GRAPH_ISSUE_CODES}. */
 export type GraphIssueCode = (typeof GRAPH_ISSUE_CODES)[number];
@@ -256,7 +324,7 @@ export interface GraphIssue {
   from?: string;
   /** The label concerned. */
   label?: DeclarationId;
-  /** The entry concerned, as `METHOD path`. */
+  /** The entry concerned, by its key (`entryKey`). */
   entry?: string;
   /** Dotted path of the offending member, for `schema`. */
   path?: string;
@@ -359,6 +427,16 @@ export function validateGraph(
         message: `Entry ${key} names ${id}, which is not an input node`,
       });
     }
+    for (const id of entry.runs) {
+      const kind = byId.get(id)?.kind;
+      if (kind === "step" || kind === "output") continue;
+      issues.push({
+        code: "unknown_run",
+        entry: key,
+        node: id,
+        message: `Entry ${key} runs ${id}, which is not a step or an output`,
+      });
+    }
   }
   return issues;
 }
@@ -369,12 +447,15 @@ export interface GraphDifference {
   element: "node" | "edge" | "entry";
   /** How: it is only in the new graph, only in the old one, or in both with other content. */
   change: "added" | "removed" | "changed";
-  /** The element's key: a node's ID, an edge as `from -> to`, an entry as `METHOD path`. */
+  /** The element's key: a node's ID, an edge as `from -> to`, an entry by `entryKey`. */
   key: string;
   /**
-   * The declarations the difference touches, sorted: the labels of the node (before and after);
-   * for an edge the labels of both its nodes; for an entry the labels of its inputs.
+   * The IDs of the nodes the difference concerns, before and after, sorted: the node itself; both
+   * ends of an edge; the `inputs` and `runs` of an entry. Empty only for an entry that is no data
+   * path.
    */
+  nodes: string[];
+  /** The declarations the difference touches, sorted: the labels of those nodes, before and after. */
   touches: DeclarationId[];
 }
 
@@ -388,8 +469,7 @@ export interface GraphDiff {
  * The structural difference between the stored graph and the current one (protocol §13). Pass
  * `null` when there is no stored graph; everything is then added.
  *
- * It is generic: nodes are compared by ID, edges by their two ends, entries by method and path,
- * and two elements with the same key differ when their canonical forms do. Nothing in it knows
+ * It is generic: nodes are compared by ID, edges by their two ends, entries by their key, and two elements with the same key differ when their canonical forms do. Nothing in it knows
  * what a difference means.
  */
 export function diffGraph(before: DataGraph | null, after: DataGraph): GraphDiff {
@@ -411,14 +491,13 @@ export function diffGraph(before: DataGraph | null, after: DataGraph): GraphDiff
     for (const id of [...new Set([...a.keys(), ...b.keys()])].toSorted(compare)) {
       const [x, y] = [a.get(id), b.get(id)];
       if (x !== undefined && y !== undefined && canonicalize(x) === canonicalize(y)) continue;
-      const touched = [
-        ...(x === undefined ? [] : labels(old, nodesOf(x))),
-        ...(y === undefined ? [] : labels(current, nodesOf(y))),
-      ];
+      const [was, is] = [x === undefined ? [] : nodesOf(x), y === undefined ? [] : nodesOf(y)];
+      const touched = [...labels(old, was), ...labels(current, is)];
       differences.push({
         element,
         change: x === undefined ? "added" : y === undefined ? "removed" : "changed",
         key: id,
+        nodes: [...new Set([...was, ...is])].toSorted(compare),
         touches: [...new Set(touched)].toSorted(compare),
       });
     }
@@ -431,7 +510,13 @@ export function diffGraph(before: DataGraph | null, after: DataGraph): GraphDiff
     current.nodes,
   );
   walk<GraphEdge>("edge", edgeKey, (item) => [item.from, item.to], old.edges, current.edges);
-  walk<GraphEntry>("entry", entryKey, (item) => item.inputs, old.entries, current.entries);
+  walk<GraphEntry>(
+    "entry",
+    entryKey,
+    (item) => [...item.inputs, ...item.runs],
+    old.entries,
+    current.entries,
+  );
   return { differences };
 }
 
@@ -486,7 +571,10 @@ export interface DriftResult {
  * Detects drift (protocol §13): every difference in the graph that is not matched by a
  * corresponding difference in the declarations. One rule, applied to every difference alike:
  *
- * 1. A difference that touches no declaration is drift (`unlabelled`).
+ * 0. A difference that concerns no node is no data path and never drift: an entry that neither
+ *    reads an input nor runs a step or output, before and after. A route that only says "ok" can
+ *    come and go.
+ * 1. Any other difference that touches no declaration is drift (`unlabelled`).
  * 2. For each declaration it touches: if neither policy has the declaration, it is drift
  *    (`unknown_declaration`); if the declaration did not change, it is drift
  *    (`declaration_unchanged`); otherwise the difference is matched.
@@ -504,6 +592,7 @@ export function detectDrift(graphDiff: GraphDiff, declarationDiff: DeclarationDi
   const drift: Drift[] = [];
   const raise = new Set<DeclarationId>();
   for (const difference of graphDiff.differences) {
+    if (difference.nodes.length === 0) continue;
     const removal = difference.change === "removed";
     if (difference.touches.length === 0) {
       drift.push({ difference, reason: "unlabelled", tier: removal ? "editorial" : "breaking" });

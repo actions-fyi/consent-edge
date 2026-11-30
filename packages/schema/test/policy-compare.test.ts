@@ -179,13 +179,38 @@ describe("compareDeclarations (§5)", () => {
     ).toEqual(["o:additive:category_changed"]);
   });
 
-  test("the revision rules", async () => {
-    const raisedForNothing = await compare([OPTIONAL], [`${OPTIONAL}\nrevision: 2`]);
-    expect(raisedForNothing.errors.map((error) => error.code)).toEqual([
+  test("a revision raised without a breaking change is a new revision, with a note", async () => {
+    const raised = await compare([OPTIONAL], [`${OPTIONAL}\nrevision: 2`]);
+    expect(raised.errors).toEqual([]);
+    expect(summary(raised)).toEqual(["o:breaking:revision_raised"]);
+    expect(raised.tier).toBe("breaking");
+    expect(raised.askAgain).toEqual(["o"]);
+    expect(raised.notes).toEqual([
+      {
+        code: "revision_raised_without_breaking_change",
+        declaration: "o",
+        message: expect.stringContaining("Revision of o was raised"),
+      },
+    ]);
+
+    const required = await compare([REQUIRED], [`${REQUIRED}\nrevision: 2`]);
+    expect(required.errors).toEqual([]);
+    expect(required.notes.map((note) => note.code)).toEqual([
       "revision_raised_without_breaking_change",
     ]);
+    expect(required.askAgain).toEqual([]);
+  });
+
+  test("a revision raised with a breaking change has no note", async () => {
+    const raised = await compare([OPTIONAL], [`${OPTIONAL}\nhosts: new.example\nrevision: 2`]);
+    expect(raised.errors).toEqual([]);
+    expect(raised.notes).toEqual([]);
+  });
+
+  test("a revision never decreases", async () => {
     const lowered = await compare([`${OPTIONAL}\nrevision: 3`], [`${OPTIONAL}\nrevision: 2`]);
     expect(lowered.errors.map((error) => error.code)).toEqual(["revision_decreased"]);
+    expect(lowered.notes).toEqual([]);
   });
 
   test("a declaration that comes back must start above every revision it had", async () => {

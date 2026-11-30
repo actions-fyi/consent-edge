@@ -8,7 +8,7 @@
  * analysis cannot follow makes a node without a label, so that it is reported and not guessed.
  */
 import ts from "typescript";
-import { GraphBuilder } from "./builder.ts";
+import { GraphBuilder, type NodeSpec } from "./builder.ts";
 import { enclosingFunction, printable, relativeFile } from "./names.ts";
 import type { Project } from "./project.ts";
 import {
@@ -40,12 +40,26 @@ import {
 
 type Fn = ts.FunctionLikeDeclaration;
 
-/** What following a handler found besides nodes and edges. */
+/** What following a handler found. */
 export interface Effects {
   /** The handles of the input nodes that were read. */
   inputs: Set<string>;
+  /** The handles of every node the code makes: inputs, steps and outputs. */
+  nodes: Set<string>;
   /** Whether the code answers with HTML. */
   page: boolean;
+}
+
+/** No effects yet. */
+export function noEffects(): Effects {
+  return { inputs: new Set(), nodes: new Set(), page: false };
+}
+
+/** Adds what `from` found to `into`. */
+export function mergeEffects(into: Effects, from: Effects): void {
+  for (const input of from.inputs) into.inputs.add(input);
+  for (const node of from.nodes) into.nodes.add(node);
+  into.page ||= from.page;
 }
 
 /** Something in the project the analysis cannot work with. */
@@ -198,10 +212,17 @@ export class Interpreter {
       env,
       step,
       returns: EMPTY,
-      effects: { inputs: new Set(), page: false },
+      effects: noEffects(),
     };
     this.#stack.push(frame);
     return frame;
+  }
+
+  /** Adds a node to the graph, or finds it again, and notes that the current code makes it. */
+  #node(site: ts.Node, spec: NodeSpec): string {
+    const handle = this.builder.node(site, spec);
+    this.#frame().effects.nodes.add(handle);
+    return handle;
   }
 
   #frame(): Frame {
@@ -559,7 +580,7 @@ export class Interpreter {
   // ---------------------------------------------------------------------------------------------
 
   #rawInput(site: ts.Node, source: InputSource, name?: string): Value {
-    const handle = this.builder.node(site, {
+    const handle = this.#node(site, {
       kind: "input",
       key: ["raw", source, ...(name === undefined ? [] : [name])].join(":"),
       labels: [],
@@ -611,7 +632,7 @@ export class Interpreter {
     const input = this.#rawInput(node, "external", host);
     const data = union(...args.map(dataOf));
     if (data.nodes.size > 0) {
-      const output = this.builder.node(node, {
+      const output = this.#node(node, {
         kind: "output",
         key: ["fetch", ...(host === undefined ? [] : [host])].join(":"),
         labels: [],
@@ -728,7 +749,7 @@ export class Interpreter {
   /** A call that cannot be followed: a node without a label, so that it is reported. */
   #dynamic(node: ts.CallExpression, args: readonly Value[], note: string): Value {
     const callee = printable(node.expression.getText().replace(/\s+/g, "")).slice(0, MAX_CALLEE);
-    const handle = this.builder.node(node, {
+    const handle = this.#node(node, {
       kind: "step",
       key: `dynamic:${callee}`,
       labels: [],
@@ -767,7 +788,7 @@ export class Interpreter {
       callee.expression.text === "console" &&
       out.nodes.size > 0
     ) {
-      const handle = this.builder.node(node, {
+      const handle = this.#node(node, {
         kind: "step",
         key: short,
         labels: [],
@@ -785,7 +806,7 @@ export class Interpreter {
     const current = this.#frame();
     let step = current.step;
     if (ref.marker) {
-      const handle = this.builder.node(fn, {
+      const handle = this.#node(fn, {
         kind: "step",
         key: `step:${ref.marker.id ?? "?"}`,
         labels: [ref.marker.id],
@@ -819,8 +840,7 @@ export class Interpreter {
     ].join("\u0001");
     const cached = this.#cache.get(key);
     if (cached) {
-      for (const input of cached.effects.inputs) current.effects.inputs.add(input);
-      current.effects.page ||= cached.effects.page;
+      mergeEffects(current.effects, cached.effects);
       return cached.returns;
     }
 
@@ -841,8 +861,7 @@ export class Interpreter {
     const returns = result(frame.returns);
     this.#returns.set(fn, union(this.#returns.get(fn) ?? EMPTY, returns));
     this.#cache.set(key, { returns, effects: frame.effects });
-    for (const input of frame.effects.inputs) current.effects.inputs.add(input);
-    current.effects.page ||= frame.effects.page;
+    mergeEffects(current.effects, frame.effects);
     return returns;
   }
 
@@ -862,7 +881,7 @@ export class Interpreter {
       for (const argument of node.arguments.slice(1, name === "readParam" ? 2 : undefined)) {
         this.#eval(argument);
       }
-      const handle = this.builder.node(node, {
+      const handle = this.#node(node, {
         kind: "input",
         key: [input.source, ...(field === undefined ? [] : [field]), id ?? "?"].join(":"),
         labels: [id],
@@ -886,7 +905,7 @@ export class Interpreter {
       case "field": {
         if (data.nodes.size === 0) return EMPTY;
         const key = name === "field" ? `field:${literal(second) ?? ""}` : "combine";
-        const handle = this.builder.node(node, { kind: "step", key, labels: [] });
+        const handle = this.#node(node, { kind: "step", key, labels: [] });
         this.builder.edges((name === "field" ? dataOf(args[0] ?? EMPTY) : data).nodes, handle);
         return ofNodes(handle);
       }
@@ -899,7 +918,7 @@ export class Interpreter {
       case "respond": {
         const sent = dataOf(args[0] ?? EMPTY);
         if (sent.nodes.size > 0) {
-          const handle = this.builder.node(node, {
+          const handle = this.#node(node, {
             kind: "output",
             key: "respond",
             labels: [],
@@ -935,7 +954,7 @@ export class Interpreter {
     const host = hostOf(literal(node.arguments[0]));
     const step = frame.step;
     const outside = step ? undefined : "outbound is called outside declaration code";
-    const output = this.builder.node(node, {
+    const output = this.#node(node, {
       kind: "output",
       key: ["outbound", ...(host === undefined ? [] : [host])].join(":"),
       labels: step ? [step.declaration] : [],
@@ -943,7 +962,7 @@ export class Interpreter {
       target: host,
       opaque: outside,
     });
-    const input = this.builder.node(node, {
+    const input = this.#node(node, {
       kind: "input",
       key: ["external", ...(host === undefined ? [] : [host])].join(":"),
       labels: step ? [step.declaration] : [],
@@ -982,7 +1001,7 @@ export class Interpreter {
         const named = strings(node.arguments[0]);
         for (const argument of node.arguments) this.#eval(argument);
         const read = (named ?? [...columns.keys()]).toSorted();
-        const handle = this.builder.node(node, {
+        const handle = this.#node(node, {
           kind: "input",
           key: `${method}:${store.target}(${named ? read.join(",") : "*"})`,
           labels: read.map((column) => columns.get(column)),
@@ -1001,7 +1020,7 @@ export class Interpreter {
       const names =
         literalValues && written.props ? [...written.props.keys()] : [...columns.keys()];
       for (const column of names.toSorted()) {
-        const handle = this.builder.node(node, {
+        const handle = this.#node(node, {
           kind: "output",
           key: `${method}:${store.target}.${column}`,
           labels: [columns.get(column)],
@@ -1019,7 +1038,7 @@ export class Interpreter {
     if (writes) {
       const args = this.#args(node);
       const written = args[store.kind === "queue" ? 0 : 1] ?? EMPTY;
-      const handle = this.builder.node(node, {
+      const handle = this.#node(node, {
         kind: "output",
         key: `${method}:${store.target}`,
         labels,
@@ -1031,7 +1050,7 @@ export class Interpreter {
       return EMPTY;
     }
     // A read gives back the labels that were written: the declaration and its reach.
-    const handle = this.builder.node(node, {
+    const handle = this.#node(node, {
       kind: "input",
       key: `${method}:${store.target}`,
       labels: store.declaration === undefined ? [undefined] : this.#reach(store.declaration),
