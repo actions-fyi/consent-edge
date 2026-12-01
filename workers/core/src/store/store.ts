@@ -14,6 +14,9 @@ import type {
   ArchiveSegment,
   BucketContent,
   CspViolationRecord,
+  DeletionTaskCount,
+  DeletionTaskFilter,
+  DeletionTaskRecord,
   DeploymentSettings,
   DriftRecord,
   EventPage,
@@ -31,8 +34,17 @@ import type {
   RequestRecord,
   Seen,
   VerifyLogOptions,
+  WaitingCount,
+  WaitingMessage,
+  WaitingReportRecord,
 } from "./types.ts";
-import type { CspViolation, DriftReport, Finding, VariableValues } from "@consentedge/schema";
+import type {
+  CspViolation,
+  DeletionTask,
+  DriftReport,
+  Finding,
+  VariableValues,
+} from "@consentedge/schema";
 
 /** Apps (architecture: `apps`). */
 export interface AppStore {
@@ -211,6 +223,59 @@ export interface RequestStore {
   listRequests(filter?: RequestFilter): Promise<RequestRecord[]>;
 }
 
+/** Deletion tasks: the manual steps a withdrawal or an erasure leaves (protocol §7). */
+export interface DeletionTaskStore {
+  /**
+   * Stores tasks of one app as `open`, by their IDs. A task core already holds is left as it is.
+   * Returns the outcome per task, in order. The caller has validated the tasks and computed
+   * their IDs.
+   */
+  addDeletionTasks(
+    app: string,
+    tasks: readonly { id: Hash; task: DeletionTask }[],
+    receivedAt: string,
+  ): Promise<("stored" | "duplicate")[]>;
+  /** The task with this ID, or null. */
+  getDeletionTask(id: string): Promise<DeletionTaskRecord | null>;
+  /** Tasks, oldest first: by `createdAt`, then `id`. */
+  listDeletionTasks(filter?: DeletionTaskFilter): Promise<DeletionTaskRecord[]>;
+  /**
+   * Marks an open task done (compare and set). Returns the task after the change, or null if it
+   * was not open or does not exist.
+   */
+  markDeletionTaskDone(id: string, at: string, by: string): Promise<DeletionTaskRecord | null>;
+  /** How many tasks match, and how many of them are open. `status` of the filter is ignored. */
+  countDeletionTasks(
+    filter?: Pick<DeletionTaskFilter, "app" | "request">,
+  ): Promise<DeletionTaskCount>;
+  /** The counts of several erasure requests at once, by request ID. Requests without tasks are absent. */
+  countDeletionTasksOf(requests: readonly string[]): Promise<Map<string, DeletionTaskCount>>;
+}
+
+/**
+ * Records that wait for delivery (protocol §11, "Waiting records"): what core took from its own
+ * dead-letter queue, and what the middleware and the apps report about theirs.
+ */
+export interface WaitingStore {
+  /** Keeps a message for retry. A message already kept, by its ID, is left as it is. */
+  holdMessage(message: Omit<WaitingMessage, "attempts">): Promise<void>;
+  /** The messages that are due at `now`, the longest waiting first. At most `limit`. */
+  dueMessages(now: string, limit: number): Promise<WaitingMessage[]>;
+  /** Forgets a message that was delivered, or that has nobody to go to. */
+  releaseMessage(id: string): Promise<void>;
+  /** Counts one more attempt and sets when the message is tried next. */
+  deferMessage(id: string, nextTryAt: string): Promise<void>;
+  /** How many messages core holds, and since when the oldest waits. */
+  countMessages(): Promise<WaitingCount>;
+  /**
+   * Keeps the report of a middleware or an app, unless core holds one that was counted later.
+   * Returns the report core holds afterwards.
+   */
+  putWaitingReport(report: WaitingReportRecord): Promise<WaitingReportRecord>;
+  /** The latest reports, sorted by app and source. */
+  listWaitingReports(app?: string): Promise<WaitingReportRecord[]>;
+}
+
 /** Replay protection for single-use tokens (protocol §10: `jti`). */
 export interface TokenStore {
   /** Remembers a token ID until `expiresAt`. False if it was already remembered: a replay. */
@@ -256,6 +321,8 @@ export interface Store
     EventStore,
     SettingsStore,
     RequestStore,
+    DeletionTaskStore,
+    WaitingStore,
     TokenStore,
     ArchiveStore {
   /** Resolves to true when the database answers. */

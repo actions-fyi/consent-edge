@@ -7,12 +7,13 @@
 import {
   buildPath,
   chosenRegionRules,
-  consentValidityMs,
-  DEFAULT_CONSENT_VALIDITY,
+  DEFAULT_SITE_SETTINGS,
+  grantExpiry,
   REGION_RULES,
   ROUTES,
   SiteSettingsSchema,
   type CspMode,
+  type GrantExpiry,
   type RegionRule,
   type RightsSectionSetting,
   type SiteSettings,
@@ -24,8 +25,10 @@ import type { Runtime } from "./runtime.ts";
 
 /** The site settings as the middleware decides with them. */
 export interface Site {
-  /** How long a consent lasts, in milliseconds. */
-  validityMs: number;
+  /** How long a consent lasts: the hard expiry, as the ISO 8601 duration core holds. */
+  validity: string;
+  /** How long before the expiry the party is asked again, as an ISO 8601 duration. */
+  askAgainLead: string;
   cspMode: CspMode;
   /** The regional rules chosen for the site, in the order consentedge ships them. */
   rules: readonly RegionRule[];
@@ -37,10 +40,12 @@ export interface Site {
 
 /**
  * What the middleware decides with until core has answered once: the protocol's defaults. Twelve
- * months, report-only, every shipped rule, no rights section of the deployment.
+ * months, asking again from 90 days before, report-only, every shipped rule, no rights section
+ * of the deployment.
  */
 export const DEFAULT_SITE: Site = {
-  validityMs: consentValidityMs(DEFAULT_CONSENT_VALIDITY),
+  validity: DEFAULT_SITE_SETTINGS.validity,
+  askAgainLead: DEFAULT_SITE_SETTINGS.askAgainLead,
   cspMode: "report-only",
   rules: REGION_RULES,
   rightsSections: [],
@@ -61,18 +66,21 @@ async function loadSiteSettings(runtime: Runtime): Promise<SiteSettings> {
 export async function siteOf(runtime: Runtime): Promise<Site> {
   const settings = await cached(runtime, "settings", () => loadSiteSettings(runtime));
   if (!settings) return DEFAULT_SITE;
-  let validityMs = DEFAULT_SITE.validityMs;
-  try {
-    const parsed = consentValidityMs(settings.validity);
-    if (parsed > 0) validityMs = parsed;
-  } catch {
-    // A duration that cannot be read leaves the default.
-  }
+  // The schema has checked both durations and that the lead is shorter than the validity.
   return {
-    validityMs,
+    validity: settings.validity,
+    askAgainLead: settings.askAgainLead,
     cspMode: settings.cspMode,
     rules: chosenRegionRules(settings.regionRules),
     rightsSections: settings.rightsSections,
     rightsVariables: settings.rightsVariables,
   };
+}
+
+/**
+ * The two periods of the site at a moment (protocol §7, "Validity and asking again"): what
+ * `refreshConsentState`, `computeConsentState` and `mergeConsent` take.
+ */
+export function expiryOf(site: Site, now: number): GrantExpiry {
+  return grantExpiry({ validity: site.validity, askAgainLead: site.askAgainLead }, now);
 }

@@ -31,7 +31,7 @@ import { withGateKeys } from "../auth/app-token.ts";
 import { publicKeys } from "../auth/signing-key.ts";
 import { partyState } from "../consents/state.ts";
 import { loadSettings } from "../policy/settings.ts";
-import { applyStatus, viewRequest } from "../requests/service.ts";
+import { applyStatus, viewRequest, viewRequests } from "../requests/service.ts";
 import { appOf } from "../routes/policy.ts";
 import { enqueueDispatch } from "../webhooks/messages.ts";
 import { activitiesOf, type Ropa } from "./ropa.ts";
@@ -195,7 +195,7 @@ export function recordAdminRoutes(): Hono<CoreEnv> {
     });
     const overdue = await c.var.store.listRequests({ overdueAt: toTimestamp(now), limit: 500 });
     return c.json({
-      requests: requests.map((request) => viewRequest(request, now)),
+      requests: await viewRequests(c.var.store, requests, now),
       overdue: overdue.length,
     });
   });
@@ -204,7 +204,8 @@ export function recordAdminRoutes(): Hono<CoreEnv> {
     const id = parseInput(RequestIdSchema, c.req.param("id"), "request ID");
     const request = await c.var.store.getRequest(id);
     if (!request) throw new HttpProblem("not_found", { detail: "No such request." });
-    return c.json({ request: viewRequest(request, c.var.deps.now()) });
+    const [view] = await viewRequests(c.var.store, [request], c.var.deps.now());
+    return c.json({ request: view });
   });
 
   // Hands the request to the app once more, e.g. after its endpoint was fixed.
@@ -225,7 +226,8 @@ export function recordAdminRoutes(): Hono<CoreEnv> {
     return c.json({ request: viewRequest(request, now) }, 202);
   });
 
-  // For requests fulfilled by hand, e.g. when the app implements no endpoints.
+  // For requests fulfilled by hand, e.g. when the app implements no endpoints. An erasure with
+  // open deletion tasks stays in progress until they are done (protocol §7).
   routes.post("/requests/:id/complete", async (c) => {
     const id = parseInput(RequestIdSchema, c.req.param("id"), "request ID");
     const request = await c.var.store.getRequest(id);
@@ -241,7 +243,8 @@ export function recordAdminRoutes(): Hono<CoreEnv> {
       request,
       { status: "completed" },
     );
-    return c.json({ request: viewRequest(updated, now) });
+    const [view] = await viewRequests(c.var.store, [updated], now);
+    return c.json({ request: view });
   });
 
   routes.get("/log/verify", async (c) => {

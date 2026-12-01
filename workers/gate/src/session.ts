@@ -37,10 +37,7 @@ async function mergeOf(runtime: Runtime, identity: Identity): Promise<Session["m
   if (state?.status === "merged") {
     identity.setCookies.push(visitorClearCookie(secure));
     if ((party.state?.consentVersion ?? 0) <= state.state.consentVersion) {
-      party.state = refreshConsentState(state.state, {
-        now: runtime.now,
-        validityMs: runtime.site.validityMs,
-      });
+      party.state = refreshConsentState(state.state, expiryOf(runtime.site, runtime.now));
       identity.setCookies.push(await partyCookie(runtime, state.state));
     }
   } else if (state?.status === "answered") {

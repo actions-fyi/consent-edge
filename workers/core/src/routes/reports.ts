@@ -73,12 +73,14 @@ export function reportRoutes(): Hono<CoreEnv> {
       request,
       report,
     );
+    const { open } = await c.var.store.countDeletionTasks({ request: updated.id });
     const response: RequestStatusReportResponse = {
       id: updated.id,
       kind: updated.kind,
       status: updated.status,
       deadline: updated.deadline,
       completedAt: updated.completedAt,
+      openTasks: open,
     };
     return c.json(response);
   });

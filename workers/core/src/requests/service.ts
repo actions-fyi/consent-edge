@@ -14,6 +14,7 @@
 import {
   APP_ROUTES,
   buildPath,
+  erasureProgress,
   RequestAcceptedResponseSchema,
   RequestStatusResponseSchema,
   timestampMs,
@@ -31,12 +32,29 @@ import type { RequestView } from "./types.ts";
 
 export type { RequestView } from "./types.ts";
 
-/** Adds what is derived to a stored request. */
-export function viewRequest(request: RequestRecord, now: number): RequestView {
+/** Adds what is derived to a stored request. `tasks` are its deletion tasks, if it has any. */
+export function viewRequest(
+  request: RequestRecord,
+  now: number,
+  tasks?: { total: number; open: number },
+): RequestView {
   return {
     ...request,
     overdue: request.status !== "completed" && timestampMs(request.deadline) < now,
+    tasks: { total: tasks?.total ?? 0, open: tasks?.open ?? 0 },
   };
+}
+
+/** Views of several requests, each with the count of its deletion tasks. */
+export async function viewRequests(
+  store: Pick<RecordContext["store"], "countDeletionTasksOf">,
+  requests: readonly RequestRecord[],
+  now: number,
+): Promise<RequestView[]> {
+  const counts = await store.countDeletionTasksOf(
+    requests.filter((request) => request.kind === "erasure").map((request) => request.id),
+  );
+  return requests.map((request) => viewRequest(request, now, counts.get(request.id)));
 }
 
 /**
@@ -158,36 +176,18 @@ export async function dispatchRequest(
   return "done";
 }
 
+/** The states from which a request can still move. A completed request never changes again. */
+const NOT_COMPLETED = ["pending", "in_progress", "failed"] as const;
+
 /**
- * Applies what the app reports about a request. `completed` records `request_completed` (once),
- * which removes the party's proofs of consent after an erasure of everything (erasure.ts), marks
- * the request completed, and pokes the app's sync; `failed` and `in_progress` update the
- * status. A completed request never changes again.
+ * Records the completion of a request: `request_completed` (once), which removes the party's
+ * proofs of consent after an erasure of everything (erasure.ts), and the request as completed.
  */
-export async function applyStatus(
+async function recordCompletion(
   context: RecordContext,
   request: RequestRecord,
-  report: Pick<RequestStatusResponse, "status" | "completedAt">,
+  completedAt: string,
 ): Promise<RequestRecord> {
-  if (request.status === "completed" || report.status === request.status) return request;
-  const updatedAt = toTimestamp(context.now);
-  if (report.status !== "completed") {
-    // A report cannot take a request back to `pending`: that state means "not handed over yet".
-    if (report.status === "pending") return request;
-    const updated = await context.store.updateRequest(
-      request.id,
-      { status: report.status, updatedAt },
-      ["pending", "in_progress", "failed"],
-    );
-    return updated ?? request;
-  }
-  // The app's own completion time makes the event the same however often completion is reported.
-  // It is taken only if it lies between the request's creation and now.
-  const reported = report.completedAt;
-  const completedAt =
-    reported !== undefined && reported >= request.createdAt && timestampMs(reported) <= context.now
-      ? reported
-      : updatedAt;
   const event = await recordCoreEvent(context, request.app, {
     v: 0,
     app: request.app,
@@ -199,12 +199,92 @@ export async function applyStatus(
   });
   const updated = await context.store.updateRequest(
     request.id,
-    { status: "completed", completionEvent: event.id, completedAt, updatedAt },
-    ["pending", "in_progress", "failed"],
+    {
+      status: "completed",
+      completionEvent: event.id,
+      completedAt,
+      updatedAt: toTimestamp(context.now),
+    },
+    NOT_COMPLETED,
   );
   // What a completed erasure removes follows from the stored event (see erasure.ts), whoever
   // recorded the completion.
   return updated ?? (await context.store.getRequest(request.id)) ?? request;
+}
+
+/**
+ * Completes an erasure request when nothing is left to wait for (protocol §7, "Holdings and
+ * deletion"; `erasureProgress`): the app reported it as completed, core holds as many deletion
+ * tasks of the request as the app says it made, and all of them are done. It is called whenever
+ * one of the three may have changed: a report of the app, tasks that arrived, a task marked
+ * done. Until then the request stays `in_progress`. `completedAt` is taken when the request
+ * completes with this call's report; otherwise the completion is dated now.
+ */
+export async function settleErasure(
+  context: RecordContext,
+  request: RequestRecord,
+  completedAt?: string,
+): Promise<RequestRecord> {
+  if (request.kind !== "erasure" || request.status === "completed") return request;
+  if (request.reportedStatus !== "completed") return request;
+  const tasks = await context.store.listDeletionTasks({ request: request.id, limit: 100_000 });
+  const progress = erasureProgress({
+    reported: request.reportedStatus,
+    expected: request.expectedTasks ?? 0,
+    tasks,
+  });
+  if (!progress.complete) return request;
+  return recordCompletion(context, request, completedAt ?? toTimestamp(context.now));
+}
+
+/**
+ * Applies what the app reports about a request. `completed` records `request_completed` (once),
+ * marks the request completed, and pokes the app's sync; `failed` and `in_progress` update the
+ * status. A completed request never changes again.
+ *
+ * For an erasure, `completed` says that the app's own part is done. Core keeps the report and
+ * the number of deletion tasks the app made (`tasks`), and completes the request only when
+ * {@link settleErasure} finds nothing left to wait for. Until then it is `in_progress`.
+ */
+export async function applyStatus(
+  context: RecordContext,
+  request: RequestRecord,
+  report: Pick<RequestStatusResponse, "status" | "completedAt" | "tasks">,
+): Promise<RequestRecord> {
+  if (request.status === "completed") return request;
+  const updatedAt = toTimestamp(context.now);
+  if (report.status !== "completed") {
+    // A report cannot take a request back to `pending`: that state means "not handed over yet".
+    if (report.status === "pending" || report.status === request.status) return request;
+    const updated = await context.store.updateRequest(
+      request.id,
+      { status: report.status, reportedStatus: report.status, updatedAt },
+      NOT_COMPLETED,
+    );
+    return updated ?? request;
+  }
+  // The app's own completion time makes the event the same however often completion is reported.
+  // It is taken only if it lies between the request's creation and now.
+  const reported = report.completedAt;
+  const completedAt =
+    reported !== undefined && reported >= request.createdAt && timestampMs(reported) <= context.now
+      ? reported
+      : updatedAt;
+  if (request.kind !== "erasure") return recordCompletion(context, request, completedAt);
+  // What the app said before stands when this report names no number: a completion by hand in
+  // the admin dashboard does not forget the tasks the app announced.
+  const expectedTasks = report.tasks ?? request.expectedTasks ?? 0;
+  const kept =
+    request.reportedStatus === "completed" &&
+    request.expectedTasks === expectedTasks &&
+    request.status === "in_progress"
+      ? request
+      : ((await context.store.updateRequest(
+          request.id,
+          { status: "in_progress", reportedStatus: "completed", expectedTasks, updatedAt },
+          NOT_COMPLETED,
+        )) ?? request);
+  return settleErasure(context, kept, completedAt);
 }
 
 /**
@@ -217,8 +297,20 @@ export async function refreshRequest(
   request: RequestRecord,
   app: AppRecord | null,
 ): Promise<RequestView> {
-  const view = (record: RequestRecord): RequestView => viewRequest(record, context.now);
+  const view = async (record: RequestRecord): Promise<RequestView> =>
+    viewRequest(
+      record,
+      context.now,
+      record.kind === "erasure"
+        ? await context.store.countDeletionTasks({ request: record.id })
+        : undefined,
+    );
   if (!app || request.appRequestId === null || request.status === "pending") return view(request);
+  // The app said its part of the erasure is done: what is left are deletion tasks, and the app
+  // is not asked again.
+  if (request.kind === "erasure" && request.reportedStatus === "completed") {
+    return view(await settleErasure(context, request));
+  }
   let report: RequestStatusResponse;
   try {
     const path = buildPath(APP_ROUTES.request, { id: request.appRequestId });
@@ -238,7 +330,7 @@ export async function refreshRequest(
   }
   const updated = await applyStatus(context, request, report);
   return {
-    ...view(updated),
+    ...(await view(updated)),
     ...(report.download !== undefined && updated.status === "completed"
       ? { download: report.download }
       : {}),

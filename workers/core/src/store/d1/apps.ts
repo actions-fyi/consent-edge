@@ -15,6 +15,7 @@ function toRecord(row: typeof apps.$inferSelect): AppRecord {
     baseUrl: row.baseUrl,
     gateOrigin: row.gateOrigin,
     validity: row.validity,
+    askAgainLead: row.askAgainLead,
     cspMode: row.cspMode as CspMode,
     regionRules: row.regionRules === null ? null : (JSON.parse(row.regionRules) as string[]),
     variables: JSON.parse(row.variables) as Record<string, string>,
@@ -43,6 +44,7 @@ export function appStore(db: Db): AppStore {
         baseUrl: app.baseUrl ?? null,
         gateOrigin: app.gateOrigin ?? null,
         validity: app.validity ?? "P1Y",
+        askAgainLead: app.askAgainLead ?? "P90D",
         cspMode: app.cspMode ?? "report-only",
         regionRules:
           app.regionRules === undefined || app.regionRules === null
@@ -70,7 +72,8 @@ export function appStore(db: Db): AppStore {
       const row = await db.get<{ found: number }>(sql`
         SELECT EXISTS (SELECT 1 FROM events WHERE app = ${id})
             OR EXISTS (SELECT 1 FROM requests WHERE app = ${id})
-            OR EXISTS (SELECT 1 FROM policies WHERE app = ${id}) AS found`);
+            OR EXISTS (SELECT 1 FROM policies WHERE app = ${id})
+            OR EXISTS (SELECT 1 FROM deletion_tasks WHERE app = ${id}) AS found`);
       return row?.found === 1;
     },
   };

@@ -1,16 +1,18 @@
 /**
  * Sites and apps in the admin API (architecture: `apps`): where an app publishes its keys and
- * listens, the origin of its middleware, the validity of a consent, the mode of the
+ * listens, the origin of its middleware, the validity of a consent and the ask-again lead, the mode of the
  * Content-Security-Policy, the regional rules, the template variables and the privacy contact.
  */
 import { proposeChangedValues } from "../policy/values.ts";
 import {
   AppSlugSchema,
   CSP_MODES,
+  DEFAULT_ASK_AGAIN_LEAD,
   DEFAULT_CONSENT_VALIDITY,
   DurationSchema,
   durationSeconds,
   isDuration,
+  periodsProblem,
   REGION_RULES,
   REGION_SOURCE,
   toTimestamp,
@@ -36,7 +38,8 @@ const ruleIds = new Set(REGION_RULES.map((rule) => rule.id));
 
 /**
  * Valibot schema for the body of `PUT /admin/api/apps/:app`. Members left out get their
- * defaults: no base URL, no middleware, a validity of one year, report-only, every regional
+ * defaults: no base URL, no middleware, a validity of one year, an ask-again lead of 90 days
+ * (shortened to fit a validity that is not longer), report-only, every regional
  * rule consentedge ships, no variables of its own, the deployment's privacy contact.
  */
 export const AppSchema = v.strictObject({
@@ -64,6 +67,11 @@ export const AppSchema = v.strictObject({
       ),
     ),
   ),
+  /**
+   * How long before the expiry the party is asked again: an ISO 8601 duration, shorter than the
+   * validity (protocol §7). `PT0S` asks only once the consent has expired.
+   */
+  askAgainLead: v.exactOptional(DurationSchema),
   cspMode: v.exactOptional(v.picklist(CSP_MODES)),
   /** The IDs of the regional rules chosen for the site; null for all (protocol §8). */
   regionRules: v.exactOptional(
@@ -83,6 +91,16 @@ export const AppSchema = v.strictObject({
   variables: v.exactOptional(VariablesSchema),
   privacyContact: v.exactOptional(v.nullable(ContactSchema)),
 });
+
+/**
+ * The ask-again lead of a site whose settings name none: the default, or no lead when the
+ * validity is not longer than the default lead. The lead is always shorter than the validity.
+ */
+export function defaultAskAgainLead(validity: string): string {
+  return periodsProblem({ validity, askAgainLead: DEFAULT_ASK_AGAIN_LEAD }) === null
+    ? DEFAULT_ASK_AGAIN_LEAD
+    : "PT0S";
+}
 
 function same(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -120,6 +138,15 @@ export function appAdminRoutes(): Hono<CoreEnv> {
     const input = parseInput(AppSchema, await jsonBody(c), "app");
     const { store, admin } = c.var;
     const existing = await store.getApp(id);
+    const validity = input.validity ?? DEFAULT_CONSENT_VALIDITY;
+    const askAgainLead = input.askAgainLead ?? defaultAskAgainLead(validity);
+    const problem = periodsProblem({ validity, askAgainLead });
+    if (problem !== null) {
+      throw new HttpProblem("invalid_request", {
+        detail: `${problem}.`,
+        extensions: { code: "invalid_periods" },
+      });
+    }
     const next = {
       id,
       jwksUrl: input.jwksUrl,
@@ -128,7 +155,8 @@ export function appAdminRoutes(): Hono<CoreEnv> {
         input.gateOrigin === undefined || input.gateOrigin === null
           ? null
           : gateOrigin(input.gateOrigin),
-      validity: input.validity ?? DEFAULT_CONSENT_VALIDITY,
+      validity,
+      askAgainLead,
       cspMode: input.cspMode ?? "report-only",
       regionRules: input.regionRules ?? null,
       variables: input.variables ?? {},

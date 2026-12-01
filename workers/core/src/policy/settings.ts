@@ -74,10 +74,11 @@ export function variablesFor(
  */
 export function siteSettingsOf(
   settings: Pick<Settings, "rightsSections" | "variables">,
-  app: Pick<AppRecord, "validity" | "cspMode" | "regionRules">,
+  app: Pick<AppRecord, "validity" | "askAgainLead" | "cspMode" | "regionRules">,
 ): SiteSettings {
   return {
     validity: app.validity,
+    askAgainLead: app.askAgainLead,
     cspMode: app.cspMode,
     regionRules: app.regionRules,
     rightsSections: settings.rightsSections,

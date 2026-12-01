@@ -24,6 +24,8 @@ function toRequest(row: typeof requests.$inferSelect): RequestRecord {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     completedAt: row.completedAt,
+    reportedStatus: row.reportedStatus as RequestStatus | null,
+    expectedTasks: row.expectedTasks,
   };
 }
 

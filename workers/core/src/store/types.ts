@@ -13,6 +13,7 @@ import type {
   CspViolation,
   DeclarationChange,
   DeclarationSnapshot,
+  DeletionTaskStatus,
   DriftReport,
   Finding,
   Hash,
@@ -21,10 +22,12 @@ import type {
   PolicyVersionState,
   RequestKind,
   RequestStatus,
+  StoredDeletionTask,
   StoredEvent,
   SubjectDigest,
   Tier,
   Timestamp,
+  WaitingSource,
 } from "@consentedge/schema";
 import type { LogAnchor, LogFault } from "../log/chain.ts";
 
@@ -43,6 +46,8 @@ export interface AppRecord {
   gateOrigin: string | null;
   /** How long a consent lasts on the site: an ISO 8601 duration (protocol §7, "Validity"). */
   validity: string;
+  /** How long before the expiry the party is asked again: an ISO 8601 duration (protocol §7). */
+  askAgainLead: string;
   /** The mode of the site's Content-Security-Policy (protocol §12). */
   cspMode: CspMode;
   /** IDs of the regional rules chosen for the site; null means all rules consentedge ships. */
@@ -62,6 +67,7 @@ export interface AppInput {
   baseUrl?: string | null;
   gateOrigin?: string | null;
   validity?: string;
+  askAgainLead?: string;
   cspMode?: CspMode;
   regionRules?: string[] | null;
   variables?: Record<string, string>;
@@ -197,6 +203,10 @@ export interface RequestRecord {
   createdAt: Timestamp;
   updatedAt: Timestamp;
   completedAt: Timestamp | null;
+  /** The status the app last reported; null until it reported one. */
+  reportedStatus: RequestStatus | null;
+  /** For an erasure: the number of deletion tasks the app says it made; null until it said so. */
+  expectedTasks: number | null;
 }
 
 /** What {@link Store.createRequest} takes. */
@@ -207,7 +217,15 @@ export type RequestInput = Pick<
 
 /** The fields {@link Store.updateRequest} may change. */
 export type RequestPatch = Partial<
-  Pick<RequestRecord, "status" | "appRequestId" | "completionEvent" | "completedAt">
+  Pick<
+    RequestRecord,
+    | "status"
+    | "appRequestId"
+    | "completionEvent"
+    | "completedAt"
+    | "reportedStatus"
+    | "expectedTasks"
+  >
 > & { updatedAt: Timestamp };
 
 /** Filter of {@link Store.listRequests}. */
@@ -221,6 +239,66 @@ export interface RequestFilter {
   overdueAt?: Timestamp;
   /** Most rows to return. Default 100. */
   limit?: number;
+}
+
+/** A deletion task as core keeps it, with who marked it done (protocol §7). */
+export interface DeletionTaskRecord extends StoredDeletionTask {
+  /** When core stored it. */
+  receivedAt: Timestamp;
+  /** Identity of who marked it done, as the admin sign-in asserted it; null while it is open. */
+  doneBy: string | null;
+}
+
+/** Filter and paging of {@link Store.listDeletionTasks}. */
+export interface DeletionTaskFilter {
+  app?: string;
+  status?: DeletionTaskStatus;
+  subject?: string;
+  /** Only the tasks of this erasure request. */
+  request?: string;
+  /** Return the tasks after this one in the order of the listing: `createdAt`, then `id`. */
+  after?: { createdAt: Timestamp; id: string };
+  /** Most tasks to return. Default 500. */
+  limit?: number;
+}
+
+/** How many deletion tasks there are, and how many of them are open. */
+export interface DeletionTaskCount {
+  total: number;
+  open: number;
+  /** When the oldest open task was made; null when none is open. */
+  oldestOpen: Timestamp | null;
+}
+
+/** A queue message core could not deliver and keeps for retry (protocol §11, "Waiting records"). */
+export interface WaitingMessage {
+  /** The ID of the queue message. */
+  id: string;
+  kind: string;
+  app: string | null;
+  /** The message as it travelled on the queue. */
+  body: unknown;
+  /** Since when it waits. */
+  since: Timestamp;
+  /** How often the scheduled run tried it. */
+  attempts: number;
+  nextTryAt: Timestamp;
+}
+
+/** How many records wait, and since when the oldest of them does. */
+export interface WaitingCount {
+  waiting: number;
+  since: Timestamp | null;
+}
+
+/** The latest waiting report of a middleware or an app (protocol §11, "Waiting records"). */
+export interface WaitingReportRecord extends WaitingCount {
+  app: string;
+  source: WaitingSource;
+  /** When the Worker counted. */
+  reportedAt: Timestamp;
+  /** When core took the report. */
+  receivedAt: Timestamp;
 }
 
 export type { RightsSectionSetting };

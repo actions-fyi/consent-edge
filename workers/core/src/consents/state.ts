@@ -1,14 +1,20 @@
 /**
  * The consent state of a party as core answers it (protocol §7, "Consent state"): computed from
- * the party's events against the policy version in force, with the site's validity.
+ * the party's events against the policy version in force, with the site's two periods.
  */
-import { computeConsentState, consentValidityMs } from "@consentedge/schema";
+import { computeConsentState, grantExpiry } from "@consentedge/schema";
 import type { ConsentState, GrantExpiry, StoredEvent } from "@consentedge/schema";
 import type { AppRecord, EventStore, PolicyRow, PolicyStore } from "../store/index.ts";
 
-/** The current time and the validity of a consent on the app's site. */
-export function expiryOf(app: Pick<AppRecord, "validity">, now: number): GrantExpiry {
-  return { now, validityMs: consentValidityMs(app.validity) };
+/**
+ * The current time with the two periods of the app's site: the validity of a consent and the
+ * ask-again lead (protocol §7, "Validity and asking again").
+ */
+export function expiryOf(
+  app: Pick<AppRecord, "validity" | "askAgainLead">,
+  now: number,
+): GrantExpiry {
+  return grantExpiry({ validity: app.validity, askAgainLead: app.askAgainLead }, now);
 }
 
 /** A party's state with what it was computed from. */
