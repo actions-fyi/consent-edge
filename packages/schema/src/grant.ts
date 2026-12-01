@@ -56,14 +56,24 @@ export interface Grant {
   since?: Timestamp;
   /** True when the consent was given while the Global Privacy Control signal was set. */
   gpc?: boolean;
+  /**
+   * True when the state is `granted` and the party is to be asked again now: the consent is
+   * within the ask-again lead of its expiry. It still counts until it expires.
+   */
+  askAgain?: true;
 }
 
-/** When a consent stops counting. */
+/** When a consent stops counting, and from when the party is asked again. */
 export interface GrantExpiry {
   /** The current time. */
   now: Date | number;
-  /** How long a consent lasts, in milliseconds. */
+  /** How long a consent lasts, in milliseconds: the hard expiry. */
   validityMs: number;
+  /**
+   * How long before the expiry the party is asked again, in milliseconds. Absent or 0: it is
+   * asked again only once the consent has expired.
+   */
+  askAgainLeadMs?: number | undefined;
 }
 
 /** Options of {@link computeGrant}. */
@@ -114,8 +124,11 @@ function actOf(event: StoredEvent, declaration: DeclarationId): Act | undefined 
     const carried = Object.hasOwn(event.carried, declaration)
       ? event.carried[declaration]
       : undefined;
-    return carried
-      ? { ...base, kind: "allow", revision: carried.revision, since: carried.givenAt }
+    if (carried) {
+      return { ...base, kind: "allow", revision: carried.revision, since: carried.givenAt };
+    }
+    return event.answered?.declined.includes(declaration)
+      ? { ...base, kind: "decline" }
       : undefined;
   }
   return undefined;
@@ -173,13 +186,16 @@ export function comparePositions(a: RecordPosition, b: RecordPosition): number {
  * 1. Take the records that name the declaration (of `options.subject`, if given; otherwise the
  *    caller passes the events of one party): a `consent` that offered it allows it if it is in
  *    `granted` and declines it otherwise; a `withdrawn` that lists it withdraws it; a `merged`
- *    that carries it allows it. Events with the same `id` count once.
+ *    that carries it allows it, and one whose `answered.declined` lists it declines it. Events
+ *    with the same `id` count once.
  * 2. Order by `occurredAt`, then by `id`.
  * 3. An allowing record is set aside if a withdrawal precedes it in that order by at most the
  *    skew window: the withdrawal wins. The last record not set aside decides.
  * 4. If the deciding record allows the declaration: the state is `outdated` when its revision is
  *    not `currentRevision`; otherwise `expired` when `options.expiry` is given and the consent
- *    was given (`since`) at least `validityMs` before `now`; otherwise `granted`.
+ *    was given (`since`) at least `validityMs` before `now`; otherwise `granted`. A `granted`
+ *    state carries `askAgain` from `validityMs` minus `askAgainLeadMs` after `since` on
+ *    ({@link isAskAgainDue}).
  *
  * The result depends only on the set of events, not on their order in the input.
  */
@@ -211,12 +227,14 @@ export function computeGrant(events: Iterable<StoredEvent>, options: ComputeGran
   if (decider.kind === "withdraw") return { state: "withdrawn", ...reference };
   if (decider.kind === "decline") return { state: "declined", ...reference };
   let state: GrantState = "granted";
+  const since = decider.since ?? decider.occurredAt;
   if (decider.revision !== options.currentRevision) state = "outdated";
-  else if (options.expiry && isExpired(decider.since ?? decider.occurredAt, options.expiry)) {
-    state = "expired";
-  }
+  else if (options.expiry && isExpired(since, options.expiry)) state = "expired";
+  const askAgain =
+    state === "granted" && options.expiry !== undefined && isAskAgainDue(since, options.expiry);
   return {
     state,
+    ...(askAgain ? { askAgain: true as const } : {}),
     ...(decider.revision === undefined ? {} : { revision: decider.revision }),
     ...reference,
     ...(decider.since === undefined ? {} : { since: decider.since }),
@@ -230,4 +248,16 @@ export function computeGrant(events: Iterable<StoredEvent>, options: ComputeGran
  */
 export function isExpired(since: Timestamp, expiry: GrantExpiry): boolean {
   return new Date(expiry.now).getTime() - Date.parse(since) >= expiry.validityMs;
+}
+
+/**
+ * True when a party with a consent given at `since` is to be asked again at `expiry.now` although
+ * the consent still counts (protocol §7, "Validity"): at least `validityMs` minus
+ * `askAgainLeadMs` have passed, and the consent has not expired. A lead as long as the validity
+ * or longer asks from the start.
+ */
+export function isAskAgainDue(since: Timestamp, expiry: GrantExpiry): boolean {
+  const lead = expiry.askAgainLeadMs ?? 0;
+  if (lead <= 0 || isExpired(since, expiry)) return false;
+  return new Date(expiry.now).getTime() - Date.parse(since) >= expiry.validityMs - lead;
 }

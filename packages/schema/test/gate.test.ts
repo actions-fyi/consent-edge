@@ -51,7 +51,7 @@ import {
   verifyPartyCookie,
   verifyVisitorCookie,
   VISITOR_COOKIE,
-  VISITOR_COOKIE_MAX_AGE_SEC,
+  visitorCookieMaxAge,
   visitorClearCookie,
   visitorCookieName,
   visitorSetCookie,
@@ -114,6 +114,8 @@ beforeAll(async () => {
   appJwks = { keys: [appJwk] };
 });
 
+const YEAR_SEC = 365 * 86_400;
+
 function state(subject: string): ConsentState {
   return {
     subject,
@@ -121,6 +123,7 @@ function state(subject: string): ConsentState {
     consentVersion: 2,
     digest: h("d"),
     answered: { version: 3, at: at(0) },
+    presented: ["newsletter", "performance-tracking"],
     grants: {
       newsletter: { state: "declined" },
       "performance-tracking": { state: "granted", revision: 2, since: at(0) },
@@ -171,17 +174,33 @@ describe("the visitor cookie (§12)", () => {
   test("attributes: first-party, HttpOnly, host-bound, no Domain", () => {
     expect(VISITOR_COOKIE).toBe("__Host-consentedge");
     expect(visitorCookieName(false)).toBe("consentedge");
-    expect(VISITOR_COOKIE_MAX_AGE_SEC).toBe(400 * 86400);
-    expect(visitorSetCookie("tok", { secure: true })).toBe(
-      "__Host-consentedge=tok; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax; Secure",
+    expect(visitorSetCookie("tok", { secure: true, maxAge: YEAR_SEC })).toBe(
+      "__Host-consentedge=tok; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax; Secure",
     );
-    expect(visitorSetCookie("tok", { secure: false })).toBe(
-      "consentedge=tok; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax",
+    expect(visitorSetCookie("tok", { secure: false, maxAge: 60 })).toBe(
+      "consentedge=tok; Path=/; Max-Age=60; HttpOnly; SameSite=Lax",
     );
+    for (const maxAge of [0, -1, 1.5, Number.NaN]) {
+      expect(() => visitorSetCookie("tok", { secure: true, maxAge })).toThrow(RangeError);
+    }
     expect(visitorClearCookie({ secure: true })).toBe(
       "__Host-consentedge=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure",
     );
-    expect(visitorSetCookie("tok", { secure: true })).not.toContain("Domain");
+    expect(visitorSetCookie("tok", { secure: true, maxAge: 60 })).not.toContain("Domain");
+  });
+
+  test("the lifetime is the validity, counted from the last answer", () => {
+    const answeredAt = Date.parse(at(0));
+    const visitor = state("device:x");
+    // The default validity is one year, counted as 365 days.
+    expect(visitorCookieMaxAge(visitor, undefined, answeredAt)).toBe(YEAR_SEC);
+    expect(visitorCookieMaxAge(visitor, "P1Y", answeredAt + 86_400_000)).toBe(YEAR_SEC - 86_400);
+    expect(visitorCookieMaxAge(visitor, "P30D", answeredAt + 500)).toBe(30 * 86_400);
+    // It is not renewed by being set again: it ends when the consent does.
+    expect(visitorCookieMaxAge(visitor, "P30D", answeredAt + 30 * 86_400_000)).toBe(0);
+    expect(visitorCookieMaxAge(visitor, "P30D", answeredAt + 31 * 86_400_000)).toBe(0);
+    expect(visitorCookieMaxAge({ answered: null }, "P1Y", answeredAt)).toBe(0);
+    expect(() => visitorCookieMaxAge(visitor, "a year", answeredAt)).toThrow(TypeError);
   });
 
   test("the middleware's own cookies are recognised by name", () => {
@@ -216,6 +235,7 @@ describe("the visitor cookie (§12)", () => {
       kid: gateKid,
       issuer: ORIGIN,
       now: NOW,
+      maxAge: YEAR_SEC,
     });
     expect(decodeJws(token).header).toEqual({
       alg: "EdDSA",
@@ -229,7 +249,7 @@ describe("the visitor cookie (§12)", () => {
       sub: visitor,
       st: state(visitor),
       iat: now,
-      exp: now + VISITOR_COOKIE_MAX_AGE_SEC,
+      exp: now + YEAR_SEC,
     });
     expect(verified.claims.st.consentVersion).toBe(2);
     expect(token.length).toBeLessThan(3800);
@@ -242,6 +262,7 @@ describe("the visitor cookie (§12)", () => {
       kid: retiredKid,
       issuer: ORIGIN,
       now: NOW,
+      maxAge: YEAR_SEC,
     });
     const verified = await verifyVisitorCookie(old, gateJwks, { now: NOW, issuer: ORIGIN });
     expect(verified.kid).toBe(retiredKid);
@@ -254,8 +275,17 @@ describe("the visitor cookie (§12)", () => {
 
   test("a forged, foreign, expired or mistyped cookie is refused", async () => {
     const visitor = newVisitorSubject();
-    const signer = { privateKey: gate.privateKey, kid: gateKid, issuer: ORIGIN, now: NOW };
+    const signer = {
+      privateKey: gate.privateKey,
+      kid: gateKid,
+      issuer: ORIGIN,
+      now: NOW,
+      maxAge: YEAR_SEC,
+    };
     const token = await signVisitorCookie(state(visitor), signer);
+    await expect(signVisitorCookie(state(visitor), { ...signer, maxAge: 0 })).rejects.toThrow(
+      RangeError,
+    );
     await rejects(
       verifyVisitorCookie(`${token.slice(0, -4)}AAAA`, gateJwks, { now: NOW }),
       "bad_signature",
@@ -266,7 +296,7 @@ describe("the visitor cookie (§12)", () => {
       "wrong_issuer",
     );
     await rejects(
-      verifyVisitorCookie(token, gateJwks, { now: NOW + (VISITOR_COOKIE_MAX_AGE_SEC + 60) * 1000 }),
+      verifyVisitorCookie(token, gateJwks, { now: NOW + (YEAR_SEC + 60) * 1000 }),
       "expired",
     );
     await rejects(signVisitorCookie(state("person:example/1"), signer), "invalid_claims");
@@ -445,7 +475,7 @@ describe("the consent receipt (§7)", () => {
     expect((await verifyConsentReceipt(receipt, consent, gateJwks)).evt).toBe(
       await eventId(consent),
     );
-    const cookie = await signVisitorCookie(state("device:x"), signer);
+    const cookie = await signVisitorCookie(state("device:x"), { ...signer, maxAge: 60 });
     await rejects(verifyConsentReceipt(cookie, consent, gateJwks), "wrong_type");
     await rejects(verifyVisitorCookie(receipt, gateJwks, {}), "wrong_type");
     await expect(
@@ -619,12 +649,23 @@ describe("the header of processed declarations (§12)", () => {
       {
         unmapped: [],
         notEntitled: [],
+        outsideZone: [],
       },
     );
     expect(compareProcessed(["perf", "ads", "account"], ["account", "perf"], ["account"])).toEqual({
       unmapped: ["ads"],
       notEntitled: ["ads", "perf"],
+      outsideZone: [],
     });
+    // A declaration that ran on a path outside its zones is named once, as that.
+    expect(
+      compareProcessed(
+        ["account", "perf", "portal"],
+        ["account", "perf", "portal"],
+        ["account"],
+        ["account", "perf"],
+      ),
+    ).toEqual({ unmapped: [], notEntitled: ["perf"], outsideZone: ["portal"] });
   });
 });
 

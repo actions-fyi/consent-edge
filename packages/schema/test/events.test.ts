@@ -140,7 +140,14 @@ describe("event schema (§7)", () => {
 
   test("a consent names the version, what was offered, what was granted and its proof", () => {
     const consent = exampleConsent();
-    for (const member of ["version", "policy", "offered", "granted", "proof"] as const) {
+    for (const member of [
+      "version",
+      "policy",
+      "offered",
+      "granted",
+      "presented",
+      "proof",
+    ] as const) {
       const { [member]: _removed, ...rest } = consent;
       expect(issuesOf(rest), member).toEqual([member]);
     }
@@ -152,7 +159,17 @@ describe("event schema (§7)", () => {
       false,
     );
     expect(parseEvent({ ...consent, granted: ["other"] }).ok).toBe(false);
-    expect(parseEvent({ ...consent, offered: {}, granted: [] }).ok).toBe(false);
+    // A page may present only required declarations: it then offers nothing.
+    expect(parseEvent({ ...consent, offered: {}, granted: [] }).ok).toBe(true);
+    expect(parseEvent({ ...consent, offered: {}, granted: [], presented: [] }).ok).toBe(false);
+    // What is offered is presented; a required declaration is presented without being offered.
+    expect(parseEvent({ ...consent, presented: ["newsletter"] }).ok).toBe(false);
+    expect(
+      parseEvent({ ...consent, presented: ["account", "newsletter", "performance-tracking"] }).ok,
+    ).toBe(true);
+    expect(parseEvent({ ...consent, presented: ["performance-tracking", "newsletter"] }).ok).toBe(
+      false,
+    );
     expect(
       parseEvent({
         ...consent,
@@ -217,7 +234,7 @@ describe("event schema (§7)", () => {
 describe("eventId (§7)", () => {
   test("is the SHA-256 of the canonical event (fixed vector)", async () => {
     expect(await eventId(exampleConsent())).toBe(
-      "sha256:9e71d8b8da47bc288d1e2c37285ae551dc2bcf1a8853cecaf90b7accd2288c44",
+      "sha256:b37edb2aab800067a7e78704e9116f09d26c768f948c163f379a14906de2e993",
     );
   });
 

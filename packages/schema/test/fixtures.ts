@@ -62,6 +62,7 @@ scripts: cdn.analytics.example/tag/*.js
 retention: P90D
 cookies: _perf_*
 storage: perf.*
+deletion: host *.analytics.example = user "Sign in at Example Analytics and delete your visitor profile." https://privacy.analytics.example/delete
 -->
 
 ## Performance measurement
@@ -131,6 +132,8 @@ export interface RecordOptions {
   revision?: number;
   version?: number;
   gpc?: boolean;
+  /** Required declarations the page presented beside the offered ones. */
+  required?: readonly string[];
 }
 
 /** A stored `consent` record that grants `granted` and declines `options.declined`. */
@@ -160,6 +163,7 @@ export function consented(
     policy: h("e"),
     offered,
     granted: granted.toSorted(),
+    presented: [...new Set([...Object.keys(offered), ...(options.required ?? [])])].toSorted(),
     proof: h("f"),
   };
 }
@@ -201,6 +205,7 @@ export function exampleConsent(): ConsentEventInput {
       "performance-tracking": { revision: 2, block: h("6") },
     },
     granted: ["performance-tracking"],
+    presented: ["newsletter", "performance-tracking"],
     proof: h("a"),
   };
 }

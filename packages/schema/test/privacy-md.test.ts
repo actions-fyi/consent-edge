@@ -64,6 +64,8 @@ describe("parsePrivacyMd (§3)", () => {
           retention: "P2Y",
           cookies: ["session"],
           storage: [],
+          zones: [],
+          deletion: [],
           text: "## Your account\n\nWe keep your email address to sign you in.",
         },
         {
@@ -81,6 +83,16 @@ describe("parsePrivacyMd (§3)", () => {
           retention: "P90D",
           cookies: ["_perf_*"],
           storage: ["perf.*"],
+          zones: [],
+          deletion: [
+            {
+              kind: "host",
+              pattern: "*.analytics.example",
+              how: "user",
+              text: "Sign in at Example Analytics and delete your visitor profile.",
+              link: "https://privacy.analytics.example/delete",
+            },
+          ],
           text: "## Performance measurement\n\nWe measure which pages are used.\n\n{{#if jurisdiction US-CA}}\nCalifornia residents can also opt out of the sale of this data.\n{{/if}}",
         },
       ],
@@ -355,14 +367,14 @@ describe("hashes (§3)", () => {
   test("fixed vectors of the example, computed with a separate implementation", async () => {
     const hashes = await policyHashes(examplePolicy());
     expect(hashes).toEqual({
-      root: "sha256:c651de83a5e4af40f1b026cc00de043ccf7f1fe1bb9416b8a612eaca942894f4",
+      root: "sha256:d0ee670c63b579513c7b2952d0904e1cb36f6c27704fe39ab8e3505aecc2cf83",
       declarations: {
         account: {
-          definition: "sha256:9165943bad03f1364e29c1eafd567d3ec2245459563ba9ea35719520c62f606b",
+          definition: "sha256:18f703e4c9f721016f5ad056e863a834cdb63a813ae31c6ed94f6fda0856c09d",
           block: "sha256:8eb0c9d751ca2e6246513f78d3f2b315e9e9f4379967b0ee6341723ee01e2d76",
         },
         "performance-tracking": {
-          definition: "sha256:f17ad048ee212dd8027e470a31a2ddbee7cc8dace1f6e573792b82b5c317fc36",
+          definition: "sha256:f92f5c40e9441d515c4f1e60f738179c382fdca2eb7d79da6b93ee015ec7aa97",
           block: "sha256:c8c1326490eee31a201b557e329bbbe6d5b70ad6f7c53398d31854b7b2b78344",
         },
       },

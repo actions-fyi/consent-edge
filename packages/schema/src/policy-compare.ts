@@ -4,12 +4,14 @@
 import { hashBlock } from "./block.ts";
 import { baseCategory } from "./category.ts";
 import type { Policy } from "./declaration.ts";
+import { deletionRuleKey, type DeletionRule } from "./deletion.ts";
 import { durationSeconds } from "./duration.ts";
 import type { Tier } from "./enums.ts";
 import type { DeclarationId } from "./identifiers.ts";
 import { jurisdictionWithin } from "./jurisdiction.ts";
 import { snapshotDeclarations, type DeclarationSnapshot } from "./policy-hash.ts";
 import { maxTier, tierAtLeast } from "./tiers.ts";
+import { zonesWithin } from "./zones.ts";
 
 /** Why a change has the tier it has. One code per row of the table in protocol §5. */
 export const CHANGE_CODES = [
@@ -18,6 +20,7 @@ export const CHANGE_CODES = [
   "declaration_narrowed",
   "declaration_detail_changed",
   "declaration_removed",
+  "deletion_text_changed",
   // additive, or breaking on an optional declaration
   "recipient_added",
   "host_added",
@@ -27,9 +30,11 @@ export const CHANGE_CODES = [
   "operation_added",
   "cookie_pattern_added",
   "storage_pattern_added",
+  "zone_widened",
   // additive
   "declaration_added",
   "category_changed",
+  "deletion_changed",
   // breaking
   "owner_changed",
   "optional_made_required",
@@ -153,6 +158,16 @@ function retentionSeconds(declaration: DeclarationSnapshot): number {
   return declaration.retention === undefined ? Infinity : durationSeconds(declaration.retention);
 }
 
+/** The method of each deletion rule by its key, and its text and link. */
+function deletionIndex(rules: readonly DeletionRule[]): Map<string, { how: string; rest: string }> {
+  return new Map(
+    rules.map((rule) => [
+      deletionRuleKey(rule),
+      { how: rule.how, rest: `${rule.text}\n${rule.how === "user" ? (rule.link ?? "") : ""}` },
+    ]),
+  );
+}
+
 function diffDeclaration(previous: DeclarationSnapshot, next: DeclarationSnapshot): ChangeReason[] {
   const reasons: ChangeReason[] = [];
   const declaration = next.id;
@@ -197,6 +212,17 @@ function diffDeclaration(previous: DeclarationSnapshot, next: DeclarationSnapsho
     push(widening, "storage_pattern_added", pattern);
   }
 
+  if (!zonesWithin(next.zones, previous.zones)) push(widening, "zone_widened");
+
+  const rulesBefore = deletionIndex(previous.deletion);
+  const rulesAfter = deletionIndex(next.deletion);
+  for (const key of [...new Set([...rulesBefore.keys(), ...rulesAfter.keys()])].toSorted(compare)) {
+    const before = rulesBefore.get(key);
+    const after = rulesAfter.get(key);
+    if (before?.how !== after?.how) push("additive", "deletion_changed", key);
+    else if (before?.rest !== after?.rest) push("editorial", "deletion_text_changed", key);
+  }
+
   if (previous.block !== next.block) push("editorial", "text_changed");
 
   const narrowed =
@@ -210,6 +236,9 @@ function diffDeclaration(previous: DeclarationSnapshot, next: DeclarationSnapsho
       !jurisdictionWithin(previous.jurisdiction, next.jurisdiction)) ||
     added(next.cookies, previous.cookies).length > 0 ||
     added(next.storage, previous.storage).length > 0 ||
+    (!sameSet(previous.zones, next.zones) &&
+      zonesWithin(next.zones, previous.zones) &&
+      !zonesWithin(previous.zones, next.zones)) ||
     Object.entries(previous.data).some(
       ([item, operations]) => added(next.data[item] ?? [], operations).length > 0,
     );
@@ -220,6 +249,9 @@ function diffDeclaration(previous: DeclarationSnapshot, next: DeclarationSnapsho
     (!sameSet(previous.jurisdiction, next.jurisdiction) &&
       jurisdictionWithin(next.jurisdiction, previous.jurisdiction) &&
       jurisdictionWithin(previous.jurisdiction, next.jurisdiction)) ||
+    (!sameSet(previous.zones, next.zones) &&
+      zonesWithin(next.zones, previous.zones) &&
+      zonesWithin(previous.zones, next.zones)) ||
     (previous.retention !== next.retention &&
       retentionSeconds(previous) === retentionSeconds(next));
   if (detailChanged) push("editorial", "declaration_detail_changed");

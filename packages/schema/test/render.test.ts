@@ -120,6 +120,7 @@ describe("renderPolicy (§4)", () => {
             owner: "person",
             category: "necessary",
             dependsOn: [],
+            zones: [],
             markdown: "## Your account\n\nWe keep your email address to sign you in.",
           },
         ],
@@ -136,6 +137,7 @@ describe("renderPolicy (§4)", () => {
             owner: "person",
             category: "performance",
             dependsOn: ["account"],
+            zones: [],
             markdown: "## Performance measurement\n\nWe measure which pages are used.",
             choice: "granted",
           },
@@ -216,7 +218,7 @@ describe("renderPolicy (§4)", () => {
 
 describe("consentedge's own section (§4)", () => {
   test("is a versioned constant text in English and German, without variables", () => {
-    expect(CONSENTEDGE_SECTION_VERSION).toBe(2);
+    expect(CONSENTEDGE_SECTION_VERSION).toBe(3);
     expect(Object.keys(CONSENTEDGE_SECTION)).toEqual(["en", "de"]);
     for (const text of Object.values(CONSENTEDGE_SECTION)) {
       expect(templateVariables(text)).toEqual([]);
@@ -253,10 +255,10 @@ describe("consentedge's own section (§4)", () => {
 
   test("the text has fixed hashes: a change must raise the version", async () => {
     expect(await hashBlock(CONSENTEDGE_SECTION.en)).toBe(
-      "sha256:289e25a61171b069d83d5a2533801e077892cb74247771a30d6ebadbdfabad55",
+      "sha256:fb0bdb27ff4f68dcfb1c0590c0afdfe995093f1a547de1decfc37a2128b1876b",
     );
     expect(await hashBlock(CONSENTEDGE_SECTION.de)).toBe(
-      "sha256:b593c57f5e3e3ecdd88821f13050222e08db7c875da7614cec9ad48acc7777e6",
+      "sha256:0f13beb1c151ae91d1d0eb5772147662a92b9d3ee71482c9280dafd160ab5bf3",
     );
   });
 

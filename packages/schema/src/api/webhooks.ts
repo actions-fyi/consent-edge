@@ -5,6 +5,7 @@
 import * as v from "valibot";
 import { RequestIdSchema } from "../events.ts";
 import { HashSchema } from "../hash.ts";
+import { HoldingRefSchema, HoldingTargetSchema } from "../holdings.ts";
 import { AppSlugSchema, DeclarationIdSchema, SubjectSchema } from "../identifiers.ts";
 import { PolicyVersionNumberSchema } from "../policy-version.ts";
 import { TimestampSchema } from "../time.ts";
@@ -13,7 +14,12 @@ import { PROTOCOL_VERSION } from "../version.ts";
 import { REQUEST_KINDS } from "./app.ts";
 
 /** The webhook event names (protocol §11). */
-export const WEBHOOK_TYPES = ["sync.poke", "policy.in_force", "request.created"] as const;
+export const WEBHOOK_TYPES = [
+  "sync.poke",
+  "policy.in_force",
+  "request.created",
+  "deletion_task.done",
+] as const;
 /** One of {@link WEBHOOK_TYPES}. */
 export type WebhookType = (typeof WEBHOOK_TYPES)[number];
 
@@ -61,11 +67,30 @@ export const RequestCreatedWebhookSchema = v.object({
 /** Body of the `request.created` webhook. */
 export type RequestCreatedWebhook = v.InferOutput<typeof RequestCreatedWebhookSchema>;
 
+/**
+ * Valibot schema for `deletion_task.done`: the privacy contact marked a deletion task done. The
+ * app drops the holding the task was made from (protocol §7, "Holdings and deletion").
+ */
+export const DeletionTaskDoneWebhookSchema = v.object({
+  ...envelope,
+  type: v.literal("deletion_task.done"),
+  /** The ID of the task (`deletionTaskId`). */
+  task: HashSchema,
+  subject: SubjectSchema,
+  declaration: DeclarationIdSchema,
+  target: HoldingTargetSchema,
+  ref: HoldingRefSchema,
+  doneAt: TimestampSchema,
+});
+/** Body of the `deletion_task.done` webhook. */
+export type DeletionTaskDoneWebhook = v.InferOutput<typeof DeletionTaskDoneWebhookSchema>;
+
 /** Valibot schema for any webhook body, discriminated by `type`. */
 export const WebhookSchema = v.variant("type", [
   SyncPokeWebhookSchema,
   PolicyInForceWebhookSchema,
   RequestCreatedWebhookSchema,
+  DeletionTaskDoneWebhookSchema,
 ]);
 /** Any webhook body. */
 export type Webhook = v.InferOutput<typeof WebhookSchema>;

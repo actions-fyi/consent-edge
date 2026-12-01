@@ -2,6 +2,7 @@
  * The middleware contract: header names, cookie names, well-known paths, the marker that tells
  * API requests from web pages, and the header of processed declarations (protocol §12).
  */
+import { consentValidityMs, type ConsentState } from "./consent.ts";
 import { isDeclarationId, type DeclarationId } from "./identifiers.ts";
 import { OWN_COOKIE_PATTERNS } from "./own-section.ts";
 
@@ -108,8 +109,25 @@ export const PARTY_COOKIE = "__Host-consentedge-party";
 /** {@link PARTY_COOKIE} on a plain `http:` site. */
 export const PARTY_COOKIE_INSECURE = "consentedge-party";
 
-/** Lifetime of the visitor cookie: 400 days, renewed whenever the middleware sets it. */
-export const VISITOR_COOKIE_MAX_AGE_SEC = 400 * 24 * 60 * 60;
+const MS_PER_SECOND = 1000;
+
+/**
+ * The lifetime of the visitor cookie in seconds (protocol §12): the site's validity, counted
+ * from the visitor's last answer (`answered.at` of its state), less what has passed since. So
+ * the cookie ends when the consent in it does. 0 when the validity has run out or the state
+ * holds no answer: the middleware then removes the cookie ({@link visitorClearCookie}).
+ *
+ * Throws a `TypeError` if `validity` is not an ISO 8601 duration.
+ */
+export function visitorCookieMaxAge(
+  state: Pick<ConsentState, "answered">,
+  validity: string | undefined,
+  now: Date | number,
+): number {
+  if (state.answered === null) return 0;
+  const end = Date.parse(state.answered.at) + consentValidityMs(validity);
+  return Math.max(0, Math.ceil((end - new Date(now).getTime()) / MS_PER_SECOND));
+}
 /** Lifetime of the party cookie: one hour. The middleware renews it from core after responses. */
 export const PARTY_COOKIE_MAX_AGE_SEC = 60 * 60;
 
@@ -133,16 +151,19 @@ export function visitorCookieName(secure: boolean): string {
 
 /**
  * The `Set-Cookie` value that sets the visitor cookie (protocol §12): `Path=/`, `HttpOnly`,
- * `SameSite=Lax`, `Max-Age` of 400 days, `Secure` on an `https:` site, and no `Domain`. `token`
- * is the result of `signVisitorCookie`. The cookie is set only when the visitor makes a choice.
+ * `SameSite=Lax`, `Secure` on an `https:` site, no `Domain`, and the `Max-Age` given:
+ * {@link visitorCookieMaxAge}, a whole number of seconds above 0. `token` is the result of
+ * `signVisitorCookie` with the same lifetime. The cookie is set only when the visitor makes a
+ * choice. Throws a `RangeError` for another `maxAge`.
  */
-export function visitorSetCookie(token: string, options: { secure: boolean }): string {
-  return setCookie(
-    visitorCookieName(options.secure),
-    token,
-    VISITOR_COOKIE_MAX_AGE_SEC,
-    options.secure,
-  );
+export function visitorSetCookie(
+  token: string,
+  options: { secure: boolean; maxAge: number },
+): string {
+  if (!Number.isSafeInteger(options.maxAge) || options.maxAge <= 0) {
+    throw new RangeError("The lifetime of the visitor cookie is a whole number of seconds above 0");
+  }
+  return setCookie(visitorCookieName(options.secure), token, options.maxAge, options.secure);
 }
 
 /** The `Set-Cookie` value that removes the visitor cookie, for an erasure request. */
@@ -246,23 +267,32 @@ export interface ProcessedMismatch {
   unmapped: DeclarationId[];
   /** Processed although the party is not entitled to them. */
   notEntitled: DeclarationId[];
+  /** Processed on a path that is in none of their zones. Empty when `active` was not given. */
+  outsideZone: DeclarationId[];
 }
 
 /**
  * Compares the declarations a response names with the route map and the party's entitlements
- * (protocol §12, "Verification"). Both lists are empty when the response fits.
+ * (protocol §12, "Verification"). All lists are empty when the response fits. `active` are the
+ * declarations that are active on the request's path (`activeDeclarations`); a processed
+ * declaration that is not among them ran outside its zones. Such a declaration is listed there
+ * and not also as not entitled.
  */
 export function compareProcessed(
   processed: Iterable<DeclarationId>,
   reachable: Iterable<DeclarationId>,
   entitled: Iterable<DeclarationId>,
+  active?: Iterable<DeclarationId>,
 ): ProcessedMismatch {
   const mapped = new Set(reachable);
   const allowed = new Set(entitled);
   const ids = [...new Set(processed)].toSorted();
+  const inZone = active === undefined ? undefined : new Set(active);
+  const outsideZone = inZone === undefined ? [] : ids.filter((id) => !inZone.has(id));
   return {
     unmapped: ids.filter((id) => !mapped.has(id)),
-    notEntitled: ids.filter((id) => !allowed.has(id)),
+    notEntitled: ids.filter((id) => !allowed.has(id) && !outsideZone.includes(id)),
+    outsideZone,
   };
 }
 
@@ -279,28 +309,38 @@ export type RouteAction =
   /** An API request that needs such a permission: answer `declarationNotOfferedProblem`. */
   | { action: "fail"; declarations: DeclarationId[] };
 
+/** The reasons of a failing decision that do not stop a request: the app leaves the feature out. */
+const NOT_AVAILABLE_REASONS: ReadonlySet<string> = new Set(["not_in_jurisdiction", "outside_zone"]);
+
 /**
  * Decides what the middleware does with a request before forwarding it (protocol §12,
- * "Validation"), from the decisions for the declarations its route can reach (`decideAll`
- * filtered to `declarationsForRequest`).
+ * "Validation"), from the decisions for the declarations its route can reach (`decideAll` or
+ * `entitled` with the request's path, filtered to `declarationsForRequest`).
  *
  * 1. If a declaration is not offered by the version in force: an API request fails; a page is
  *    forwarded with a warning.
- * 2. Otherwise, if consent is missing for a declaration (any reason but `not_in_jurisdiction`):
- *    an API request is refused. A page gets the consent page only when the party must be asked
- *    at this visit for one of the missing declarations: `ask` is what the consent page would
- *    offer when a prompt is needed (`promptDecision`), and empty when it is not. Otherwise the
- *    page is forwarded and the app leaves the feature out. That covers a party that declined or
- *    withdrew, a declaration the signal refuses, one the party cannot consent to, and one whose
- *    dependency is refused. A party is never sent to the consent page for a policy version it
- *    has answered, and a page is never conditional on consent.
- * 3. Otherwise the request is forwarded. A declaration that is not available in the party's
- *    jurisdiction does not stop the request: the app leaves the feature out.
+ * 2. Otherwise, if an answer is missing for a declaration the route can reach (any reason but
+ *    `not_in_jurisdiction` and `outside_zone`): an API request is refused, inside a zone as
+ *    everywhere. That covers a required declaration of a zone that was not presented yet.
+ * 3. A page gets the consent page when the party must be asked at this visit: `ask` is what the
+ *    consent page would present when a prompt is needed (`present` of `promptDecision` for the
+ *    request's path), and empty when it is not. The page is interrupted when one of the missing
+ *    declarations is in `ask`, or when `entry` is not empty: `entry` are the declarations with
+ *    zones the party has not answered (`entry` of `promptDecision`), and they are asked at the
+ *    entry of the zone, whatever the route reaches. Otherwise the page is forwarded and the app
+ *    leaves the feature out. That covers a party that declined or withdrew, a declaration the
+ *    signal refuses, one the party cannot consent to, and one whose dependency is refused. A
+ *    party is never sent to the consent page for a declaration it has answered for the policy
+ *    version in force.
+ * 4. Otherwise the request is forwarded. A declaration that is not available in the party's
+ *    jurisdiction, or not active on the path, does not stop the request: the app leaves the
+ *    feature out.
  */
 export function routeAction(
   kind: ClientRequestKind,
   decisions: readonly { declaration: DeclarationId; entitled: boolean; reason: string }[],
   ask: readonly DeclarationId[],
+  entry: readonly DeclarationId[] = [],
 ): RouteAction {
   const failing = decisions.filter((decision) => !decision.entitled);
   const ids = (reasons: (reason: string) => boolean): DeclarationId[] =>
@@ -312,10 +352,13 @@ export function routeAction(
   if (notOffered.length > 0) {
     return { action: kind === "api" ? "fail" : "warn", declarations: notOffered };
   }
-  const missing = ids((reason) => reason !== "not_in_jurisdiction");
-  if (missing.length === 0) return { action: "forward" };
-  if (kind === "api") return { action: "refuse", declarations: missing };
-  const asked = missing.filter((id) => ask.includes(id));
+  const missing = ids((reason) => !NOT_AVAILABLE_REASONS.has(reason));
+  if (kind === "api") {
+    return missing.length === 0
+      ? { action: "forward" }
+      : { action: "refuse", declarations: missing };
+  }
+  const asked = [...new Set([...missing.filter((id) => ask.includes(id)), ...entry])].toSorted();
   if (asked.length === 0) return { action: "forward" };
   return { action: "consent_page", declarations: asked };
 }

@@ -7,7 +7,7 @@ import { base64UrlEncode } from "./base64url.ts";
 import { ConsentStateSchema, type ConsentState } from "./consent.ts";
 import { AuthorityScopeSchema, AuthoritySchema } from "./enums.ts";
 import { eventId, type EventInput, type EventRecord, type StoredEvent } from "./events.ts";
-import { PARTY_COOKIE_MAX_AGE_SEC, VISITOR_COOKIE_MAX_AGE_SEC } from "./gate.ts";
+import { PARTY_COOKIE_MAX_AGE_SEC } from "./gate.ts";
 import { HashSchema } from "./hash.ts";
 import {
   AppSlugSchema,
@@ -376,19 +376,24 @@ export interface VisitorCookieOptions extends TokenSigner {
 
 /**
  * Signs the value of the visitor cookie (protocol §12): a JWT with the visitor's consent state.
- * `exp` is 400 days ahead, like the cookie's `Max-Age`.
+ * `exp` is `maxAge` seconds ahead, like the cookie's `Max-Age` (`visitorCookieMaxAge`): the
+ * site's validity, counted from the visitor's last answer. Throws a `RangeError` when `maxAge`
+ * is not a whole number above 0.
  */
 export async function signVisitorCookie(
   state: ConsentState,
-  options: VisitorCookieOptions,
+  options: VisitorCookieOptions & { maxAge: number },
 ): Promise<string> {
+  if (!Number.isSafeInteger(options.maxAge) || options.maxAge <= 0) {
+    throw new RangeError("The lifetime of the visitor cookie is a whole number of seconds above 0");
+  }
   const iat = Math.floor(new Date(options.now ?? Date.now()).getTime() / 1000);
   const valid = parseClaimsWith(VisitorCookieClaimsSchema, {
     iss: options.issuer,
     sub: state.subject,
     st: state,
     iat,
-    exp: iat + VISITOR_COOKIE_MAX_AGE_SEC,
+    exp: iat + options.maxAge,
   });
   return signJwt(valid, options.privateKey, { kid: options.kid, typ: TOKEN_TYPES.visitor });
 }
@@ -523,7 +528,8 @@ export const PAGE_TOKEN_SKEW_MS = 2000;
  * Valibot schema for the claims of a page token (protocol §12, "The consent page"): the
  * middleware's evidence that it served a page that asks for consent. `srf` is the page
  * (`consent_page` or `merge_prompt`), `ver` and `root` the policy version it showed, `off` the
- * declarations it offered (sorted), `at` the time it was served in milliseconds, `jti` the ID
+ * declarations it offered (sorted), `pre` every declaration it presented, required ones included
+ * (sorted), `at` the time it was served in milliseconds, `jti` the ID
  * the proof of consent names, and `sub` the party the page was served to, if it had one.
  */
 export const PageTokenClaimsSchema = v.object({
@@ -533,6 +539,7 @@ export const PageTokenClaimsSchema = v.object({
   ver: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
   root: v.string(),
   off: DeclarationIdListSchema,
+  pre: DeclarationIdListSchema,
   at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
   iat: numericDate,
   exp: numericDate,
@@ -551,6 +558,8 @@ export interface PageTokenInput {
   version: number;
   root: string;
   offered: readonly string[];
+  /** Every declaration the page presents, required ones included. Defaults to `offered`. */
+  presented?: readonly string[] | undefined;
   /** The time the page is served, in milliseconds. */
   now: number;
 }
@@ -570,6 +579,7 @@ export async function signPageToken(input: PageTokenInput, signer: TokenSigner):
     ver: input.version,
     root: input.root,
     off: input.offered.toSorted(),
+    pre: [...new Set(input.presented ?? input.offered)].toSorted(),
     at: Math.floor(input.now),
     iat,
     exp: iat + PAGE_TOKEN_MAX_AGE_SEC,

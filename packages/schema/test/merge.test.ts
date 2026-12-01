@@ -137,6 +137,7 @@ describe("mergeConsent (§7, Identity merge)", () => {
         status: "merged",
         carry: [],
         grants: { ads: account === "none" ? "declined" : "none", perf: account },
+        answered: null,
       });
     },
   );
@@ -164,10 +165,18 @@ describe("mergeConsent (§7, Identity merge)", () => {
         },
       ],
       grants: { ads: "granted", perf: "granted" },
+      // The visitor declined `perf`; the account's own grant stands, so nothing is taken over.
+      answered: {
+        version: 3,
+        policy: h("e"),
+        at: at(-100),
+        presented: ["ads", "perf"],
+        declined: [],
+      },
     });
   });
 
-  test("only positives are carried: a visitor's refusals never reach the account", async () => {
+  test("a visitor's withdrawal is not carried, and a decline never stands against a grant", async () => {
     const visitor = [
       consented([], -100, { subject: DEVICE, declined: ["ads", "perf"], version: 3 }),
       withdrew(["ads"], -50, { subject: DEVICE }),
@@ -178,6 +187,13 @@ describe("mergeConsent (§7, Identity merge)", () => {
       status: "merged",
       carry: [],
       grants: { ads: "none", perf: "granted" },
+      answered: {
+        version: 3,
+        policy: h("e"),
+        at: at(-100),
+        presented: ["ads", "perf"],
+        declined: [],
+      },
     });
   });
 
@@ -204,6 +220,13 @@ describe("mergeConsent (§7, Identity merge)", () => {
         },
       ],
       carry: [],
+      answered: {
+        version: 3,
+        policy: h("e"),
+        at: at(-99),
+        presented: ["ads", "perf"],
+        declined: [],
+      },
     });
   });
 
@@ -232,13 +255,31 @@ describe("mergeConsent (§7, Identity merge)", () => {
         },
       ],
       carry: [],
+      answered: {
+        version: 3,
+        policy: h("e"),
+        at: at(-40),
+        presented: ["ads", "perf"],
+        declined: [],
+      },
     });
   });
 
   test("required declarations and declarations of an organisation take no part", async () => {
     const visitor = consented(["team", "account"], -100, { subject: DEVICE, version: 3 });
     const result = mergeConsent([visitor], [], await policy(), { expiry });
-    expect(result).toEqual({ status: "merged", carry: [], grants: { ads: "none", perf: "none" } });
+    expect(result).toEqual({
+      status: "merged",
+      carry: [],
+      grants: { ads: "none", perf: "none" },
+      answered: {
+        version: 3,
+        policy: h("e"),
+        at: at(-100),
+        presented: ["account", "team"],
+        declined: [],
+      },
+    });
   });
 
   test("the result does not depend on the order of the records", async () => {
@@ -286,6 +327,13 @@ describe("recording a merge (§7)", () => {
           consent: visitor.id,
           givenAt: at(-100),
         },
+      },
+      answered: {
+        version: 3,
+        policy: h("e"),
+        at: at(-100),
+        presented: ["ads"],
+        declined: [],
       },
     });
     expect(parseEvent(input).ok).toBe(true);
@@ -366,6 +414,7 @@ describe("recording a merge (§7)", () => {
         perf: { revision: 2, block: perf?.block },
       },
       granted: ["ads"],
+      presented: ["ads", "perf"],
       proof: h("a"),
     });
     expect(parseEvent(answer).ok).toBe(true);
@@ -392,6 +441,13 @@ describe("recording a merge (§7)", () => {
       status: "merged",
       carry: [],
       grants: { ads: "granted", perf: "declined" },
+      answered: {
+        version: 3,
+        policy: h("e"),
+        at: at(-40),
+        presented: ["ads", "perf"],
+        declined: [],
+      },
     });
   });
 

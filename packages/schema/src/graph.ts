@@ -11,6 +11,7 @@ import { DeclarationSnapshotSchema } from "./policy-hash.ts";
 import { withoutReceived } from "./problem.ts";
 import { maxTier } from "./tiers.ts";
 import { PROTOCOL_VERSION } from "./version.ts";
+import { routeZoneIssues } from "./zones.ts";
 
 function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -310,6 +311,8 @@ export const GRAPH_ISSUE_CODES = [
   "unknown_input",
   /** An entry names in `runs` what is not a step or an output of the graph. */
   "unknown_run",
+  /** A route can reach a declaration whose zones do not cover the route. */
+  "outside_zone",
 ] as const;
 /** One of {@link GRAPH_ISSUE_CODES}. */
 export type GraphIssueCode = (typeof GRAPH_ISSUE_CODES)[number];
@@ -331,14 +334,49 @@ export interface GraphIssue {
 }
 
 /**
+ * The declarations that can be reached from a node of the graph (protocol §13): the labels of
+ * the node and of every node that can be reached from it along the edges, sorted. Returns the
+ * function that answers for a node ID; an unknown ID reaches nothing.
+ */
+export function reachableDeclarations(
+  graph: Pick<DataGraph, "nodes" | "edges">,
+): (start: string) => DeclarationId[] {
+  const byId = new Map(graph.nodes.map((entry) => [entry.id, entry]));
+  const next = new Map<string, string[]>();
+  for (const edge of graph.edges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge.to]);
+  return (start) => {
+    const seen = new Set<string>([start]);
+    const queue = [start];
+    const labels = new Set<DeclarationId>();
+    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+      for (const label of byId.get(id)?.labels ?? []) labels.add(label);
+      for (const to of next.get(id) ?? []) {
+        if (!seen.has(to)) {
+          seen.add(to);
+          queue.push(to);
+        }
+      }
+    }
+    return [...labels].toSorted(compare);
+  };
+}
+
+/**
  * Checks a graph on every run (protocol §13, "Validity"): every node is labelled, every label
  * names a declaration, labels are consistent where paths continue and merge (a node carries
- * every label of the nodes that lead into it), and no input is read around the SDK. Also the
- * shape and the references. Returns every issue; an empty list means the graph is valid.
+ * every label of the nodes that lead into it), no input is read around the SDK, and no route
+ * can reach a declaration outside that declaration's zones. Also the shape and the references.
+ * Returns every issue; an empty list means the graph is valid.
+ *
+ * `declarations` are the declarations of the policy: IDs, or objects with `id` and, for the
+ * check against zones, `zones`. A declaration given without zones is active on the whole site.
+ * Queue and scheduled entries are not checked against zones: no request reaches them.
  */
 export function validateGraph(
   input: unknown,
-  declarations: Iterable<DeclarationId | { id: DeclarationId }>,
+  declarations: Iterable<
+    DeclarationId | { id: DeclarationId; zones?: readonly string[] | undefined }
+  >,
 ): GraphIssue[] {
   const parsed = v.safeParse(DataGraphSchema, input);
   if (!parsed.success) {
@@ -349,9 +387,9 @@ export function validateGraph(
     }));
   }
   const graph = parsed.output;
-  const known = new Set(
-    [...declarations].map((entry) => (typeof entry === "string" ? entry : entry.id)),
-  );
+  const given = [...declarations];
+  const known = new Set(given.map((entry) => (typeof entry === "string" ? entry : entry.id)));
+  const zoned = given.flatMap((entry) => (typeof entry === "string" ? [] : [entry]));
   const issues: GraphIssue[] = [];
   const byId = new Map<string, GraphNode>();
   for (const entry of graph.nodes) {
@@ -437,6 +475,20 @@ export function validateGraph(
         message: `Entry ${key} runs ${id}, which is not a step or an output`,
       });
     }
+  }
+  const reach = reachableDeclarations(graph);
+  const routes = graph.entries.filter(isRequestEntry).map((entry) => ({
+    method: entry.method,
+    path: entry.path,
+    declarations: [...new Set([...entry.inputs, ...entry.runs].flatMap(reach))],
+  }));
+  for (const issue of routeZoneIssues(routes, zoned)) {
+    issues.push({
+      code: "outside_zone",
+      entry: `${issue.method} ${issue.path}`,
+      label: issue.declaration,
+      message: `Entry ${issue.method} ${issue.path} can reach ${issue.declaration} outside its zones`,
+    });
   }
   return issues;
 }

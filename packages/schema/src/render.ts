@@ -85,6 +85,11 @@ export interface RenderOptions {
   party?: RenderPartyState | undefined;
   /** The rights section for the jurisdiction. */
   rights?: RightsSection | undefined;
+  /**
+   * If given, only these declarations are rendered; every other declaration is left out. The
+   * free text stays. It is how the consent page of a zone shows only what it presents.
+   */
+  only?: readonly DeclarationId[] | undefined;
 }
 
 /** One declaration of a rendered policy. */
@@ -95,6 +100,8 @@ export interface DeclarationView {
   owner: DataOwner;
   category: CategoryId;
   dependsOn: DeclarationId[];
+  /** The declaration's zones; empty when it is active on the whole site. */
+  zones: string[];
   /** The declaration's block as rendered. Empty when it has none. */
   markdown: string;
   /** The party's choice. Present for optional declarations when a party state was given. */
@@ -152,7 +159,7 @@ export type RenderResult =
  *   no value, nothing is rendered and the missing names are returned: a variable is never left
  *   empty.
  * - A declaration whose jurisdiction does not cover the visitor's is left out: its feature is
- *   not available there.
+ *   not available there. With `only`, every declaration that is not listed is left out too.
  * - With `party`, each optional block is followed by a line that states the party's choice
  *   (`**Your choice:** allowed`), in German for a `de` locale and in English otherwise, and the
  *   view carries the choice.
@@ -205,6 +212,7 @@ export function renderPolicy(policy: Policy, options: RenderOptions): RenderResu
     const declaration = byId.get(part.declaration);
     if (!declaration) return;
     if (!matchesJurisdiction(declaration.jurisdiction, options.jurisdiction)) return;
+    if (options.only !== undefined && !options.only.includes(declaration.id)) return;
     const view: DeclarationView = {
       id: declaration.id,
       revision: declaration.revision,
@@ -212,6 +220,7 @@ export function renderPolicy(policy: Policy, options: RenderOptions): RenderResu
       owner: declaration.owner,
       category: declaration.category,
       dependsOn: [...declaration.dependsOn],
+      zones: [...declaration.zones],
       markdown: fill(declaration.text),
     };
     if (options.party && declaration.optional) {

@@ -18,6 +18,7 @@ import {
   type Declaration,
   type Policy,
 } from "./declaration.ts";
+import { formatDeletionRule, parseDeletionRule, type DeletionRule } from "./deletion.ts";
 import { isDuration } from "./duration.ts";
 import { DATA_OWNERS, OPERATIONS, type DataOwner, type Operation } from "./enums.ts";
 import { isAppSlug, isDeclarationId, type DeclarationId } from "./identifiers.ts";
@@ -26,6 +27,7 @@ import { LocaleSchema } from "./locale.ts";
 import { hostPatternProblem, namePatternProblem, parseScriptPattern } from "./patterns.ts";
 import { validatePolicy, type PolicyIssueCode } from "./policy-validate.ts";
 import { PROTOCOL_VERSION } from "./version.ts";
+import { zonePatternProblem } from "./zones.ts";
 
 /** The line that opens the policy header comment. */
 export const POLICY_MARKER = "<!-- consentedge:policy";
@@ -100,6 +102,7 @@ const LIST_ATTRIBUTES = [
   "scripts",
   "cookies",
   "storage",
+  "zones",
 ] as const;
 type ListAttribute = (typeof LIST_ATTRIBUTES)[number];
 const SCALAR_ATTRIBUTES = ["id", "revision", "optional", "owner", "category", "retention"] as const;
@@ -154,8 +157,10 @@ function splitList(value: string): string[] {
  *   `<!-- /consentedge:declaration -->`: one declaration. Attributes: `id`, `optional`, `owner`
  *   (needed); `revision` (1 if absent), `category` (needed when optional, otherwise `necessary`
  *   if absent), `retention`; the lists `jurisdiction`, `depends-on`, `recipients`, `hosts`,
- *   `scripts`, `cookies`, `storage`, comma-separated and repeatable; and any number of
- *   `data: <item> = <operation>, …` lines.
+ *   `scripts`, `cookies`, `storage`, `zones`, comma-separated and repeatable; any number of
+ *   `data: <item> = <operation>, …` lines; and any number of
+ *   `deletion: <host | store> <pattern> = <manual | user> "<text>" <link>` lines
+ *   (`parseDeletionRule`).
  *
  * In a comment, empty lines and lines starting with `#` are ignored.
  *
@@ -398,6 +403,7 @@ const LIST_CHECKS: Record<ListAttribute, (value: string) => string | null> = {
   },
   cookies: namePatternProblem,
   storage: namePatternProblem,
+  zones: zonePatternProblem,
 };
 
 function readDeclaration(
@@ -420,8 +426,10 @@ function readDeclaration(
     scripts: [],
     cookies: [],
     storage: [],
+    zones: [],
   };
   const data: Record<string, Operation[]> = {};
+  const deletion: DeletionRule[] = [];
 
   for (const attribute of attributes) {
     const { name, value } = attribute;
@@ -443,6 +451,17 @@ function readDeclaration(
         fail("duplicate_attribute", attribute.line, "data: an item or an operation appears twice");
       } else {
         data[item] = list as Operation[];
+      }
+    } else if (name === "deletion") {
+      const rule = parseDeletionRule(value);
+      if (typeof rule === "string") {
+        fail("invalid_value", attribute.line, `deletion: ${rule}`);
+      } else if (
+        deletion.some((entry) => entry.kind === rule.kind && entry.pattern === rule.pattern)
+      ) {
+        fail("duplicate_attribute", attribute.line, "deletion: a target appears twice");
+      } else {
+        deletion.push(rule);
       }
     } else if ((LIST_ATTRIBUTES as readonly string[]).includes(name)) {
       const key = name as ListAttribute;
@@ -511,6 +530,8 @@ function readDeclaration(
       ...(retention === undefined ? {} : { retention }),
       cookies: lists.cookies,
       storage: lists.storage,
+      zones: lists.zones,
+      deletion,
     }),
     text,
   };
@@ -567,6 +588,8 @@ export function formatPrivacyMd(policy: Policy): string {
       ...(definition.retention === undefined ? [] : [`retention: ${definition.retention}`]),
       ...listLine("cookies", definition.cookies),
       ...listLine("storage", definition.storage),
+      ...listLine("zones", definition.zones),
+      ...definition.deletion.map((rule) => `deletion: ${formatDeletionRule(rule)}`),
       COMMENT_END,
     ].join("\n");
     chunks.push(

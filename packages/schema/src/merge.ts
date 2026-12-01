@@ -1,6 +1,7 @@
 /**
  * Identity merge: an anonymous visitor signs in (protocol §7, "Identity merge").
  */
+import { answersOf } from "./consent.ts";
 import type { EventInput, StoredEvent } from "./events.ts";
 import type { Origin } from "./enums.ts";
 import { canConsent } from "./entitlements.ts";
@@ -45,22 +46,46 @@ export interface CarriedGrant {
   givenAt: Timestamp;
 }
 
+/** What a merge says of the visitor's answer: the `answered` member of the merge record. */
+export interface MergedAnswer {
+  /** The policy version the visitor answered last, and its root hash. */
+  version: number;
+  policy: Hash;
+  /** When the visitor answered it last. */
+  at: Timestamp;
+  /** Every declaration the visitor was presented with for that version, sorted. */
+  presented: DeclarationId[];
+  /** The declarations the account takes over as declined, sorted. */
+  declined: DeclarationId[];
+}
+
+/** What both results of {@link mergeConsent} say. */
+interface MergeCommon {
+  /**
+   * The visitor's answer the merge record carries; `null` when the visitor never answered. With
+   * it the account counts as having answered that policy version.
+   */
+  answered: MergedAnswer | null;
+}
+
 /** The result of {@link mergeConsent}. */
-export type MergeResult =
-  | {
-      status: "merged";
-      /** The grants the merge record carries to the account, sorted by declaration. */
-      carry: CarriedGrant[];
-      /** The account's state per optional declaration once the merge is recorded. */
-      grants: Record<DeclarationId, GrantState>;
-    }
-  | {
-      status: "conflict";
-      /** What to ask the user, sorted by declaration. */
-      conflicts: MergeConflict[];
-      /** The grants that are carried whatever the answers are. */
-      carry: CarriedGrant[];
-    };
+export type MergeResult = MergeCommon &
+  (
+    | {
+        status: "merged";
+        /** The grants the merge record carries to the account, sorted by declaration. */
+        carry: CarriedGrant[];
+        /** The account's state per optional declaration once the merge is recorded. */
+        grants: Record<DeclarationId, GrantState>;
+      }
+    | {
+        status: "conflict";
+        /** What to ask the user, sorted by declaration. */
+        conflicts: MergeConflict[];
+        /** The grants that are carried whatever the answers are. */
+        carry: CarriedGrant[];
+      }
+  );
 
 /** What {@link mergeConsent} needs of the policy version in force. */
 export type MergePolicy = Pick<PolicyVersion, "declarations">;
@@ -73,21 +98,8 @@ interface Side {
   standing: ConsentRecord | undefined;
 }
 
-/** The policy version a side answered last: that of its latest `consent` record. */
-function answeredVersion(events: readonly StoredEvent[]): number | undefined {
-  let latest: ConsentRecord | undefined;
-  for (const event of events) {
-    if (event.type !== "consent") continue;
-    if (
-      !latest ||
-      event.occurredAt > latest.occurredAt ||
-      (event.occurredAt === latest.occurredAt && event.id > latest.id)
-    ) {
-      latest = event;
-    }
-  }
-  return latest?.version;
-}
+/** The states in which an account has no standing answer of its own for a declaration. */
+const NO_STANDING_ANSWER: ReadonlySet<GrantState> = new Set(["none", "outdated", "expired"]);
 
 /** Options of {@link mergeConsent}. */
 export interface MergeOptions {
@@ -111,10 +123,19 @@ export interface MergeOptions {
  * 2. Otherwise only positives move: a grant of the visitor that the account lacks. Nothing else
  *    does. The visitor's withdrawals and declined offers are not carried, and what the account
  *    holds is not touched.
- * 3. The policy version of a side is the one its latest `consent` record names. If both sides
- *    have one and the two differ, every grant that rule 2 would carry is a conflict instead
+ * 3. The policy version of a side is the one it answered last (`answersOf`): that of its latest
+ *    `consent` record, or of the answer an earlier merge carried. If both sides have one and the
+ *    two differ, every grant that rule 2 would carry is a conflict instead
  *    (`different_versions`). If they are the same, or a side has none, the grants are carried
  *    without asking.
+ *
+ * The result also carries the visitor's answer (`answered`): the policy version it answered
+ * last, its root hash, when, what the visitor was presented with for that version, and what the
+ * account takes over as declined. That is a declaration the visitor was presented with for that
+ * version and declined, where the account has no standing answer of its own (its state is
+ * `none`, `outdated` or `expired`). With the merge record the account counts as having answered
+ * that version, so what the visitor declined stays declined and is not asked again. This is
+ * not a refusal that moves: a decline never stands against a grant of the account.
  *
  * With no conflict the result is `merged`. Otherwise it is `conflict`: the user is asked about
  * each conflict, and the answers are recorded as a new consent that supersedes both sides
@@ -140,8 +161,19 @@ export function mergeConsent(
     return { grant, standing: decider?.type === "consent" ? decider : undefined };
   };
 
-  const anonymousVersion = answeredVersion(anonymous);
-  const accountVersion = answeredVersion(account);
+  const answer = answersOf(anonymous).at(-1);
+  const presented = answer
+    ? [
+        ...new Set(
+          answersOf(anonymous)
+            .filter((entry) => entry.version === answer.version)
+            .flatMap((entry) => entry.presented),
+        ),
+      ].toSorted()
+    : [];
+  const declined: DeclarationId[] = [];
+  const anonymousVersion = answer?.version;
+  const accountVersion = answersOf(account).at(-1)?.version;
   const differentVersions =
     anonymousVersion !== undefined &&
     accountVersion !== undefined &&
@@ -181,11 +213,21 @@ export function mergeConsent(
         givenAt: a.standing.occurredAt,
       });
       grants[id] = "granted";
+    } else if (
+      a.grant.state === "declined" &&
+      NO_STANDING_ANSWER.has(b.grant.state) &&
+      presented.includes(id)
+    ) {
+      declined.push(id);
+      grants[id] = "declined";
     }
   }
+  const answered: MergedAnswer | null = answer
+    ? { version: answer.version, policy: answer.policy, at: answer.at, presented, declined }
+    : null;
   return conflicts.length === 0
-    ? { status: "merged", carry, grants }
-    : { status: "conflict", conflicts, carry };
+    ? { status: "merged", carry, grants, answered }
+    : { status: "conflict", conflicts, carry, answered };
 }
 
 function checkSides(account: SubjectId, anonymous: SubjectId): string {
@@ -210,7 +252,8 @@ export interface MergeRecordInput {
 
 /**
  * The record of an identity merge (protocol §7): one `merged` event for the account, with the
- * account's person as the actor, that links the anonymous visitor and names the grants carried.
+ * account's person as the actor, that links the anonymous visitor, names the grants carried and
+ * carries the visitor's answer (`answered`), if it gave one.
  * Nothing earlier is rewritten, and nothing is recorded for the visitor. Throws a `TypeError`
  * when the subjects have the wrong kinds.
  */
@@ -229,6 +272,7 @@ export function mergeRecord(input: MergeRecordInput): Extract<EventInput, { type
     origin: input.origin,
     from: input.anonymous,
     carried,
+    ...(input.result.answered === null ? {} : { answered: input.result.answered }),
   };
 }
 
@@ -259,8 +303,8 @@ export interface MergeAnswerInput {
 
 /**
  * The consent that records the user's answers to the conflicts of a merge (protocol §7): one
- * `consent` event for the account and the current policy version that offers exactly the
- * conflicting declarations and grants those the user allowed. Being the latest record of the
+ * `consent` event for the account and the current policy version that offers and presents
+ * exactly the conflicting declarations and grants those the user allowed. Being the latest record of the
  * account for these declarations, it supersedes what both sides said before. Throws a
  * `TypeError` when the answers do not match the conflicts one to one or a conflict names a
  * declaration the current version does not have.
@@ -306,6 +350,7 @@ export function mergeAnswerRecord(
       .filter(([, granted]) => granted)
       .map(([id]) => id)
       .toSorted(),
+    presented: Object.keys(offered).toSorted(),
     proof: input.proof,
   };
 }

@@ -9,7 +9,7 @@ import { RESERVED_DECLARATION_ID } from "./identifiers.ts";
  * policy version records which one it is served with. Raise it with any change to the texts or
  * to the declaration.
  */
-export const CONSENTEDGE_SECTION_VERSION = 2;
+export const CONSENTEDGE_SECTION_VERSION = 3;
 
 /** The languages {@link CONSENTEDGE_SECTION} exists in. */
 export const CONSENTEDGE_SECTION_LANGUAGES = ["en", "de"] as const;
@@ -40,7 +40,7 @@ export const CONSENTEDGE_SECTION: Readonly<Record<ConsentedgeSectionLanguage, st
     "- **Opaque IDs.** Your choices are kept under an ID this site gives you. consentedge does not receive your name or your email address. While you are not signed in, the ID is a random value in a cookie. The cookie is set when you make a choice, not before. The value is not derived from your device.",
     "- **Consent records.** Each choice is recorded with its time, the version of this policy, and the sections you allowed. A withdrawal is recorded in the same way. The records show what you chose and when. They contain no free text.",
     "- **Proof of consent.** When you make a choice on the consent page, the way you made it is recorded with it: the movements of your pointer or finger, scrolling and key presses on that page, each with its time since the page was shown; whether you reached the end of the policy; and which button you pressed, its text, its position and size, and the point where your click or touch landed. Which keys you pressed is not recorded. Nothing is sent if you leave the page without choosing. This record is kept as proof that the choice was made. Your IP address and the name of your browser are not recorded. The record is kept as long as the consent record and is erased with it.",
-    "- **Signing in.** If you made choices before signing in, they are linked to your account when you sign in. Only permissions you gave are carried over. Not having chosen is never treated as a refusal. Where the choices on both sides do not fit together, you are asked.",
+    "- **Signing in.** If you made choices before signing in, they are linked to your account when you sign in. Permissions you gave are carried over, and so is the fact that you answered a version of this policy: what you declined then stays declined, and you are not asked again for it. Not having chosen is never treated as a refusal. Where the choices on both sides do not fit together, you are asked.",
   ].join("\n"),
   de: [
     "## Wie Ihre Datenschutz-Entscheidungen festgehalten werden",
@@ -50,7 +50,7 @@ export const CONSENTEDGE_SECTION: Readonly<Record<ConsentedgeSectionLanguage, st
     "- **Pseudonyme Kennungen.** Ihre Entscheidungen werden unter einer Kennung geführt, die diese Website Ihnen zuweist. consentedge erhält weder Ihren Namen noch Ihre E-Mail-Adresse. Solange Sie nicht angemeldet sind, ist die Kennung ein Zufallswert in einem Cookie. Das Cookie wird erst gesetzt, wenn Sie eine Entscheidung treffen. Der Wert wird nicht aus Ihrem Gerät abgeleitet.",
     "- **Einwilligungsnachweise.** Jede Entscheidung wird mit ihrem Zeitpunkt, der Version dieser Erklärung und den Abschnitten festgehalten, die Sie erlaubt haben. Ein Widerruf wird ebenso festgehalten. Die Nachweise zeigen, was Sie wann entschieden haben. Sie enthalten keinen Freitext.",
     "- **Nachweis der Einwilligung.** Wenn Sie auf der Einwilligungsseite eine Entscheidung treffen, wird mit ihr festgehalten, wie Sie sie getroffen haben: die Bewegungen Ihres Zeigers oder Fingers, das Scrollen und Tastendrücke auf dieser Seite, jeweils mit der Zeit seit dem Anzeigen der Seite; ob Sie das Ende der Erklärung erreicht haben; und welche Schaltfläche Sie gedrückt haben, ihr Text, ihre Position und Größe sowie der Punkt, an dem Ihr Klick oder Ihre Berührung auftraf. Welche Tasten Sie gedrückt haben, wird nicht festgehalten. Verlassen Sie die Seite ohne Entscheidung, wird nichts übermittelt. Diese Aufzeichnung dient als Nachweis, dass die Entscheidung getroffen wurde. Ihre IP-Adresse und der Name Ihres Browsers werden nicht festgehalten. Die Aufzeichnung wird so lange aufbewahrt wie der Einwilligungsnachweis und mit ihm gelöscht.",
-    "- **Anmeldung.** Haben Sie vor der Anmeldung Entscheidungen getroffen, werden diese bei der Anmeldung mit Ihrem Konto verknüpft. Übernommen werden nur erteilte Einwilligungen. Keine Entscheidung getroffen zu haben, gilt nie als Ablehnung. Passen die Entscheidungen beider Seiten nicht zusammen, werden Sie gefragt.",
+    "- **Anmeldung.** Haben Sie vor der Anmeldung Entscheidungen getroffen, werden diese bei der Anmeldung mit Ihrem Konto verknüpft. Übernommen werden erteilte Einwilligungen und die Tatsache, dass Sie eine Version dieser Erklärung beantwortet haben: Was Sie dabei abgelehnt haben, bleibt abgelehnt, und Sie werden dazu nicht erneut gefragt. Keine Entscheidung getroffen zu haben, gilt nie als Ablehnung. Passen die Entscheidungen beider Seiten nicht zusammen, werden Sie gefragt.",
   ].join("\n"),
 };
 
@@ -87,6 +87,8 @@ export function consentedgeDeclaration(locale: string): Declaration {
     scripts: [],
     cookies: [...OWN_COOKIE_PATTERNS],
     storage: [],
+    zones: [],
+    deletion: [],
     text: CONSENTEDGE_SECTION[consentedgeSectionLanguage(locale)],
   };
 }

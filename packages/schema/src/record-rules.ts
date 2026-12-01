@@ -27,6 +27,8 @@ export const RECORD_REFUSALS = [
   "not_optional",
   /** The subject's kind cannot consent to a declaration of this owner. */
   "wrong_party_kind",
+  /** `consent` presented an optional declaration without offering it. */
+  "presented_not_offered",
 ] as const;
 /** One of {@link RECORD_REFUSALS}. */
 export type RecordRefusal = (typeof RECORD_REFUSALS)[number];
@@ -39,6 +41,8 @@ export interface RecordedAct {
   actor?: string | undefined;
   /** The declarations a `consent` offers. */
   offered?: Readonly<Record<string, unknown>> | undefined;
+  /** The declarations a `consent` presented. */
+  presented?: readonly string[] | undefined;
   /** The declarations a `withdrawn` lists. */
   declarations?: readonly string[] | undefined;
 }
@@ -54,8 +58,10 @@ export interface RecordedAct {
  * - With the declarations of the policy version in force at hand (`declarations`): every
  *   declaration a `consent` offers or a `withdrawn` lists must be one of them
  *   (`unknown_declaration`), optional (`not_optional`), and of an owner the subject's kind can
- *   consent for (`wrong_party_kind`). For a `consent` the caller passes the declarations of the
- *   version the record names.
+ *   consent for (`wrong_party_kind`). Every declaration a `consent` presented must be one of
+ *   them (`unknown_declaration`), and an optional one it presented must be offered
+ *   (`presented_not_offered`): an optional declaration is never shown without its box. For a
+ *   `consent` the caller passes the declarations of the version the record names.
  */
 export function recordRefusal(
   event: RecordedAct,
@@ -78,6 +84,12 @@ export function recordRefusal(
       if (!declaration) return "unknown_declaration";
       if (!declaration.optional) return "not_optional";
       if (kind === undefined || !canConsent(declaration.owner, kind)) return "wrong_party_kind";
+    }
+    const offered = event.offered ?? {};
+    for (const id of event.type === "consent" ? (event.presented ?? []).toSorted() : []) {
+      const declaration = declarations.find((entry) => entry.id === id);
+      if (!declaration) return "unknown_declaration";
+      if (declaration.optional && !Object.hasOwn(offered, id)) return "presented_not_offered";
     }
   }
   return null;

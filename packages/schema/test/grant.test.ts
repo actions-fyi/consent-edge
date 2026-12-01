@@ -363,6 +363,8 @@ describe("consent version and state (§7)", () => {
       consentVersion: 2,
       digest: await subjectDigest([first.id, second.id]),
       answered: { version: 4, at: at(0) },
+      // Nothing was presented for version 5, the one in force.
+      presented: [],
       grants: {
         ads: { state: "declined" },
         newsletter: { state: "withdrawn" },
@@ -594,6 +596,9 @@ describe("promptDecision (§8)", () => {
   };
   const answered = (version: number, grants: Record<string, GrantState>) => ({
     answered: { version, at: at(0) },
+    // The state is computed against version 3, the one in force.
+    policyVersion: 3,
+    presented: version === 3 ? Object.keys(grants).toSorted() : [],
     grants: Object.fromEntries(Object.entries(grants).map(([id, state]) => [id, { state }])),
   });
 
@@ -602,6 +607,9 @@ describe("promptDecision (§8)", () => {
       needed: true,
       reason: "never_asked",
       offer: ["ads", "perf"],
+      required: [],
+      present: ["ads", "perf"],
+      entry: [],
     });
     expect(promptDecision({ ...input, kind: "organisation" }).offer).toEqual(["team"]);
     expect(promptDecision({ ...input, jurisdiction: JP }).offer).toEqual(["ads"]);
@@ -614,6 +622,9 @@ describe("promptDecision (§8)", () => {
       needed: false,
       reason: "nothing_to_ask",
       offer: [],
+      required: [],
+      present: [],
+      entry: [],
     });
   });
 
@@ -654,12 +665,12 @@ describe("promptDecision (§8)", () => {
 
   test("the GPC signal: only what is left is asked, and again only when that changes", () => {
     const california = { ...input, jurisdiction: US_CA };
-    expect(promptDecision({ ...california, refused: ["ads", "perf"] })).toEqual({
+    expect(promptDecision({ ...california, refused: ["ads", "perf"] })).toMatchObject({
       needed: false,
       reason: "nothing_to_ask",
       offer: [],
     });
-    expect(promptDecision({ ...california, refused: ["ads"] })).toEqual({
+    expect(promptDecision({ ...california, refused: ["ads"] })).toMatchObject({
       needed: true,
       reason: "never_asked",
       offer: ["perf"],
@@ -668,10 +679,11 @@ describe("promptDecision (§8)", () => {
     expect(promptDecision({ ...california, refused: ["ads"], state })).toMatchObject({
       needed: false,
     });
-    expect(promptDecision({ ...california, state })).toEqual({
+    // Only what is unanswered is offered: `perf` was answered for this version.
+    expect(promptDecision({ ...california, state })).toMatchObject({
       needed: true,
       reason: "new_declarations",
-      offer: ["ads", "perf"],
+      offer: ["ads"],
     });
   });
 

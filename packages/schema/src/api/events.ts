@@ -37,6 +37,8 @@ export const EVENT_REJECTION_REASONS = [
   "not_optional",
   /** The subject's kind cannot consent to a declaration of this owner. */
   "wrong_party_kind",
+  /** A `consent` presented an optional declaration without offering it. */
+  "presented_not_offered",
   /** A request's `deadline` is later than a month after the request. */
   "deadline_too_late",
 ] as const;

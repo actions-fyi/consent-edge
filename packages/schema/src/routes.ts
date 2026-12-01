@@ -54,6 +54,19 @@ export const ROUTES = {
    * (protocol §11). Core also asks the app (`GET /requests/{id}`), so a lost report is caught up.
    */
   requestStatus: { method: "POST", path: "/v1/requests/:id/status" },
+  /**
+   * The app sends the manual deletion steps a withdrawal or an erasure leaves. Idempotent by
+   * task ID (protocol §7, "Holdings and deletion").
+   */
+  deletionTasks: { method: "POST", path: "/v1/apps/:app/deletion-tasks" },
+  /** The deletion tasks of the app, for the privacy contact and for the app (protocol §7). */
+  deletionTaskList: { method: "GET", path: "/v1/apps/:app/deletion-tasks" },
+  /** The privacy contact marks a deletion task done; `:id` is the task's ID (protocol §7). */
+  deletionTaskDone: { method: "POST", path: "/v1/apps/:app/deletion-tasks/:id/done" },
+  /**
+   * A Worker reports how many records it holds for retry (protocol §11, "Waiting records").
+   */
+  waiting: { method: "POST", path: "/v1/apps/:app/waiting" },
   /** Core's public keys (protocol §1). */
   jwks: { method: "GET", path: "/.well-known/jwks.json" },
 } as const satisfies Record<string, Route>;
@@ -66,7 +79,10 @@ export const APP_ROUTES = {
   erase: { method: "POST", path: "/erase" },
   /** Status, and a download link for exports. */
   request: { method: "GET", path: "/requests/:id" },
-  /** Receives the webhooks `sync.poke`, `policy.in_force` and `request.created`. */
+  /**
+   * Receives the webhooks `sync.poke`, `policy.in_force`, `request.created` and
+   * `deletion_task.done`.
+   */
   webhook: { method: "POST", path: "/webhooks" },
   /** The app's public keys (protocol §1). */
   jwks: { method: "GET", path: "/.well-known/jwks.json" },

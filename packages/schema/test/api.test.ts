@@ -3,6 +3,8 @@ import { describe, expect, test } from "vitest";
 import {
   APP_ROUTES,
   buildPath,
+  DEFAULT_SITE_SETTINGS,
+  periodsProblem,
   ConsentProofResponseSchema,
   ConsentRequestSchema,
   ConsentResponseSchema,
@@ -79,6 +81,7 @@ const state = {
   consentVersion: 1,
   digest: h("d"),
   answered: { version: 3, at: at(0) },
+  presented: ["performance-tracking"],
   grants: { "performance-tracking": { state: "granted", revision: 2, since: at(0) } },
 };
 
@@ -131,6 +134,10 @@ describe("routes (§11)", () => {
       drift: "POST /v1/apps/:app/drift",
       cspReports: "POST /v1/apps/:app/csp-reports",
       requestStatus: "POST /v1/requests/:id/status",
+      deletionTasks: "POST /v1/apps/:app/deletion-tasks",
+      deletionTaskList: "GET /v1/apps/:app/deletion-tasks",
+      deletionTaskDone: "POST /v1/apps/:app/deletion-tasks/:id/done",
+      waiting: "POST /v1/apps/:app/waiting",
       jwks: "GET /.well-known/jwks.json",
     });
   });
@@ -249,7 +256,15 @@ describe("consent endpoints (§7, §11)", () => {
       type: "withdrawn" as const,
       declarations: ["a"],
     };
-    const { offered: _o, granted: _g, proof: _p, version: _v, policy: _pol, ...event } = withdrawal;
+    const {
+      offered: _o,
+      granted: _g,
+      presented: _pre,
+      proof: _p,
+      version: _v,
+      policy: _pol,
+      ...event
+    } = withdrawal;
     expect(v.is(EventsBatchRequestSchema, { events: [event] })).toBe(true);
     expect(v.is(EventsBatchRequestSchema, { events: [] })).toBe(false);
     expect(MAX_EVENTS_PER_BATCH).toBe(500);
@@ -375,7 +390,12 @@ describe("the app's endpoints and webhooks (§11)", () => {
   });
 
   test("webhooks", () => {
-    expect(WEBHOOK_TYPES).toEqual(["sync.poke", "policy.in_force", "request.created"]);
+    expect(WEBHOOK_TYPES).toEqual([
+      "sync.poke",
+      "policy.in_force",
+      "request.created",
+      "deletion_task.done",
+    ]);
     const envelope = { v: 0, id: "wh_1", sentAt: at(0) };
     expect(
       v.is(WebhookSchema, { ...envelope, type: "sync.poke", subjects: ["person:example/8841"] }),
@@ -409,6 +429,7 @@ describe("the app's endpoints and webhooks (§11)", () => {
 describe("site settings (§11)", () => {
   const settings = {
     validity: "P6M",
+    askAgainLead: "P30D",
     cspMode: "enforce",
     regionRules: ["europe", "california"],
     rightsSections: [
@@ -423,6 +444,17 @@ describe("site settings (§11)", () => {
     expect(v.is(SiteSettingsSchema, { ...settings, regionRules: null })).toBe(true);
     expect(v.is(SiteSettingsSchema, { ...settings, cspMode: "block" })).toBe(false);
     expect(v.is(SiteSettingsSchema, { ...settings, validity: "a year" })).toBe(false);
+    // Both periods are needed, and the lead is shorter than the validity.
+    const { askAgainLead: _lead, ...withoutLead } = settings;
+    expect(v.is(SiteSettingsSchema, withoutLead)).toBe(false);
+    expect(v.is(SiteSettingsSchema, { ...settings, askAgainLead: "P6M" })).toBe(false);
+    expect(v.is(SiteSettingsSchema, { ...settings, askAgainLead: "P1Y" })).toBe(false);
+    expect(v.is(SiteSettingsSchema, { ...settings, askAgainLead: "PT0S" })).toBe(true);
+    expect(periodsProblem({ validity: "P1Y", askAgainLead: "P90D" })).toBeNull();
+    expect(periodsProblem({ validity: "P90D", askAgainLead: "P90D" })).toMatch(/shorter/);
+    expect(periodsProblem({ validity: "PT0S", askAgainLead: "PT0S" })).toMatch(/validity/);
+    expect(DEFAULT_SITE_SETTINGS).toMatchObject({ validity: "P1Y", askAgainLead: "P90D" });
+    expect(v.is(SiteSettingsSchema, DEFAULT_SITE_SETTINGS)).toBe(true);
     expect(buildPath(ROUTES.siteSettings, { app: "example" })).toBe("/v1/apps/example/settings");
   });
 

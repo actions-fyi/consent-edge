@@ -63,8 +63,9 @@ export function isDownloadUrl(value: string): boolean {
 }
 
 /**
- * Valibot schema for the response of `GET /requests/{id}`: status, and for completed exports a
- * download link. The link is an `https:` URL (`http:` only on the local machine, for
+ * Valibot schema for the response of `GET /requests/{id}`: status, for completed exports a
+ * download link, and for erasures the number of deletion tasks the app made. `completed` says
+ * that the app's own part is done: its automatic deletion ran and its tasks were sent. The link is an `https:` URL (`http:` only on the local machine, for
  * development): core hands it to the user's browser.
  */
 export const RequestStatusResponseSchema = v.object({
@@ -72,6 +73,12 @@ export const RequestStatusResponseSchema = v.object({
   kind: v.picklist(REQUEST_KINDS),
   status: v.picklist(REQUEST_STATUSES),
   completedAt: v.exactOptional(TimestampSchema),
+  /**
+   * For an erasure: the number of deletion tasks the app made for the request (protocol §7,
+   * "Holdings and deletion"). Core completes the request only when it holds that many and all
+   * are done. Absent means none.
+   */
+  tasks: v.exactOptional(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
   download: v.exactOptional(
     v.object({
       url: v.pipe(
@@ -98,7 +105,9 @@ export type RequestStatusReport = v.InferOutput<typeof RequestStatusReportSchema
 
 /**
  * Valibot schema for the response of `POST /v1/requests/{id}/status`: the request as core now
- * holds it. `completedAt` is `null` until core has recorded the completion.
+ * holds it. `completedAt` is `null` until core has recorded the completion. An erasure the app
+ * reported as completed stays `in_progress` while deletion tasks are open or missing
+ * (`erasureProgress`); `openTasks` says how many are open.
  */
 export const RequestStatusReportResponseSchema = v.object({
   id: RequestIdSchema,
@@ -106,6 +115,7 @@ export const RequestStatusReportResponseSchema = v.object({
   status: v.picklist(REQUEST_STATUSES),
   deadline: TimestampSchema,
   completedAt: v.nullable(TimestampSchema),
+  openTasks: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
 });
 /** Response body of `POST /v1/requests/{id}/status`. */
 export type RequestStatusReportResponse = v.InferOutput<typeof RequestStatusReportResponseSchema>;

@@ -3,6 +3,12 @@
  */
 import * as v from "valibot";
 import { AddedCategorySchema, CategoryIdSchema } from "./category.ts";
+import {
+  deletionRuleKey,
+  DeletionRuleSchema,
+  sortDeletionRules,
+  type DeletionRule,
+} from "./deletion.ts";
 import { DurationSchema } from "./duration.ts";
 import { DataOwnerSchema, OperationSchema } from "./enums.ts";
 import { AppSlugSchema, DeclarationIdSchema, type DeclarationId } from "./identifiers.ts";
@@ -10,6 +16,7 @@ import { JurisdictionSelectorSchema } from "./jurisdiction.ts";
 import { LocaleSchema } from "./locale.ts";
 import { HostPatternSchema, NamePatternSchema, ScriptPatternSchema } from "./patterns.ts";
 import { PROTOCOL_VERSION } from "./version.ts";
+import { ZonePatternSchema } from "./zones.ts";
 
 function distinct(values: readonly unknown[]): boolean {
   return new Set(values).size === values.length;
@@ -67,6 +74,16 @@ const definitionEntries = {
   retention: v.exactOptional(DurationSchema),
   cookies: set(NamePatternSchema, "Cookie patterns"),
   storage: set(NamePatternSchema, "Storage patterns"),
+  /** The paths of the site on which the declaration is active; empty means the whole site. */
+  zones: set(ZonePatternSchema, "Zones"),
+  /** How deletion happens at the hosts and stores the SDK cannot delete at itself. */
+  deletion: v.pipe(
+    v.array(DeletionRuleSchema),
+    v.check(
+      (rules) => distinct(rules.map(deletionRuleKey)),
+      "Deletion rules must be distinct by kind and pattern",
+    ),
+  ),
 };
 
 /**
@@ -134,14 +151,23 @@ export type DeclarationIdOf<P> = P extends { readonly declarations: infer D }
         : never
     : never;
 
+/** A deletion rule with its members in one order and nothing else. */
+function canonicalRule(rule: DeletionRule): DeletionRule {
+  const { kind, pattern, text } = rule;
+  if (rule.how === "manual") return { kind, pattern, how: rule.how, text };
+  return rule.link === undefined
+    ? { kind, pattern, how: rule.how, text }
+    : { kind, pattern, how: rule.how, text, link: rule.link };
+}
+
 function sorted(values: readonly string[]): string[] {
   return values.toSorted(compare);
 }
 
 /**
  * The definition of a declaration in canonical order (protocol §3): `jurisdiction`, `dependsOn`,
- * `recipients`, `hosts`, `scripts`, `cookies`, `storage` and each list of operations sorted
- * ascending by code unit; `text` left out. Two declarations that mean the same have the same
+ * `recipients`, `hosts`, `scripts`, `cookies`, `storage`, `zones` and each list of operations
+ * sorted ascending by code unit; `deletion` sorted by kind, then pattern; `text` left out. Two declarations that mean the same have the same
  * canonical definition.
  */
 export function declarationDefinition(
@@ -166,6 +192,8 @@ export function declarationDefinition(
     ...(declaration.retention === undefined ? {} : { retention: declaration.retention }),
     cookies: sorted(declaration.cookies),
     storage: sorted(declaration.storage),
+    zones: sorted(declaration.zones),
+    deletion: sortDeletionRules(declaration.deletion).map(canonicalRule),
   };
 }
 

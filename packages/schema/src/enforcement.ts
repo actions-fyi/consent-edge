@@ -31,6 +31,11 @@ export const ENFORCEMENT_DECISIONS = [
   "own",
   /** A declaration the party is entitled to covers it. */
   "allowed",
+  /**
+   * A declaration the party is entitled to covers it, but not on this path: the path is in none
+   * of the declaration's zones. Blocked here; not expired.
+   */
+  "outside_zone",
   /** Declarations cover it, but the party is entitled to none of them. Blocked. */
   "blocked",
   /** No declaration covers it. Blocked, and flagged as a finding. */
@@ -44,6 +49,7 @@ export interface Enforcement {
   decision: EnforcementDecision;
   /**
    * For `allowed`: the entitled declaration with the most specific matching pattern. For
+   * `outside_zone`: the same among the declarations the party is entitled to elsewhere. For
    * `blocked`: the declaration with the most specific matching pattern. Ties go to the lower ID.
    */
   declaration?: DeclarationId;
@@ -57,7 +63,24 @@ interface Candidate {
   specificity: number;
 }
 
-function decideAmong(candidates: Candidate[], entitled: ReadonlySet<DeclarationId>): Enforcement {
+/**
+ * Who is entitled: on the request's path, and anywhere on the site (protocol §12). `elsewhere`
+ * are the declarations the party is entitled to when zones are left aside (`entitledAnywhere`);
+ * absent, nothing is `outside_zone`.
+ */
+interface Entitled {
+  here: ReadonlySet<DeclarationId>;
+  elsewhere: ReadonlySet<DeclarationId>;
+}
+
+function entitledSets(
+  entitled: Iterable<DeclarationId>,
+  elsewhere: Iterable<DeclarationId> | undefined,
+): Entitled {
+  return { here: new Set(entitled), elsewhere: new Set(elsewhere) };
+}
+
+function decideAmong(candidates: Candidate[], entitled: Entitled): Enforcement {
   if (candidates.length === 0) return { decision: "unknown" };
   const best = (list: Candidate[]): Candidate | undefined =>
     list.toSorted(
@@ -66,10 +89,14 @@ function decideAmong(candidates: Candidate[], entitled: ReadonlySet<DeclarationI
         (a.declaration < b.declaration ? -1 : a.declaration > b.declaration ? 1 : 0) ||
         (a.pattern < b.pattern ? -1 : a.pattern > b.pattern ? 1 : 0),
     )[0];
-  const allowed = best(candidates.filter((candidate) => entitled.has(candidate.declaration)));
-  const chosen = allowed ?? best(candidates);
+  const allowed = best(candidates.filter((candidate) => entitled.here.has(candidate.declaration)));
+  const outside = allowed
+    ? undefined
+    : best(candidates.filter((candidate) => entitled.elsewhere.has(candidate.declaration)));
+  const chosen = allowed ?? outside ?? best(candidates);
+  const decision: EnforcementDecision = allowed ? "allowed" : outside ? "outside_zone" : "blocked";
   return {
-    decision: allowed ? "allowed" : "blocked",
+    decision,
     ...(chosen ? { declaration: chosen.declaration, pattern: chosen.pattern } : {}),
   };
 }
@@ -92,18 +119,28 @@ function nameCandidates(
 
 /**
  * Decides a cookie name (protocol §12, "Cookies and storage"). The middleware's own cookies, by
- * their exact names, are `own`. Otherwise the name is `allowed` when a cookie pattern of a declaration the party is
- * entitled to matches it, `blocked` when only patterns of other declarations match, and `unknown`
- * when none matches. A blocked or unknown cookie is removed from `Set-Cookie`, from the request
- * that is forwarded, and its write by a script is refused.
+ * their exact names, are `own`. Otherwise the name is `allowed` when a cookie pattern of a
+ * declaration the party is entitled to on the request's path matches it; `outside_zone` when
+ * only a declaration the party is entitled to elsewhere on the site does (`elsewhere`);
+ * `blocked` when only patterns of other declarations match; and `unknown` when none matches.
+ * Anything but `own` and `allowed` is removed from `Set-Cookie`, from the request that is
+ * forwarded, and its write by a script is refused.
+ *
+ * `entitled` are the declarations the party is entitled to for the request's path, so that the
+ * cookies of a declaration with zones are permitted only inside its zones. `elsewhere` are those
+ * it is entitled to with zones left aside (`entitledAnywhere`).
  */
 export function cookieDecision(
   name: string,
   declarations: readonly EnforcedDeclaration[],
   entitled: Iterable<DeclarationId>,
+  elsewhere?: Iterable<DeclarationId>,
 ): Enforcement {
   if (isOwnCookie(name)) return { decision: "own" };
-  return decideAmong(nameCandidates(declarations, "cookies", name), new Set(entitled));
+  return decideAmong(
+    nameCandidates(declarations, "cookies", name),
+    entitledSets(entitled, elsewhere),
+  );
 }
 
 /** Decides a local-storage key, by the storage patterns, as {@link cookieDecision} does. */
@@ -111,8 +148,12 @@ export function storageDecision(
   key: string,
   declarations: readonly EnforcedDeclaration[],
   entitled: Iterable<DeclarationId>,
+  elsewhere?: Iterable<DeclarationId>,
 ): Enforcement {
-  return decideAmong(nameCandidates(declarations, "storage", key), new Set(entitled));
+  return decideAmong(
+    nameCandidates(declarations, "storage", key),
+    entitledSets(entitled, elsewhere),
+  );
 }
 
 /** A script tag as the middleware sees it in HTML. */
@@ -127,25 +168,28 @@ export interface ScriptTag {
  * Decides a script tag (protocol §12, "Scripts and hosts"), in this order:
  *
  * 1. A tag that names a declaration (`data-consentedge-declaration`) is `allowed` when the party
- *    is entitled to it, `blocked` otherwise. This is how an inline script is tied to a
- *    declaration.
+ *    is entitled to it on this path, `outside_zone` when it is entitled to it only elsewhere,
+ *    `blocked` otherwise. This is how an inline script is tied to a declaration.
  * 2. An inline script without the attribute is `allowed`: it is part of the page.
  * 3. A script with a `src` is decided by the script patterns, as {@link cookieDecision} decides
  *    by cookie patterns. A `src` that is not an `http:` or `https:` URL is `unknown`.
  *
- * A blocked or unknown script tag is removed from the HTML.
+ * A script tag that is not `allowed` is removed from the HTML.
  */
 export function scriptDecision(
   tag: ScriptTag,
   pageUrl: string,
   declarations: readonly EnforcedDeclaration[],
   entitled: Iterable<DeclarationId>,
+  elsewhere?: Iterable<DeclarationId>,
 ): Enforcement {
-  const allowed = new Set(entitled);
+  const allowed = entitledSets(entitled, elsewhere);
   if (tag.declaration !== undefined) {
+    const { declaration } = tag;
+    if (allowed.here.has(declaration)) return { decision: "allowed", declaration };
     return {
-      decision: allowed.has(tag.declaration) ? "allowed" : "blocked",
-      declaration: tag.declaration,
+      decision: allowed.elsewhere.has(declaration) ? "outside_zone" : "blocked",
+      declaration,
     };
   }
   if (tag.src === undefined) return { decision: "allowed" };
@@ -165,13 +209,15 @@ export function scriptDecision(
 
 /**
  * Decides an outbound host (protocol §12): `allowed` when a host pattern of a declaration the
- * party is entitled to matches it, or the host pattern of one of its script patterns does;
+ * party is entitled to on this path matches it, or the host pattern of one of its script
+ * patterns does; `outside_zone` when only a declaration it is entitled to elsewhere does;
  * `blocked` when only other declarations match; `unknown` when none does.
  */
 export function hostDecision(
   host: string,
   declarations: readonly EnforcedDeclaration[],
   entitled: Iterable<DeclarationId>,
+  elsewhere?: Iterable<DeclarationId>,
 ): Enforcement {
   const candidates = declarations.flatMap((declaration) =>
     [...declaration.hosts, ...scriptHosts(declaration.scripts)]
@@ -182,7 +228,7 @@ export function hostDecision(
         specificity: hostPatternSpecificity(pattern),
       })),
   );
-  return decideAmong(candidates, new Set(entitled));
+  return decideAmong(candidates, entitledSets(entitled, elsewhere));
 }
 
 function unique(values: string[]): string[] {
@@ -217,18 +263,22 @@ export interface ExpiryScope {
  * dependency, an expired or outdated grant and a declaration the signal refuses. The
  * middleware's own cookies stay. A name no declaration covers is not expired here: it is removed
  * from requests and flagged. An erasure request removes everything instead.
+ *
+ * Zones do not expire anything: pass the declarations the party is entitled to with zones left
+ * aside (`entitledAnywhere`). A cookie of a declaration with zones stays in the browser while
+ * the party is outside the zone; it is only kept from the app there (`outside_zone`).
  */
 export function expiryScope(input: {
   declarations: readonly EnforcedDeclaration[];
-  /** The declarations the party is entitled to. */
+  /** The declarations the party is entitled to anywhere on the site (`entitledAnywhere`). */
   entitled: Iterable<DeclarationId>;
   /** The names of the cookies the request carried. */
   cookies?: Iterable<string>;
   /** The local-storage keys the page reports. */
   storage?: Iterable<string>;
 }): ExpiryScope {
-  const entitled = new Set(input.entitled);
-  const others = input.declarations.filter((declaration) => !entitled.has(declaration.id));
+  const entitled = entitledSets(input.entitled, undefined);
+  const others = input.declarations.filter((declaration) => !entitled.here.has(declaration.id));
   const expire = (names: Iterable<string> | undefined, list: "cookies" | "storage"): string[] =>
     [...new Set(names)]
       .filter(

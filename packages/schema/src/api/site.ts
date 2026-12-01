@@ -1,10 +1,12 @@
 /**
  * The settings of a site as core keeps them and the middleware applies them (protocol §11,
- * "Site settings"): the validity of a consent, the mode of the Content-Security-Policy, the
- * regional rules chosen for the site and the deployment's rights sections.
+ * "Site settings"): the validity of a consent and the ask-again lead, the mode of the
+ * Content-Security-Policy, the regional rules chosen for the site and the deployment's rights
+ * sections.
  */
 import * as v from "valibot";
-import { DurationSchema } from "../duration.ts";
+import { DEFAULT_ASK_AGAIN_LEAD, DEFAULT_CONSENT_VALIDITY } from "../consent.ts";
+import { DurationSchema, durationSeconds } from "../duration.ts";
 import { CSP_MODES } from "../enforcement.ts";
 import {
   JurisdictionSelectorSchema,
@@ -32,25 +34,73 @@ export const RightsSectionSettingSchema = v.strictObject({
 export type RightsSectionSetting = v.InferOutput<typeof RightsSectionSettingSchema>;
 
 /**
+ * Says why the two periods of a site do not fit together, or `null` if they do (protocol §7):
+ * the validity is longer than nothing, and the ask-again lead is shorter than the validity.
+ * Core checks a change of the settings with it.
+ */
+export function periodsProblem(periods: { validity: string; askAgainLead: string }): string | null {
+  const validity = durationSeconds(periods.validity);
+  if (validity <= 0) return "The validity must be longer than nothing";
+  return durationSeconds(periods.askAgainLead) < validity
+    ? null
+    : "The ask-again lead must be shorter than the validity";
+}
+
+/**
+ * The settings the middleware uses until core has answered once (protocol §11): the default
+ * validity and ask-again lead, `report-only`, every regional rule, no rights section.
+ */
+export const DEFAULT_SITE_SETTINGS = {
+  validity: DEFAULT_CONSENT_VALIDITY,
+  askAgainLead: DEFAULT_ASK_AGAIN_LEAD,
+  cspMode: "report-only",
+  regionRules: null,
+  rightsSections: [],
+  rightsVariables: {},
+} as const satisfies SiteSettingsShape;
+
+/** The members of the site settings, as plain types. */
+interface SiteSettingsShape {
+  validity: string;
+  askAgainLead: string;
+  cspMode: (typeof CSP_MODES)[number];
+  regionRules: readonly string[] | null;
+  rightsSections: readonly RightsSectionSetting[];
+  rightsVariables: Readonly<Record<string, string>>;
+}
+
+/**
  * Valibot schema for the response of `GET /v1/apps/{app}/settings`: what an administrator set
  * for the site. The middleware decides with these values; core computes consent states with the
- * same ones, so a consent expires at the same moment for both.
+ * same ones, so a consent expires at the same moment for both. The ask-again lead is shorter
+ * than the validity.
  */
-export const SiteSettingsSchema = v.object({
-  /** How long a consent lasts: an ISO 8601 duration (protocol §7). */
-  validity: DurationSchema,
-  /** `report-only` or `enforce` (protocol §12). */
-  cspMode: v.picklist(CSP_MODES),
-  /** The IDs of the regional rules chosen for the site; `null` for all (protocol §8). */
-  regionRules: v.nullable(v.array(v.string())),
-  /** The deployment's rights sections, in the order they are tried (protocol §4). */
-  rightsSections: v.array(RightsSectionSettingSchema),
-  /**
-   * The values of the variables the rights sections use, from the deployment's settings as they
-   * are now. Rights sections are not part of a policy version, so their values are not either.
-   */
-  rightsVariables: VariableValuesSchema,
-});
+export const SiteSettingsSchema = v.pipe(
+  v.object({
+    /** How long a consent lasts: an ISO 8601 duration (protocol §7). The hard expiry. */
+    validity: DurationSchema,
+    /**
+     * How long before the expiry the party is asked again: an ISO 8601 duration (protocol §7).
+     * Until it answers, the old consent keeps counting.
+     */
+    askAgainLead: DurationSchema,
+    /** `report-only` or `enforce` (protocol §12). */
+    cspMode: v.picklist(CSP_MODES),
+    /** The IDs of the regional rules chosen for the site; `null` for all (protocol §8). */
+    regionRules: v.nullable(v.array(v.string())),
+    /** The deployment's rights sections, in the order they are tried (protocol §4). */
+    rightsSections: v.array(RightsSectionSettingSchema),
+    /**
+     * The values of the variables the rights sections use, from the deployment's settings as they
+     * are now. Rights sections are not part of a policy version, so their values are not either.
+     */
+    rightsVariables: VariableValuesSchema,
+  }),
+  v.check(
+    (settings) => periodsProblem(settings) === null,
+    "The ask-again lead must be shorter than the validity",
+  ),
+);
 /** Response body of `GET /v1/apps/{app}/settings`. */
 export type SiteSettings = v.InferOutput<typeof SiteSettingsSchema>;
 

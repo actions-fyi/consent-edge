@@ -53,15 +53,16 @@ export const FindingSchema = v.strictObject({
   kind: v.picklist(FINDING_KINDS),
   /**
    * `unknown`: no declaration covers it. `blocked`: declarations cover it, but the party was
-   * entitled to none of them.
+   * entitled to none of them. `outside_zone`: a declaration the party is entitled to covers it,
+   * but it was written or loaded on a path outside that declaration's zones.
    */
-  decision: v.picklist(["unknown", "blocked"]),
+  decision: v.picklist(["unknown", "blocked", "outside_zone"]),
   /**
    * The name: of the cookie or of the storage key; for a script the path of its URL. Absent for
    * a host, and for a script of which only the host is known.
    */
   name: v.exactOptional(v.pipe(v.string(), v.minLength(1), v.maxLength(512))),
-  /** The pattern of the declaration that covers it, for `blocked`. */
+  /** The pattern of the declaration that covers it, for `blocked` and `outside_zone`. */
   pattern: v.exactOptional(v.pipe(v.string(), v.minLength(1), v.maxLength(512))),
   /** The declaration of that pattern. */
   declaration: v.exactOptional(DeclarationIdSchema),
@@ -243,6 +244,10 @@ export const DRIFT_KINDS = [
   "processed_invalid",
   /** The app serves no usable route map, so no request is validated before it is forwarded. */
   "route_map_missing",
+  /** The response names a declaration whose zones do not cover the request's path. */
+  "processed_outside_zone",
+  /** The route can reach a declaration whose zones do not cover the route (`routeZoneIssues`). */
+  "route_outside_zone",
 ] as const;
 /** One of {@link DRIFT_KINDS}. */
 export type DriftKind = (typeof DRIFT_KINDS)[number];

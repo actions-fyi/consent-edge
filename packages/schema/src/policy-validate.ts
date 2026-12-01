@@ -7,7 +7,9 @@ import { PolicySchema, type Policy } from "./declaration.ts";
 import { jurisdictionWithin } from "./jurisdiction.ts";
 import { RESERVED_DECLARATION_ID, type DeclarationId } from "./identifiers.ts";
 import { withoutReceived } from "./problem.ts";
+import { matchesHostPattern } from "./patterns.ts";
 import { parseTemplate } from "./template.ts";
+import { zonesWithin } from "./zones.ts";
 
 /** Codes of the issues {@link validatePolicy} reports. */
 export const POLICY_ISSUE_CODES = [
@@ -47,9 +49,29 @@ export const POLICY_ISSUE_CODES = [
   "optional_necessary",
   /** A declaration depends on one that applies in fewer jurisdictions than it does. */
   "dependency_jurisdiction",
+  /** A declaration is active on paths where one it depends on is not. */
+  "dependency_zone",
+  /** A deletion rule for a host names a host the declaration does not list in `hosts`. */
+  "deletion_host_not_declared",
 ] as const;
 /** One of {@link POLICY_ISSUE_CODES}. */
 export type PolicyIssueCode = (typeof POLICY_ISSUE_CODES)[number];
+
+/** The name a `*.` host pattern stands for, with its leading dot; `undefined` for an exact one. */
+function wildcardSuffix(pattern: string): string | undefined {
+  return pattern.startsWith("*.") ? pattern.slice(1) : undefined;
+}
+
+/**
+ * True when a declared host pattern covers the pattern of a deletion rule: an exact rule host
+ * that it matches, or a wildcard rule that is the same wildcard or one below it.
+ */
+function hostCovers(declared: string, rule: string): boolean {
+  const ruleSuffix = wildcardSuffix(rule);
+  if (ruleSuffix === undefined) return matchesHostPattern(declared, rule);
+  const declaredSuffix = wildcardSuffix(declared);
+  return declaredSuffix !== undefined && ruleSuffix.endsWith(declaredSuffix);
+}
 
 /** A violated rule. */
 export interface PolicyIssue {
@@ -189,7 +211,22 @@ export function validatePolicy(
           declaration: id,
           message: `${id} applies in places where ${dependency}, which it depends on, does not`,
         });
+      } else if (!zonesWithin(declaration.zones, target.zones)) {
+        issues.push({
+          code: "dependency_zone",
+          declaration: id,
+          message: `${id} is active on paths where ${dependency}, which it depends on, is not`,
+        });
       }
+    }
+    for (const rule of declaration.deletion) {
+      if (rule.kind !== "host") continue;
+      if (declaration.hosts.some((host) => hostCovers(host, rule.pattern))) continue;
+      issues.push({
+        code: "deletion_host_not_declared",
+        declaration: id,
+        message: `${id} has a deletion rule for a host that its hosts do not list`,
+      });
     }
     for (const found of parseTemplate(declaration.text).issues) {
       issues.push({

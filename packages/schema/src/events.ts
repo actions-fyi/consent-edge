@@ -86,6 +86,31 @@ export const CarriedGrantSchema = v.strictObject({
   givenAt: TimestampSchema,
 });
 
+/**
+ * Valibot schema for what an identity merge says of the visitor's answer (protocol §7): the
+ * policy version the visitor answered last and what that answer covered.
+ */
+export const MergedAnswerSchema = v.pipe(
+  v.strictObject({
+    /** The policy version the visitor answered last, and its root hash. */
+    version,
+    policy: HashSchema,
+    /** When the visitor answered it last. */
+    at: TimestampSchema,
+    /** Every declaration the visitor was presented with for that version, sorted. */
+    presented: v.pipe(DeclarationIdListSchema, v.maxLength(MAX_DECLARATIONS_PER_EVENT)),
+    /**
+     * The declarations the visitor declined that the account takes over as declined, sorted:
+     * those the account has no standing answer for.
+     */
+    declined: v.pipe(DeclarationIdListSchema, v.maxLength(MAX_DECLARATIONS_PER_EVENT)),
+  }),
+  v.check(
+    (answer) => answer.declined.every((id) => answer.presented.includes(id)),
+    "A declined declaration was presented",
+  ),
+);
+
 const common = {
   v: v.literal(PROTOCOL_VERSION),
   app: AppSlugSchema,
@@ -104,6 +129,7 @@ const members = {
     policy: HashSchema,
     offered: limited(v.record(DeclarationIdSchema, OfferedBlockSchema)),
     granted: DeclarationIdListSchema,
+    presented: v.pipe(DeclarationIdListSchema, v.maxLength(MAX_DECLARATIONS_PER_EVENT)),
     proof: HashSchema,
   },
   withdrawn: {
@@ -118,6 +144,7 @@ const members = {
     ...common,
     from: DeviceSubjectSchema,
     carried: limited(v.record(DeclarationIdSchema, CarriedGrantSchema)),
+    answered: v.exactOptional(MergedAnswerSchema),
   },
   request_export: { ...common, request: RequestIdSchema, deadline: TimestampSchema },
   request_erasure: {
@@ -153,17 +180,28 @@ function typeRules(event: {
   subject: string;
   offered?: Record<string, unknown>;
   granted?: readonly string[];
+  presented?: readonly string[];
+  carried?: Record<string, unknown>;
+  answered?: { declined: readonly string[] } | undefined;
 }): boolean {
-  if (event.type === "merged") return subjectKind(event.subject) === "person";
+  if (event.type === "merged") {
+    const carried = event.carried ?? {};
+    return (
+      subjectKind(event.subject) === "person" &&
+      (event.answered?.declined ?? []).every((id) => !Object.hasOwn(carried, id))
+    );
+  }
   if (event.type !== "consent" || !event.offered) return true;
   const offered = event.offered;
+  const presented = event.presented ?? [];
   return (
-    Object.keys(offered).length > 0 &&
+    presented.length > 0 &&
+    Object.keys(offered).every((id) => presented.includes(id)) &&
     (event.granted ?? []).every((id) => Object.hasOwn(offered, id))
   );
 }
 const TYPE_RULES_MESSAGE =
-  "A consent offers at least one declaration and grants only offered ones; a merge is recorded for a person";
+  "A consent presents at least one declaration, presents what it offers and grants only offered ones; a merge is recorded for a person and does not decline what it carries";
 
 const id = { id: HashSchema };
 
@@ -176,12 +214,15 @@ const id = { id: HashSchema };
  *
  * - `consent` is one act on a consent page: the policy version the party saw (`version`, its
  *   root hash `policy`), every optional declaration the page offered with its revision and the
- *   hash of its text block (`offered`), the ones the party allowed (`granted`, sorted), and the
- *   hash of the proof of consent (`proof`). An offered declaration that is not granted is
- *   declined.
+ *   hash of its text block (`offered`), the ones the party allowed (`granted`, sorted), every
+ *   declaration the page presented, required ones included (`presented`, sorted, at least one,
+ *   and every offered one), and the hash of the proof of consent (`proof`). An offered
+ *   declaration that is not granted is declined. A page that presents only required
+ *   declarations offers none.
  * - `withdrawn` names the declarations withdrawn (sorted).
- * - `merged` links an anonymous visitor (`from`, a device) to the account in `subject` and names
- *   the grants carried over (`carried`).
+ * - `merged` links an anonymous visitor (`from`, a device) to the account in `subject`, names
+ *   the grants carried over (`carried`) and, when the visitor answered a policy version, that
+ *   answer (`answered`). A declaration is not both carried and declined.
  * - `request_export`, `request_erasure` name a `request` and its `deadline`; `request_erasure`
  *   optionally one `declaration`. `request_completed` names the `request`.
  * - `actor` is absent for device subjects; `actor` and `authority` appear only together.
