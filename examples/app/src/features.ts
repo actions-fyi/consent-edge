@@ -11,6 +11,7 @@ import {
   identify,
   label,
   open,
+  outbound,
   userConsentToFeature,
   type Features,
   type Labelled,
@@ -105,6 +106,34 @@ export class Recommender {
     return label(PRODUCTS.filter((product) => product.path !== path).map(({ name }) => name));
   }
 }
+
+/** Where the shop tells its mailer and the parcel service about a customer. */
+const RECIPIENTS = [
+  "https://mail.example.net/lists/order-updates",
+  "https://parcels.example.net/profiles",
+];
+
+/**
+ * Wrapper form. Tells the mailer and the parcel service whose orders to send updates about. The
+ * SDK keeps a holding for each of the two hosts. The reference is the customer number: it is
+ * what the recipient knows the record by, and what a deletion task names.
+ */
+export const sendUpdates = declaration("order-updates")(async (customer: string) => {
+  const answers: boolean[] = [];
+  for (const url of RECIPIENTS) {
+    const response = await outbound(
+      url,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ customer }),
+      },
+      { ref: customer },
+    );
+    answers.push(response.ok);
+  }
+  return { updates: answers.every(Boolean) };
+});
 
 /**
  * Wrapper form. The consent state of another customer, named by the shop's opaque ID: which

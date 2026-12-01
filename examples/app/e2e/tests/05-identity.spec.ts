@@ -6,7 +6,6 @@ import {
   feature,
   grantedAtCore,
   HOME,
-  ON_CONSENT_PAGE,
   ON_MERGE_PAGE,
   person,
   POLICY_PATH,
@@ -63,36 +62,50 @@ test.describe("signing in after an anonymous consent", () => {
     await expect(page).toHaveURL(HOME);
   });
 
-  test("only what was allowed is carried: the account is asked about the rest", async ({
+  test("what the visitor declined stays declined: an account without a record is not asked again", async ({
     page,
     context,
   }) => {
     await answerConsent(page, "Allow selected", ["preferences"]);
     const visitor = await visitorOf(context);
-    await eventOf(visitor, "consent");
+    const given = await eventOf(visitor, "consent");
     await signIn(page, "c-1003");
 
+    // The merge carries the grant, and the fact that the visitor answered this version of the
+    // policy: what was presented, and what of it was declined.
     const merged = await eventOf(person("c-1003"), "merged");
     expect(Object.keys(merged.carried)).toEqual(["preferences"]);
-    // Not having allowed something as a visitor is not a refusal of the account.
-    await expect(async () => {
-      await page.goto("/");
-      await expect(page).toHaveURL(ON_CONSENT_PAGE, { timeout: 1000 });
-    }).toPass({ timeout: 30_000 });
-    await page.getByLabel("Allow: Display preferences").check();
-    await page.getByLabel("Allow: Page statistics").check();
-    await readToTheEnd(page);
-    await page.getByRole("button", { name: "Allow selected", exact: true }).click();
-    await expect(page).toHaveURL(HOME);
-
-    // The account's own consent names the person as the one who acted.
-    const consent = await eventOf(person("c-1003"), "consent");
-    expect(consent).toMatchObject({
-      actor: person("c-1003"),
-      granted: ["analytics", "preferences"],
+    expect(merged.answered).toMatchObject({
+      version: given.version,
+      policy: given.policy,
+      presented: EVERYTHING,
+      declined: ["analytics", "loyalty", "recommendations"],
     });
-    await expect(feature(page, "statistics")).toHaveText("statistics: on");
-    await expect(feature(page, "loyalty")).toHaveText("loyalty: off");
+
+    // The account has answered that version now. Once the middleware knows of the merge, the
+    // home page shows the carried grant, and no page view after it is the consent page: not at
+    // once, and not after the middleware has read the account's state from core again.
+    await homeShows(page, async () => {
+      await expect(page).toHaveURL(HOME);
+      await expect(feature(page, "themes")).toHaveText("themes: on", { timeout: 1000 });
+    });
+    for (const pause of [0, 2500, 2500]) {
+      await page.waitForTimeout(pause);
+      await page.goto("/");
+      await expect(page).toHaveURL(HOME);
+      await expect(page.locator("#who")).toHaveText("Signed in as c-1003.");
+    }
+    await expect(feature(page, "statistics")).toHaveText("statistics: off");
+    expect((await page.request.post("/api/views", { data: { path: "/" } })).status()).toBe(403);
+
+    // At core the declined declarations read as declined for the account, not as never asked,
+    // and the account gave no consent of its own: the merge is its only record.
+    const { state, events } = await recordsOf(person("c-1003"));
+    expect(state.answered).toMatchObject({ version: given.version });
+    expect(state.grants["analytics"]).toMatchObject({ state: "declined" });
+    expect(state.grants["loyalty"]).toMatchObject({ state: "declined" });
+    expect(state.grants["preferences"]).toMatchObject({ state: "granted" });
+    expect(events.map((event) => event.type)).toEqual(["merged"]);
   });
 
   test("a withdrawal in the account against a grant on the device is a conflict: the user is asked", async ({
@@ -164,11 +177,17 @@ async function featuresOf(page: Page, user: string): Promise<Record<string, bool
 test.describe("the consent state of a customer, by the shop's opaque ID", () => {
   test("the app answers from its own copy of the records", async ({ page }) => {
     await answerConsent(page, "Only required");
-    // c-1003 allowed the statistics and the display preferences above. The app got the records
-    // from core in the background.
+    // c-1003 has the display preferences, carried by the merge above, and declined the rest.
+    // The app got the records from core in the background.
     await expect
       .poll(() => featuresOf(page, "c-1003"), { timeout: 30_000 })
-      .toEqual({ themes: true, statistics: true, suggestions: false, loyalty: false, team: false });
+      .toEqual({
+        themes: true,
+        statistics: false,
+        suggestions: false,
+        loyalty: false,
+        team: false,
+      });
     // c-1001 has everything a person can allow, carried by the merge. The wish list is an
     // organisation's, and c-1001 belongs to none.
     expect(await featuresOf(page, "c-1001")).toEqual({

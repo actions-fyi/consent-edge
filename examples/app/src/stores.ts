@@ -46,5 +46,15 @@ export const wishlist = table("DB", "team_wishlist", {
   },
 });
 
+/** The orders a customer placed in the account area. */
+export const orders = table("DB", "orders", {
+  subject: { column: "user_id", kind: "person" },
+  columns: {
+    user_id: text("orders", "not null"),
+    item: text("orders", "not null"),
+    placed_at: integer("orders", "not null"),
+  },
+});
+
 /** Every store, for the `stores` option. */
-export const stores = [sessions, pageViews, members, wishlist];
+export const stores = [sessions, pageViews, members, wishlist, orders];

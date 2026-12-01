@@ -1,6 +1,7 @@
 /**
- * The shop's one page, as HTML. The only personal data it holds is who is signed in: the
- * customer number of the session, which is data of the declaration `account`.
+ * The shop's pages, as HTML. The home page holds who is signed in: the customer number of the
+ * session, which is data of the declaration `account`. The account page also lists the
+ * customer's orders, data of `orders`.
  */
 import { SUGGESTIONS_SCRIPT, THEME_SCRIPT } from "./assets.ts";
 import { PRODUCTS } from "./features.ts";
@@ -36,6 +37,7 @@ function account(who: SignedIn | null): string {
   if (who) {
     const organisation = who.organisation === null ? "" : ` for <b>${escape(who.organisation)}</b>`;
     return `<p id="who">Signed in as <b>${escape(who.user)}</b>${organisation}.</p>
+<p><a href="/account">Your account</a></p>
 <form method="post" action="/session/end"><button>Sign out</button></form>`;
   }
   return `<p id="who">Not signed in.</p>
@@ -45,6 +47,44 @@ function account(who: SignedIn | null): string {
   <label><input type="checkbox" name="representative" value="yes"> I may decide for the organisation</label>
   <button>Sign in</button>
 </form>`;
+}
+
+/** What the account page shows. */
+export interface Account {
+  who: SignedIn | null;
+  /** The items the customer ordered: data of the declaration `orders`. */
+  orders: readonly string[];
+  /** The URL that opens the privacy portal for the customer (`portalUrl()`); `null` for nobody. */
+  portal: string | null;
+}
+
+/**
+ * The page of the account area, a zone of the site. It has no script: the orders are placed
+ * and the order updates switched on through the API under `/account/api`.
+ */
+export function accountPage({ who, orders, portal }: Account): string {
+  const body = who
+    ? `<p id="who">Account of <b>${escape(who.user)}</b>.</p>
+<h2>Your orders</h2>
+<ul id="orders">
+${orders.map((item) => `<li>${escape(item)}</li>`).join("\n")}
+</ul>
+${portal === null ? "" : `<p><a id="portal" href="${escape(portal)}" rel="noopener">Your privacy choices and requests</a></p>`}`
+    : `<p id="who">Not signed in. Sign in on the <a href="/">home page</a> to see your orders.</p>`;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your account</title>
+<style>${STYLE}</style>
+</head>
+<body>
+<h1>Your account</h1>
+${body}
+<p><a href="/">Back to the shop</a></p>
+</body>
+</html>`;
 }
 
 /**

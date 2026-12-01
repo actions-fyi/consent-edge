@@ -20,6 +20,8 @@ test.describe("the app's PRIVACY.md becomes the policy in force", () => {
       "account",
       "analytics",
       "loyalty",
+      "order-updates",
+      "orders",
       "preferences",
       "recommendations",
       "team",

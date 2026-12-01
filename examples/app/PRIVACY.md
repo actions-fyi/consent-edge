@@ -120,3 +120,42 @@ Members of an organisation share one wish list. An authorised representative dec
 the organisation.
 
 <!-- /consentedge:declaration -->
+
+<!-- consentedge:declaration
+id: orders
+revision: 1
+optional: false
+owner: person
+depends-on: account
+zones: /account/*
+data: orders.items = collect, store, use
+-->
+
+## Your orders
+
+In the account area we keep the orders you place and show them to you. The account area cannot
+be used without this. It does not concern the rest of the shop.
+
+<!-- /consentedge:declaration -->
+
+<!-- consentedge:declaration
+id: order-updates
+revision: 1
+optional: true
+owner: person
+category: functionality
+depends-on: account
+zones: /account/*
+data: orders.customer = use, share
+recipients: mailer, parcel-service
+hosts: mail.example.net, parcels.example.net
+deletion: host mail.example.net = manual "Remove the customer from the list for order updates at the mailer. The reference is the customer number."
+deletion: host parcels.example.net = user "Sign in at the parcel service and delete your delivery profile there." https://parcels.example.net/privacy
+-->
+
+## Order updates
+
+If you allow it in the account area, we tell our mailer and the parcel service your customer
+number, so that they can send you updates about your orders.
+
+<!-- /consentedge:declaration -->

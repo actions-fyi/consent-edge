@@ -1,7 +1,7 @@
 {
   "v": 0,
   "app": "example",
-  "graph": "sha256:156e99c020a6aed17514159005a6b790950e81ee330e7e5bde150b78b9088b56",
+  "graph": "sha256:0791141730ca2c5f5317abba15c53d910d120372cb4f3dbe1172124f3cf4bff4",
   "routes": [
     {
       "kind": "page",
@@ -33,6 +33,152 @@
         }
       ],
       "declarations": ["account"]
+    },
+    {
+      "kind": "page",
+      "method": "GET",
+      "path": "/account",
+      "inputs": [
+        {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/routes.ts#app.get(/account):select:d1:DB.orders(item)",
+          "source": "store",
+          "name": "d1:DB.orders",
+          "declarations": ["orders"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#signedIn:party:account",
+          "source": "cookies",
+          "name": "party",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account", "orders"]
+    },
+    {
+      "kind": "api",
+      "method": "GET",
+      "path": "/account/api/orders",
+      "inputs": [
+        {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/routes.ts#app.get(/account/api/orders):select:d1:DB.orders(item)",
+          "source": "store",
+          "name": "d1:DB.orders",
+          "declarations": ["orders"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#signedIn:party:account",
+          "source": "cookies",
+          "name": "party",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account", "orders"]
+    },
+    {
+      "kind": "api",
+      "method": "POST",
+      "path": "/account/api/orders",
+      "inputs": [
+        {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/routes.ts#app.post(/account/api/orders):body:orders",
+          "source": "body",
+          "declarations": ["orders"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#signedIn:party:account",
+          "source": "cookies",
+          "name": "party",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account", "orders"]
+    },
+    {
+      "kind": "api",
+      "method": "POST",
+      "path": "/account/api/updates",
+      "inputs": [
+        {
+          "id": "src/features.ts#sendUpdates:external",
+          "source": "external",
+          "declarations": ["order-updates"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "source": "store",
+          "name": "env:DB",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#cookieOf:identity:account:headers",
+          "source": "headers",
+          "declarations": ["account"]
+        },
+        {
+          "id": "src/session.ts#signedIn:party:account",
+          "source": "cookies",
+          "name": "party",
+          "declarations": ["account"]
+        }
+      ],
+      "declarations": ["account", "order-updates"]
     },
     {
       "kind": "api",

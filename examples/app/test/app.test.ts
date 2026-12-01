@@ -61,7 +61,14 @@ async function consentHeader(subject: string, entitled: string[]): Promise<strin
       iss: SITE,
       aud: build.app,
       sub: subject,
-      st: { subject, policyVersion: 1, consentVersion: 1, answered: null, grants: {} },
+      st: {
+        subject,
+        policyVersion: 1,
+        consentVersion: 1,
+        answered: null,
+        presented: [],
+        grants: {},
+      },
       jur: resolveJurisdiction({ country: "DE" }),
       ent: ["account", ...entitled].toSorted(),
       gpc: false,
@@ -87,6 +94,8 @@ test("the app serves its PRIVACY.md and its route map to the middleware", async 
     "recommendations",
     "loyalty",
     "team",
+    "orders",
+    "order-updates",
   ]);
 
   const map = v.parse(RouteMapSchema, await (await call(APP_WELL_KNOWN.routeMap)).json());
@@ -103,6 +112,17 @@ test("the app serves its PRIVACY.md and its route map to the middleware", async 
   ]);
   // A handler that reads no input but writes under a declaration belongs to it.
   expect(route("POST", "/api/loyalty")?.declarations).toEqual(["account", "loyalty"]);
+
+  // The account area is a zone: its declarations are on its routes and on no other.
+  expect(route("GET", "/account")).toMatchObject({
+    kind: "page",
+    declarations: ["account", "orders"],
+  });
+  expect(route("POST", "/account/api/updates")?.declarations).toEqual(["account", "order-updates"]);
+  const zoned = map.routes.filter((entry) =>
+    entry.declarations.some((id) => id === "orders" || id === "order-updates"),
+  );
+  expect(zoned.every((entry) => entry.path.startsWith("/account"))).toBe(true);
 
   expect(await (await call(APP_WELL_KNOWN.identity)).json()).toEqual({ assertion: null });
 });
@@ -232,4 +252,84 @@ test("a member acts for the organisation without authority; a representative wit
   expect(
     await signIn({ user: "c-2002", organisation: "o-77", representative: "yes" }),
   ).toMatchObject({ sbj: "org:example/o-77", auth: ["consent.manage"] });
+});
+
+test("the account area keeps orders, and a holding for each recipient of the order updates", async () => {
+  const customer = "person:example/c-4001";
+  const signedIn = await call("/session", {
+    method: "POST",
+    body: new URLSearchParams({ user: "c-4001", organisation: "" }),
+    entitled: [],
+  });
+  const cookie = (signedIn.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  const json = { "content-type": "application/json", cookie };
+
+  // `orders` is required for the account area. The middleware lists it as entitled once it
+  // was presented; before that the app refuses as the middleware would.
+  const early = await call("/account/api/orders", {
+    method: "POST",
+    body: JSON.stringify({ item: "Teapot" }),
+    headers: json,
+    entitled: [],
+    subject: customer,
+  });
+  expect(early.status).toBe(403);
+  expect(await early.json()).toMatchObject({ declarations: ["orders"] });
+
+  const ordered = await call("/account/api/orders", {
+    method: "POST",
+    body: JSON.stringify({ item: "Teapot" }),
+    headers: json,
+    entitled: ["orders"],
+    subject: customer,
+  });
+  expect(await ordered.json()).toEqual({ ordered: true });
+  const page = await call("/account", {
+    headers: { cookie },
+    entitled: ["orders"],
+    subject: customer,
+  });
+  expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(await page.text()).toContain("<li>Teapot</li>");
+  expect(processed(page)).toEqual(["account", "orders"]);
+
+  // The order updates need consent. With it the customer number goes to the two recipients,
+  // and the app keeps where it went: the host and the reference, never the value sent.
+  const refused = await call("/account/api/updates", {
+    method: "POST",
+    headers: json,
+    entitled: ["orders"],
+    subject: customer,
+  });
+  expect(refused.status).toBe(403);
+  const sent = await call("/account/api/updates", {
+    method: "POST",
+    headers: json,
+    entitled: ["order-updates", "orders"],
+    subject: customer,
+  });
+  expect(await sent.json()).toEqual({ updates: true });
+  const { results } = await env.DB.prepare(
+    "SELECT declaration, target_kind, target_name, ref FROM consentedge_holdings WHERE subject = ? ORDER BY declaration, target_name",
+  )
+    .bind(customer)
+    .all();
+  expect(results).toContainEqual({
+    declaration: "order-updates",
+    target_kind: "host",
+    target_name: "mail.example.net",
+    ref: "c-4001",
+  });
+  expect(results).toContainEqual({
+    declaration: "order-updates",
+    target_kind: "host",
+    target_name: "parcels.example.net",
+    ref: "c-4001",
+  });
+  expect(results).toContainEqual({
+    declaration: "orders",
+    target_kind: "store",
+    target_name: "d1:DB.orders",
+    ref: "c-4001",
+  });
 });

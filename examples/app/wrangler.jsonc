@@ -26,7 +26,8 @@
     "required": ["SIGNING_KEY"],
   },
   "triggers": {
-    // The SDK's background work: outbox, sync with core, deletions, requests, retention.
+    // The SDK's background work: what core has not taken yet (records, deletion tasks), sync
+    // with core, deletions, requests, retention, and the report of how many records wait.
     "crons": ["*/5 * * * *"],
   },
   "d1_databases": [

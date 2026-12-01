@@ -26,6 +26,11 @@ const returning = (path: string): string => `${SITE_ORIGIN}${path}?${RETURN_PARA
 export const ON_CONSENT_PAGE = returning(CONSENT_PATH);
 export const ON_MERGE_PAGE = returning(MERGE_PATH);
 
+/** The account area of the shop: a zone with declarations of its own. */
+export const ACCOUNT = `${SITE_ORIGIN}/account`;
+/** The consent page a party gets on entering the account area. */
+export const ON_ZONE_CONSENT_PAGE = `${SITE_ORIGIN}${CONSENT_PATH}?${RETURN_PARAMETER}=%2Faccount`;
+
 /** The three buttons of the consent page, by their text. */
 export type ConsentButton = "Allow all" | "Only required" | "Allow selected";
 
@@ -63,6 +68,25 @@ export async function answerConsent(
   await readToTheEnd(page);
   await page.getByRole("button", { name: button, exact: true }).click();
   await expect(page).toHaveURL(HOME);
+}
+
+/**
+ * Enters the account area as a party that has not answered for it, ticks the named boxes and
+ * presses a button of the zone's consent page. Ends on the account page.
+ */
+export async function answerZoneConsent(
+  page: Page,
+  button: ConsentButton,
+  ticked: string[] = [],
+): Promise<void> {
+  await expect(async () => {
+    await page.goto("/account");
+    await expect(page).toHaveURL(ON_ZONE_CONSENT_PAGE, { timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+  for (const id of ticked) await page.locator(`input[name="declaration"][value="${id}"]`).check();
+  await readToTheEnd(page);
+  await page.getByRole("button", { name: button, exact: true }).click();
+  await expect(page).toHaveURL(ACCOUNT);
 }
 
 /** The names of the browser's cookies for the site, without the middleware's own. */

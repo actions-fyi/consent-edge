@@ -8,6 +8,7 @@
         "account.customer_number": ["collect", "store", "use"],
         "account.organisation": ["collect", "store", "use"]
       },
+      "deletion": [],
       "dependsOn": [],
       "hosts": [],
       "id": "account",
@@ -18,7 +19,8 @@
       "retention": "P2Y",
       "revision": 1,
       "scripts": [],
-      "storage": []
+      "storage": [],
+      "zones": []
     },
     {
       "block": "sha256:5a3b9e8adc1b0879504583d96dec80d25c81ec7673e8f6e88af873d32c58f04f",
@@ -27,6 +29,7 @@
       "data": {
         "usage.page_views": ["collect", "store", "use"]
       },
+      "deletion": [],
       "dependsOn": [],
       "hosts": ["stats.example.net"],
       "id": "analytics",
@@ -37,7 +40,8 @@
       "retention": "P90D",
       "revision": 1,
       "scripts": ["/assets/stats.js"],
-      "storage": ["stats.*"]
+      "storage": ["stats.*"],
+      "zones": []
     },
     {
       "block": "sha256:4283ae8b6ef1b975bd0b5d7d4468e7278543f6fef1e97e8b8f9e845a6233aa65",
@@ -46,6 +50,7 @@
       "data": {
         "loyalty.member_since": ["collect", "store", "use"]
       },
+      "deletion": [],
       "dependsOn": ["account"],
       "hosts": [],
       "id": "loyalty",
@@ -55,7 +60,62 @@
       "recipients": [],
       "revision": 1,
       "scripts": [],
-      "storage": []
+      "storage": [],
+      "zones": []
+    },
+    {
+      "block": "sha256:4a199b6216a7c901c2824fdffdbbfd26588c388cc60a3ae76700433000dc358c",
+      "category": "functionality",
+      "cookies": [],
+      "data": {
+        "orders.customer": ["share", "use"]
+      },
+      "deletion": [
+        {
+          "how": "manual",
+          "kind": "host",
+          "pattern": "mail.example.net",
+          "text": "Remove the customer from the list for order updates at the mailer. The reference is the customer number."
+        },
+        {
+          "how": "user",
+          "kind": "host",
+          "link": "https://parcels.example.net/privacy",
+          "pattern": "parcels.example.net",
+          "text": "Sign in at the parcel service and delete your delivery profile there."
+        }
+      ],
+      "dependsOn": ["account"],
+      "hosts": ["mail.example.net", "parcels.example.net"],
+      "id": "order-updates",
+      "jurisdiction": [],
+      "optional": true,
+      "owner": "person",
+      "recipients": ["mailer", "parcel-service"],
+      "revision": 1,
+      "scripts": [],
+      "storage": [],
+      "zones": ["/account/*"]
+    },
+    {
+      "block": "sha256:bdb489ebb773295f3e100d09c07cafde157aa3fd3a24d167e86f0be867d76f8b",
+      "category": "necessary",
+      "cookies": [],
+      "data": {
+        "orders.items": ["collect", "store", "use"]
+      },
+      "deletion": [],
+      "dependsOn": ["account"],
+      "hosts": [],
+      "id": "orders",
+      "jurisdiction": [],
+      "optional": false,
+      "owner": "person",
+      "recipients": [],
+      "revision": 1,
+      "scripts": [],
+      "storage": [],
+      "zones": ["/account/*"]
     },
     {
       "block": "sha256:bbd1f791be8940d4c7c35e110617fd94206a99eae6ea3fc6fd2cf15a86f0a5d1",
@@ -64,6 +124,7 @@
       "data": {
         "preferences.theme": ["collect", "use"]
       },
+      "deletion": [],
       "dependsOn": [],
       "hosts": [],
       "id": "preferences",
@@ -73,7 +134,8 @@
       "recipients": [],
       "revision": 1,
       "scripts": [],
-      "storage": ["prefs.*"]
+      "storage": ["prefs.*"],
+      "zones": []
     },
     {
       "block": "sha256:bd550b08d9638fc92ff2c8f1b8036880fa5d73161bc7007d7ac6f17eb7b81fa7",
@@ -82,6 +144,7 @@
       "data": {
         "usage.page_views": ["use"]
       },
+      "deletion": [],
       "dependsOn": ["analytics"],
       "hosts": [],
       "id": "recommendations",
@@ -91,7 +154,8 @@
       "recipients": [],
       "revision": 1,
       "scripts": [],
-      "storage": []
+      "storage": [],
+      "zones": []
     },
     {
       "block": "sha256:02a6a3fdcacea73ed4c843ad20195dbdcd9cd9e5e4aafd9e42e6672379ffe9b9",
@@ -100,6 +164,7 @@
       "data": {
         "team.wishlist": ["collect", "store", "use"]
       },
+      "deletion": [],
       "dependsOn": [],
       "hosts": [],
       "id": "team",
@@ -109,7 +174,8 @@
       "recipients": [],
       "revision": 1,
       "scripts": [],
-      "storage": []
+      "storage": [],
+      "zones": []
     }
   ],
   "graph": {
@@ -152,6 +218,30 @@
         "to": "src/routes.ts#app.post(/session):field:user_id"
       },
       {
+        "from": "src/features.ts#sendUpdates:external",
+        "to": "src/features.ts#sendUpdates:step:order-updates"
+      },
+      {
+        "from": "src/features.ts#sendUpdates:step:order-updates",
+        "to": "src/features.ts#sendUpdates:outbound"
+      },
+      {
+        "from": "src/features.ts#sendUpdates:step:order-updates",
+        "to": "src/routes.ts#app.post(/account/api/updates):respond"
+      },
+      {
+        "from": "src/routes.ts#app.get(/account):select:d1:DB.orders(item)",
+        "to": "src/routes.ts#showAccount:step:orders"
+      },
+      {
+        "from": "src/routes.ts#app.get(/account/api/orders):combine",
+        "to": "src/routes.ts#app.get(/account/api/orders):respond"
+      },
+      {
+        "from": "src/routes.ts#app.get(/account/api/orders):select:d1:DB.orders(item)",
+        "to": "src/routes.ts#app.get(/account/api/orders):combine"
+      },
+      {
         "from": "src/routes.ts#app.get(/api/preferences):combine",
         "to": "src/routes.ts#app.get(/api/preferences):respond"
       },
@@ -174,6 +264,14 @@
       {
         "from": "src/routes.ts#app.get(/api/users/:id/features):params:id:account",
         "to": "src/features.ts#featuresOfUser:step:account"
+      },
+      {
+        "from": "src/routes.ts#app.post(/account/api/orders):body:orders",
+        "to": "src/routes.ts#app.post(/account/api/orders):field:item"
+      },
+      {
+        "from": "src/routes.ts#app.post(/account/api/orders):field:item",
+        "to": "src/routes.ts#app.post(/account/api/orders):insert:d1:DB.orders.item"
       },
       {
         "from": "src/routes.ts#app.post(/api/team/wishlist):body:team",
@@ -222,6 +320,10 @@
       {
         "from": "src/routes.ts#app.post(/session):field:user_id",
         "to": "src/routes.ts#app.post(/session):insert:d1:DB.sessions.user_id"
+      },
+      {
+        "from": "src/routes.ts#showAccount:step:orders",
+        "to": "src/routes.ts#app.get(/account):respond"
       }
     ],
     "entries": [
@@ -235,6 +337,61 @@
         "kind": "page",
         "method": "GET",
         "path": "/",
+        "runs": []
+      },
+      {
+        "inputs": [
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/routes.ts#app.get(/account):select:d1:DB.orders(item)",
+          "src/session.ts#cookieOf:identity:account:headers",
+          "src/session.ts#signedIn:party:account"
+        ],
+        "kind": "page",
+        "method": "GET",
+        "path": "/account",
+        "runs": []
+      },
+      {
+        "inputs": [
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/routes.ts#app.get(/account/api/orders):select:d1:DB.orders(item)",
+          "src/session.ts#cookieOf:identity:account:headers",
+          "src/session.ts#signedIn:party:account"
+        ],
+        "kind": "api",
+        "method": "GET",
+        "path": "/account/api/orders",
+        "runs": []
+      },
+      {
+        "inputs": [
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/routes.ts#app.post(/account/api/orders):body:orders",
+          "src/session.ts#cookieOf:identity:account:headers",
+          "src/session.ts#signedIn:party:account"
+        ],
+        "kind": "api",
+        "method": "POST",
+        "path": "/account/api/orders",
+        "runs": [
+          "src/routes.ts#app.post(/account/api/orders):insert:d1:DB.orders.placed_at",
+          "src/routes.ts#app.post(/account/api/orders):insert:d1:DB.orders.user_id"
+        ]
+      },
+      {
+        "inputs": [
+          "src/features.ts#sendUpdates:external",
+          "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
+          "src/index.ts#withConsentedge().session:identity:account:store:env:DB",
+          "src/session.ts#cookieOf:identity:account:headers",
+          "src/session.ts#signedIn:party:account"
+        ],
+        "kind": "api",
+        "method": "POST",
+        "path": "/account/api/updates",
         "runs": []
       },
       {
@@ -417,6 +574,27 @@
         "labels": ["account"]
       },
       {
+        "at": "src/features.ts#sendUpdates",
+        "id": "src/features.ts#sendUpdates:external",
+        "kind": "input",
+        "labels": ["order-updates"],
+        "sdk": true,
+        "source": "external"
+      },
+      {
+        "at": "src/features.ts#sendUpdates",
+        "id": "src/features.ts#sendUpdates:outbound",
+        "kind": "output",
+        "labels": ["order-updates"],
+        "sink": "host"
+      },
+      {
+        "at": "src/features.ts#sendUpdates",
+        "id": "src/features.ts#sendUpdates:step:order-updates",
+        "kind": "step",
+        "labels": ["order-updates"]
+      },
+      {
         "at": "src/index.ts#withConsentedge().organisationOf",
         "id": "src/index.ts#withConsentedge().organisationOf:identity:account:store:env:DB",
         "kind": "input",
@@ -431,6 +609,44 @@
         "kind": "input",
         "labels": ["account"],
         "name": "env:DB",
+        "sdk": true,
+        "source": "store"
+      },
+      {
+        "at": "src/routes.ts#app.get(/account)",
+        "id": "src/routes.ts#app.get(/account):respond",
+        "kind": "output",
+        "labels": ["orders"],
+        "sink": "response"
+      },
+      {
+        "at": "src/routes.ts#app.get(/account)",
+        "id": "src/routes.ts#app.get(/account):select:d1:DB.orders(item)",
+        "kind": "input",
+        "labels": ["orders"],
+        "name": "d1:DB.orders",
+        "sdk": true,
+        "source": "store"
+      },
+      {
+        "at": "src/routes.ts#app.get(/account/api/orders)",
+        "id": "src/routes.ts#app.get(/account/api/orders):combine",
+        "kind": "step",
+        "labels": ["orders"]
+      },
+      {
+        "at": "src/routes.ts#app.get(/account/api/orders)",
+        "id": "src/routes.ts#app.get(/account/api/orders):respond",
+        "kind": "output",
+        "labels": ["orders"],
+        "sink": "response"
+      },
+      {
+        "at": "src/routes.ts#app.get(/account/api/orders)",
+        "id": "src/routes.ts#app.get(/account/api/orders):select:d1:DB.orders(item)",
+        "kind": "input",
+        "labels": ["orders"],
+        "name": "d1:DB.orders",
         "sdk": true,
         "source": "store"
       },
@@ -508,6 +724,51 @@
         "id": "src/routes.ts#app.get(/api/users/:id/features):respond",
         "kind": "output",
         "labels": ["account"],
+        "sink": "response"
+      },
+      {
+        "at": "src/routes.ts#app.post(/account/api/orders)",
+        "id": "src/routes.ts#app.post(/account/api/orders):body:orders",
+        "kind": "input",
+        "labels": ["orders"],
+        "sdk": true,
+        "source": "body"
+      },
+      {
+        "at": "src/routes.ts#app.post(/account/api/orders)",
+        "id": "src/routes.ts#app.post(/account/api/orders):field:item",
+        "kind": "step",
+        "labels": ["orders"]
+      },
+      {
+        "at": "src/routes.ts#app.post(/account/api/orders)",
+        "id": "src/routes.ts#app.post(/account/api/orders):insert:d1:DB.orders.item",
+        "kind": "output",
+        "labels": ["orders"],
+        "sink": "store",
+        "target": "d1:DB.orders"
+      },
+      {
+        "at": "src/routes.ts#app.post(/account/api/orders)",
+        "id": "src/routes.ts#app.post(/account/api/orders):insert:d1:DB.orders.placed_at",
+        "kind": "output",
+        "labels": ["orders"],
+        "sink": "store",
+        "target": "d1:DB.orders"
+      },
+      {
+        "at": "src/routes.ts#app.post(/account/api/orders)",
+        "id": "src/routes.ts#app.post(/account/api/orders):insert:d1:DB.orders.user_id",
+        "kind": "output",
+        "labels": ["orders"],
+        "sink": "store",
+        "target": "d1:DB.orders"
+      },
+      {
+        "at": "src/routes.ts#app.post(/account/api/updates)",
+        "id": "src/routes.ts#app.post(/account/api/updates):respond",
+        "kind": "output",
+        "labels": ["order-updates"],
         "sink": "response"
       },
       {
@@ -687,6 +948,12 @@
         "labels": ["account"],
         "sink": "store",
         "target": "d1:DB.sessions"
+      },
+      {
+        "at": "src/routes.ts#showAccount",
+        "id": "src/routes.ts#showAccount:step:orders",
+        "kind": "step",
+        "labels": ["orders"]
       },
       {
         "at": "src/session.ts#cookieOf",

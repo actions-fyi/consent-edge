@@ -22,6 +22,9 @@ export default withConsentedge<Env>(
     organisationOf: (user) => organisationOf(env.DB, user),
     features,
     stores,
+    // The mailer and the parcel service of the example do not exist. Requests to them end
+    // here; a real app leaves this option out.
+    outboundFetch: () => Promise.resolve(new Response(null, { status: 202 })),
     // The middleware's public keys, when the Worker cannot read them from its own site.
     ...(env.GATE_KEYS ? { gateKeys: env.GATE_KEYS } : {}),
   }),

@@ -7,15 +7,19 @@ import { problem, PROBLEM_CONTENT_TYPE } from "@consentedge/schema";
 import {
   combine,
   consentToFeature,
+  declaration,
   field,
   identify,
   isRefused,
+  open,
+  portalUrl,
   readBody,
   readCookie,
   readParam,
   readQuery,
   respond,
   respondRefused,
+  type Labelled,
 } from "@consentedge/sdk";
 import { Hono } from "hono";
 import * as v from "valibot";
@@ -28,11 +32,12 @@ import {
   newSession,
   Recommender,
   SignInSchema,
+  sendUpdates,
   ViewSchema,
 } from "./features.ts";
-import { homePage } from "./pages.ts";
-import { sessionCookie, sessionEndCookie, signedIn } from "./session.ts";
-import { members, pageViews, sessions, wishlist } from "./stores.ts";
+import { accountPage, homePage } from "./pages.ts";
+import { sessionCookie, sessionEndCookie, signedIn, type SignedIn } from "./session.ts";
+import { members, orders, pageViews, sessions, wishlist } from "./stores.ts";
 
 export const app = new Hono();
 
@@ -43,6 +48,12 @@ app.onError((error) => {
 });
 
 const recommender = new Recommender();
+
+/** Wrapper form. The account page with the customer's orders, built inside the code of `orders`. */
+const showAccount = declaration("orders")(
+  (who: SignedIn, placed: Labelled<{ item: string }, "orders">[], portal: string) =>
+    accountPage({ who, orders: placed.map((order) => open(order).item), portal }),
+);
 
 const ItemSchema = v.object({ item: v.pipe(v.string(), v.minLength(1), v.maxLength(100)) });
 
@@ -176,6 +187,47 @@ app.get("/api/team/wishlist", async () => {
   const who = signedIn();
   if (!who?.organisation) return signInRequired();
   return respond(combine(await wishlist.select(["item"], { org_id: who.organisation })));
+});
+
+// The account area: a zone of the site. `orders` is required for using it and `order-updates`
+// is optional; both are active under /account only (`zones` in PRIVACY.md). The middleware asks
+// for them when the party enters the zone, not on the rest of the shop.
+app.get("/account", async (c) => {
+  const who = signedIn();
+  if (!who) return c.html(accountPage({ who: null, orders: [], portal: null }));
+  const placed = await orders.select(["item"], { user_id: who.user }, { orderBy: "placed_at" });
+  // The link opens core's privacy portal for this customer, without a second sign-in.
+  const page = await showAccount(who, placed, await portalUrl());
+  if (isRefused(page)) return respondRefused(page);
+  return respond(page, { headers: { "content-type": "text/html; charset=utf-8" } });
+});
+
+app.get("/account/api/orders", async () => {
+  const who = signedIn();
+  if (!who) return signInRequired();
+  return respond(combine(await orders.select(["item"], { user_id: who.user })));
+});
+
+app.post("/account/api/orders", async () => {
+  const body = await readBody("orders", ItemSchema);
+  const who = signedIn();
+  if (!who) return signInRequired();
+  const written = await orders.insert({
+    user_id: who.user,
+    item: field(body, "item"),
+    placed_at: Date.now(),
+  });
+  if (isRefused(written)) return respondRefused(written);
+  return respond({ ordered: true });
+});
+
+// Order updates: the customer number goes to the mailer and the parcel service.
+app.post("/account/api/updates", async () => {
+  const who = signedIn();
+  if (!who) return signInRequired();
+  const sent = await sendUpdates(who.user);
+  if (isRefused(sent)) return respondRefused(sent);
+  return respond(sent);
 });
 
 // The consent state of a customer, named by the shop's opaque ID. For the shop's back office:

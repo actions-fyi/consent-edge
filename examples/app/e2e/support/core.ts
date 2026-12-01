@@ -8,9 +8,12 @@ import type {
   DriftReport,
   Finding,
   PolicyVersion,
+  StoredDeletionTask,
   StoredEvent,
+  WaitingReport,
 } from "@consentedge/schema";
 import { APP_ORIGIN, CORE_ORIGIN, IDP_ORIGIN, SITE_ORIGIN } from "./ports.ts";
+import { SWITCH_PATH, type CoreMode } from "./switch.ts";
 
 /** The app's slug: the `app` of its PRIVACY.md. */
 export const APP = "example";
@@ -56,6 +59,13 @@ export async function admin<T = unknown>(
   return json<T>(response);
 }
 
+/** How the app is registered: its key set, its endpoints and the site its middleware is on. */
+const REGISTRATION = {
+  jwksUrl: `${APP_ORIGIN}/.well-known/jwks.json`,
+  baseUrl: `${APP_ORIGIN}/consentedge`,
+  gateOrigin: SITE_ORIGIN,
+};
+
 /**
  * What a deployer does once: names the privacy contact and the template variable values, and
  * registers the app with its key set, its endpoints and the site its middleware stands on.
@@ -65,14 +75,66 @@ export async function setUpCore(): Promise<void> {
     method: "PUT",
     body: { privacyContact: PRIVACY_CONTACT, variables: VARIABLES },
   });
-  await admin(`/apps/${APP}`, {
-    method: "PUT",
-    body: {
-      jwksUrl: `${APP_ORIGIN}/.well-known/jwks.json`,
-      baseUrl: `${APP_ORIGIN}/consentedge`,
-      gateOrigin: SITE_ORIGIN,
-    },
-  });
+  await admin(`/apps/${APP}`, { method: "PUT", body: REGISTRATION });
+}
+
+/** The two periods of a site (protocol §7), as ISO 8601 durations. */
+export interface Periods {
+  validity: string;
+  askAgainLead: string;
+}
+
+/** What a site has when nobody set anything: twelve months, and asking again 90 days before. */
+export const DEFAULT_PERIODS: Periods = { validity: "P1Y", askAgainLead: "P90D" };
+
+/** An administrator sets the two periods of the site, as on the site's form in the dashboard. */
+export async function setPeriods(periods: Periods): Promise<void> {
+  await admin(`/apps/${APP}`, { method: "PUT", body: { ...REGISTRATION, ...periods } });
+}
+
+/**
+ * Cuts or restores the line to core (see switch.ts). While it is `down`, nothing here that
+ * asks core works either.
+ */
+export async function setCore(mode: CoreMode): Promise<void> {
+  const response = await fetch(`${CORE_ORIGIN}${SWITCH_PATH}?mode=${mode}`, { method: "POST" });
+  if (!response.ok) throw new Error(`The line to core could not be set to ${mode}`);
+}
+
+/** The deletion tasks core holds for a party of the app, oldest first. */
+export async function tasksOf(subject: string): Promise<StoredDeletionTask[]> {
+  const answer = await admin<{ tasks: StoredDeletionTask[] }>(
+    `/deletion-tasks?app=${APP}&subject=${encodeURIComponent(subject)}`,
+  );
+  return answer.tasks;
+}
+
+/** A data-subject request as the admin API lists it. */
+export interface RequestRecord {
+  id: string;
+  kind: string;
+  /** What core says of the request. An erasure is `completed` only when its tasks are done. */
+  status: string;
+  /** What the app last reported; `null` before its first report. */
+  reportedStatus: string | null;
+  /** The deletion tasks of the request that core holds, and how many of them are open. */
+  tasks: { total: number; open: number };
+}
+
+/** The requests of a party of the app. */
+export async function requestsOf(subject: string): Promise<RequestRecord[]> {
+  const answer = await admin<{ requests: RequestRecord[] }>(
+    `/requests?app=${APP}&subject=${encodeURIComponent(subject)}`,
+  );
+  return answer.requests;
+}
+
+/** What the middleware of the site last told core about records that wait (protocol §11). */
+export async function waitingAtGate(): Promise<WaitingReport | undefined> {
+  const answer = await admin<{ reports: (WaitingReport & { app: string; source: string })[] }>(
+    "/waiting",
+  );
+  return answer.reports.find((report) => report.app === APP && report.source === "gate");
 }
 
 /** The app's policy versions, newest first. */
