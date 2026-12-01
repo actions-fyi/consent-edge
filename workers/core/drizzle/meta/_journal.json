@@ -36,6 +36,13 @@
       "when": 1796005499211,
       "tag": "0004_remove_old_model",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796127309771,
+      "tag": "0005_section15",
+      "breakpoints": true
     }
   ]
 }

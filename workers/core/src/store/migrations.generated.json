@@ -94,5 +94,22 @@
       "ALTER TABLE `events` DROP COLUMN `document`;",
       "ALTER TABLE `requests` DROP COLUMN `purpose`;"
     ]
+  },
+  {
+    "tag": "0005_section15",
+    "when": 1796127309771,
+    "hash": "a65bdf6ecc36f573d69c3a86904b882c0a70aee8b01b44d8878acc2adccffab9",
+    "statements": [
+      "CREATE TABLE `deletion_tasks` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`app` text NOT NULL,\n\t`subject` text NOT NULL,\n\t`declaration` text NOT NULL,\n\t`request` text,\n\t`task` text NOT NULL,\n\t`status` text NOT NULL,\n\t`created_at` text NOT NULL,\n\t`received_at` text NOT NULL,\n\t`done_at` text,\n\t`done_by` text\n);",
+      "CREATE INDEX `deletion_tasks_app` ON `deletion_tasks` (`app`,`created_at`,`id`);",
+      "CREATE INDEX `deletion_tasks_status` ON `deletion_tasks` (`status`,`created_at`);",
+      "CREATE INDEX `deletion_tasks_request` ON `deletion_tasks` (`request`);",
+      "CREATE TABLE `waiting_messages` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`kind` text NOT NULL,\n\t`app` text,\n\t`body` text NOT NULL,\n\t`since` text NOT NULL,\n\t`attempts` integer NOT NULL,\n\t`next_try_at` text NOT NULL\n);",
+      "CREATE INDEX `waiting_messages_next` ON `waiting_messages` (`next_try_at`,`since`);",
+      "CREATE TABLE `waiting_reports` (\n\t`app` text NOT NULL,\n\t`source` text NOT NULL,\n\t`waiting` integer NOT NULL,\n\t`since` text,\n\t`reported_at` text NOT NULL,\n\t`received_at` text NOT NULL,\n\tPRIMARY KEY(`app`, `source`)\n);",
+      "ALTER TABLE `apps` ADD `ask_again_lead` text DEFAULT 'P90D' NOT NULL;",
+      "ALTER TABLE `requests` ADD `reported_status` text;",
+      "ALTER TABLE `requests` ADD `expected_tasks` integer;"
+    ]
   }
 ]

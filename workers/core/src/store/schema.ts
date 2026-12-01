@@ -27,6 +27,8 @@ export const apps = sqliteTable("apps", {
   gateOrigin: text("gate_origin"),
   /** How long a consent lasts on the site: an ISO 8601 duration (protocol §7, "Validity"). */
   validity: text("validity").notNull().default("P1Y"),
+  /** How long before the expiry the party is asked again: an ISO 8601 duration (protocol §7). */
+  askAgainLead: text("ask_again_lead").notNull().default("P90D"),
   /** `report-only` or `enforce`: the mode of the site's Content-Security-Policy (protocol §12). */
   cspMode: text("csp_mode").notNull().default("report-only"),
   /** JSON array of the IDs of the regional rules chosen for the site; null means all shipped. */
@@ -129,6 +131,10 @@ export const requests = sqliteTable(
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
     completedAt: text("completed_at"),
+    /** The status the app last reported for the request; null until it reported one. */
+    reportedStatus: text("reported_status"),
+    /** For an erasure: the number of deletion tasks the app says it made (protocol §7). */
+    expectedTasks: integer("expected_tasks"),
   },
   (table) => [
     index("requests_app_subject").on(table.app, table.subject),
@@ -335,4 +341,84 @@ export const cspViolations = sqliteTable(
     lastSeenAt: text("last_seen_at").notNull(),
   },
   (table) => [index("csp_violations_app").on(table.app, table.lastSeenAt)],
+);
+
+/**
+ * Deletion tasks: holdings whose deletion is a manual step for the privacy contact (protocol §7,
+ * "Holdings and deletion"). A row names a party and a reference to find the data, never the data.
+ */
+export const deletionTasks = sqliteTable(
+  "deletion_tasks",
+  {
+    /** The task's ID: the hash of `task` (`deletionTaskId`). */
+    id: text("id").primaryKey(),
+    app: text("app").notNull(),
+    subject: text("subject").notNull(),
+    declaration: text("declaration").notNull(),
+    /** The erasure request the task belongs to; null for a withdrawal. */
+    request: text("request"),
+    /** The task as the app sent it, as JSON. */
+    task: text("task").notNull(),
+    /** `open` or `done`. */
+    status: text("status").notNull(),
+    /** When the app made the task. */
+    createdAt: text("created_at").notNull(),
+    /** When core stored it. */
+    receivedAt: text("received_at").notNull(),
+    doneAt: text("done_at"),
+    /** Identity of who marked it done, as the admin sign-in asserted it. */
+    doneBy: text("done_by"),
+  },
+  (table) => [
+    index("deletion_tasks_app").on(table.app, table.createdAt, table.id),
+    index("deletion_tasks_status").on(table.status, table.createdAt),
+    index("deletion_tasks_request").on(table.request),
+  ],
+);
+
+/**
+ * Queue messages core could not deliver: taken from the dead-letter queue and kept here until
+ * the scheduled run has delivered them (protocol §11, "Waiting records"). Nothing is lost in a
+ * dead-letter queue.
+ */
+export const waitingMessages = sqliteTable(
+  "waiting_messages",
+  {
+    /** The ID of the queue message, so that a message delivered twice is kept once. */
+    id: text("id").primaryKey(),
+    /** The kind of the message: `webhook`, `gate.poke`, `request.dispatch` or `notify`. */
+    kind: text("kind").notNull(),
+    /** The app the message is for; null when it names none. */
+    app: text("app"),
+    /** The message as it travelled on the queue, as JSON. */
+    body: text("body").notNull(),
+    /** Since when it waits: when the message was first sent to the queue. */
+    since: text("since").notNull(),
+    /** How often the scheduled run tried it. */
+    attempts: integer("attempts").notNull(),
+    /** Not before this moment the scheduled run tries it again. */
+    nextTryAt: text("next_try_at").notNull(),
+  },
+  (table) => [index("waiting_messages_next").on(table.nextTryAt, table.since)],
+);
+
+/**
+ * What the middleware and the app of a site report about the records they hold for retry
+ * (protocol §11, "Waiting records"): the latest report of each. Names no party and no record.
+ */
+export const waitingReports = sqliteTable(
+  "waiting_reports",
+  {
+    app: text("app").notNull(),
+    /** `gate` or `app`. */
+    source: text("source").notNull(),
+    /** How many records the Worker holds for retry. */
+    waiting: integer("waiting").notNull(),
+    /** Since when the oldest of them waits; null when nothing waits. */
+    since: text("since"),
+    /** When the Worker counted. */
+    reportedAt: text("reported_at").notNull(),
+    receivedAt: text("received_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.app, table.source] })],
 );
