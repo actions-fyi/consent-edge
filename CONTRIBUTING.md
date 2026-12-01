@@ -27,7 +27,7 @@ pnpm test:e2e       # Playwright: the dashboards, the middleware, the example ap
 
 Run `pnpm test:e2e` after a change that crosses packages. Three suites run one after the
 other: core's dashboards, the middleware, and the example app behind the real middleware and the
-real core. They need the ports 8785 to 8787 (middleware) and 8795 to 8798 (core, example app).
+real core. They need the ports 8785 to 8787 (middleware) and 8795 to 8799 (core, example app).
 Environment variables move the ports; each package's README names them.
 
 After changing `workers/core/src/store/schema.ts`: `pnpm --filter @consentedge/core db:generate`.
@@ -86,6 +86,15 @@ One package: `pnpm --filter @consentedge/schema test`. One file:
 11. **Nothing connects a repository to core.** The CLI talks to no server and needs no token.
 12. **Only consentedge fills template variables,** when it serves an approved version. The CLI
     and the SDK leave `{{…}}` as written.
+13. **Nothing is lost in a dead-letter queue.** A Worker that has one consumes it, keeps the
+    message in durable storage and offers it again on its scheduled run until core takes it.
+    While a consent record waits, the choice stays in effect.
+14. **Nobody is asked twice for the same policy version, per declaration.** What is asked, and
+    what a merge carries, is decided by `promptDecision` and `mergeConsent` in the schema
+    package. Zones and the two periods are inputs of these decisions, not checks beside them.
+15. **Holdings and deletion tasks hold a reference, never the value.** How data is deleted
+    where the SDK cannot delete is decided by the declaration's `deletion` rules
+    (`deletionFor`), and an erasure completes only through `erasureProgress`.
 
 ### Commits
 
@@ -114,7 +123,9 @@ Scopes are the package names without the prefix: `schema`, `core`, `gate`, `sdk`
   `https://<app>.test` as an app and its middleware would, the SDK's tests use a double of core,
   and the middleware's tests run a double of core and a test origin as real Workers. All are
   built from the schema package and verify signatures for real.
-- Time is injected (`now`), not mocked globally.
+- Time is injected (`now`), not mocked globally. The end-to-end suite of the example app has
+  no clock to set: it uses a validity of seconds, and calls the scheduled runs itself
+  (`examples/app/README.md`, "Tests").
 - Tests of one file share storage. Do not rely on what another test left behind.
 
 ## Workflows
@@ -188,14 +199,17 @@ protocol version. Do not make one inside version 0 without a plan for stored rec
 The format is part of the protocol (§3). It is defined in `packages/schema/src`, nowhere else.
 
 1. **Syntax and model:** `privacy-md.ts` (`parsePrivacyMd`, `formatPrivacyMd`) and
-   `declaration.ts`. Rules across declarations: `policy-validate.ts`.
+   `declaration.ts`; `zones.ts` for zone patterns and `deletion.ts` for deletion rules. Rules
+   across declarations: `policy-validate.ts`.
 2. **Hashes:** `policy-hash.ts`. A new attribute must leave the hash of a policy that does not
    use it unchanged.
 3. **What a change of the attribute means:** `policy-compare.ts` gives it a tier (editorial,
    additive, breaking). Breaking changes raise a revision.
 4. **Rendering:** `template.ts` and `render.ts` if the text or what is shown changes.
 5. **Enforcement:** if the middleware acts on the attribute, the decision goes into
-   `enforcement.ts` or `entitlements.ts`, and `workers/gate` only applies it.
+   `enforcement.ts`, `entitlements.ts` or `prompt.ts`, and `workers/gate` only applies it. If
+   the SDK acts on it, as with `deletion`, the decision is a function of the schema package
+   too.
 6. Describe it in PROTOCOL.md §3, and in §4, §5 or §12 where they are touched.
 7. Follow it through the users of the format: the example in `consentedge init`
    (`packages/cli/src/init/templates.ts`), the declaration form of the admin dashboard
@@ -208,6 +222,10 @@ The format is part of the protocol (§3). It is defined in `packages/schema/src`
    pnpm --filter @consentedge/example-app privacy:update     # the example app
    pnpm format
    ```
+
+   A lock file is strict. When a declaration snapshot gained a member, the lock file written
+   before no longer parses, and `update` refuses to write. Remove `consentedge.lock.json`
+   first; `update` then writes it anew, with every data path counted as new.
 
 The files stay valid Markdown: everything consentedge reads is in HTML comments. Adding an
 optional attribute keeps existing files valid. Renaming or removing one breaks every app's

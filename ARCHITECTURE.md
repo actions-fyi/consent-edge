@@ -26,7 +26,7 @@ flowchart LR
   end
   subgraph site["The site, deployer's account"]
     gate["Middleware (workers/gate)"]
-    gatekv[("KV: caches. Queue: outbox")]
+    gatekv[("KV: caches, held records. Queue: outbox")]
     subgraph appw["App Worker"]
       sdk["SDK"]
       appdb[("App D1: events, outbox, labelled data")]
@@ -96,8 +96,8 @@ served through the assets binding.
 | `reports/`                 | Intake of findings, drift and Content-Security-Policy reports                            |
 | `events/`                  | Intake screening and `planAppend`, which computes every row an append writes             |
 | `user/`, `admin/`          | The logic of the privacy portal and of the admin API                                     |
-| `requests/`                | Data-subject requests                                                                    |
-| `webhooks/`, `queue.ts`    | Queue messages, signed calls to apps, the consumer                                       |
+| `requests/`                | Data-subject requests, deletion tasks, and when an erasure is complete                   |
+| `webhooks/`, `queue.ts`    | Queue messages, signed calls to apps, the consumer of the queue and of its dead letters  |
 | `scheduled.ts`             | The scheduled jobs                                                                       |
 | `log/`, `archive/`         | The hash chain, signed checkpoints, log segments in R2                                   |
 | `plugins/`                 | The plugin registry of the build, the built-in plugins, notification dispatch            |
@@ -118,14 +118,18 @@ around the decisions, the pages and two browser scripts.
 | `consent/`, `routes/`     | The posted choice turned into a record, proof and receipt; the middleware's paths |
 | `pages/`                  | The consent page, policy page, merge prompt; texts in English and German          |
 | `reports.ts`, `outbox.ts` | Findings and drift; what goes to core after the response                          |
+| `queue.ts`, `held.ts`     | Delivery to core; what ran out of retries is held and offered again by the cron   |
 | `page/` (beside `src/`)   | The page script (`gate.js`) and the consent page's script                         |
 
 ### Inside the SDK
 
 `withConsentedge` wraps the app's handlers. Code on the request path reads and writes the
 app's D1 database only. `core-client.ts` is the only module that sends requests to core, and
-only background work (`sync.ts`, `outbox.ts`, `requests.ts`, `maintenance.ts`) and the webhook
-handler use it. The party of a request travels in an `AsyncLocalStorage`, so the Worker needs
+only background work (`sync.ts`, `outbox.ts`, `tasks.ts`, `requests.ts`, `maintenance.ts`) and
+the webhook handler use it. Every labelled write and every outbound request keeps a holding
+(`holdings.ts`): whose data went where, never the value. What cannot be delivered to core (an
+event, a deletion task) rests in the app's database, and the scheduled run offers it again
+until core takes it. The party of a request travels in an `AsyncLocalStorage`, so the Worker needs
 the `nodejs_compat` flag.
 
 ### The analyzer and the CLI
@@ -145,7 +149,7 @@ boundary check in lint (`scripts/check-store-boundary.mjs` and an oxlint rule).
 
 | Table              | Content                                                                                               |
 | ------------------ | ----------------------------------------------------------------------------------------------------- |
-| `apps`             | Slug, JWKS URL, endpoint base URL, middleware origin, validity, CSP mode, regional rules, variables   |
+| `apps`             | Slug, JWKS URL, endpoint base URL, middleware origin, validity, ask-again lead, CSP mode, rules       |
 | `policies`         | Every policy content per app: number, root hash, source, the text, state, tier, comparison, values    |
 | `events`           | The log: position, event ID, app, the event as canonical JSON, previous and own entry hash            |
 | `consent_proofs`   | The proof of consent and the receipt of a consent record, by app and event ID                         |
@@ -154,7 +158,10 @@ boundary check in lint (`scripts/check-store-boundary.mjs` and an oxlint rule).
 | `csp_violations`   | One row per Content-Security-Policy violation, with count, first and last time                        |
 | `digests`          | Subject digest per app and bucket                                                                     |
 | `digest_buckets`   | Bucket digest per app                                                                                 |
-| `requests`         | Data-subject requests: deadline, status, declaration, the app's ID, the two event IDs                 |
+| `requests`         | Data-subject requests: deadline, status, declaration, the app's ID, the two event IDs, what it said   |
+| `deletion_tasks`   | Manual deletion steps: the task as the app sent it, by its hash, open or done, when and by whom       |
+| `waiting_messages` | Queue messages core took from its dead-letter queue, kept until the scheduled run delivered them      |
+| `waiting_reports`  | The latest count of records each middleware and app holds for retry. No party, no record              |
 | `settings`         | Deployment settings: privacy contact, template variable values, rights sections, plugin configuration |
 | `seen_tokens`      | IDs of identity tokens already used, until they expire                                                |
 | `write_budgets`    | Events recorded per subject and hour through the user API                                             |
@@ -166,7 +173,7 @@ Other bindings:
 | ------------------------------ | -------------- | ------------------------------------------------------------------------------------ |
 | `MIGRATION_LOCK`               | Durable Object | Durable Objects: migration lock. One schema migration at a time                      |
 | `CACHE`                        | KV             | Caches only: key sets of apps, middlewares and issuers, plugin caches. Never records |
-| `WEBHOOK_QUEUE`, `WEBHOOK_DLQ` | Queues         | Queues: webhook delivery, with a dead-letter queue. Also hand-over and notifications |
+| `WEBHOOK_QUEUE`, `WEBHOOK_DLQ` | Queues         | Queues: webhook delivery, hand-over, notifications. Core consumes both queues        |
 | `ARCHIVE`                      | R2             | R2: archive of old events (log segments) and the signed log checkpoint               |
 | `ASSETS`                       | Static assets  | The two dashboards                                                                   |
 
@@ -185,6 +192,9 @@ How the store works:
 - **Lifecycle changes are compare-and-set.** A policy version or request changes only if it is
   still in the expected state. Coming into force is one transaction; there is no lock.
 - **The proof is written before its event,** so an event in the log always has its proof.
+- **Nothing is lost in the dead-letter queue.** Core consumes it: each message is written to
+  `waiting_messages` and then acknowledged. The scheduled run offers the messages again, with
+  a wait that grows to one hour, until each is delivered or has nobody to go to.
 - **The schema migrates at runtime.** The first request of an isolate asks the database for its
   newest applied migration. If the build carries newer ones, the `MigrationLock` Durable Object
   applies them, one transaction each. There is no deploy step for the database. A migration
@@ -193,12 +203,13 @@ How the store works:
 
 ### Middleware
 
-The middleware holds no records. What it keeps is a cache or on its way to core.
+The middleware is not where records live. What it keeps is a cache or on its way to core.
 
 | Where                   | Content                                                                                          |
 | ----------------------- | ------------------------------------------------------------------------------------------------ |
 | `CACHE` (KV) and memory | The policy in force, the route map, key sets; the state of signed-in parties; merges in progress |
 | `OUTBOX` (queue)        | Consents, withdrawals, findings, drift and CSP reports on their way to core. Its own consumer    |
+| `HELD` (KV)             | Messages of the outbox that ran out of retries, until core takes them. Nothing in it expires     |
 | Isolate memory          | Counters of findings and drift, sent at most once a minute                                       |
 
 ### Browser
@@ -206,11 +217,11 @@ The middleware holds no records. What it keeps is a cache or on its way to core.
 All set by the middleware on the site's own host. On a plain `http:` site, which is the local
 machine, the names have no `__Host-` prefix.
 
-| Cookie                        | Content                                                                            | Lifetime          |
-| ----------------------------- | ---------------------------------------------------------------------------------- | ----------------- |
-| `__Host-consentedge`          | The visitor cookie: a random ID and the signed consent state. Set only on a choice | 400 days          |
-| `__Host-consentedge-party`    | The signed consent state of the signed-in party                                    | 1 hour            |
-| `__Host-consentedge-identity` | The app's last identity assertion, or that nobody is signed in                     | 5 minutes at most |
+| Cookie                        | Content                                                                            | Lifetime                                   |
+| ----------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------ |
+| `__Host-consentedge`          | The visitor cookie: a random ID and the signed consent state. Set only on a choice | The site's validity, from the last consent |
+| `__Host-consentedge-party`    | The signed consent state of the signed-in party                                    | 1 hour                                     |
+| `__Host-consentedge-identity` | The app's last identity assertion, or that nobody is signed in                     | 5 minutes at most                          |
 
 The cookies are `HttpOnly`. The visitor ID is random: it is not derived from an IP address, a
 user agent or any fingerprint. The dashboards set no cookie and use no browser storage.
@@ -219,12 +230,13 @@ user agent or any fingerprint. The dashboards set no cookie and use no browser s
 
 The SDK keeps its tables in the app's own D1 database under a prefix (default `consentedge_`)
 and creates them itself: `events`, `outbox`, `digests`, `buckets`, `dirty`, `meta`, `deletions`,
-`requests`, `seen`, `migrations`. `packages/sdk/README.md` describes each. Nothing derived is
-stored: grants are computed from the events.
+`requests`, `seen`, `holdings`, `tasks`, `migrations`. `packages/sdk/README.md` describes each.
+Nothing derived is stored: grants are computed from the events.
 
 The app's own data lives in stores the app declares to the SDK (D1 tables, KV, R2, queues), with
 the declaration of each column or store. Deletion on withdrawal, erasure and the retention
-sweep work from these labels. The app writes no deletion code.
+sweep work from these labels. The app writes no deletion code. Where data left for a place the
+SDK cannot delete at, the holdings say so, and the policy's `deletion` rules say what happens.
 
 ### Repository
 
@@ -275,7 +287,9 @@ sequenceDiagram
    the admin dashboard (`policy/authored`).
 
 A new policy version is a new product version: every party with something to decide is asked
-again, whatever it answered before. Nobody is asked twice for the same version.
+again, whatever it answered before. Nobody is asked twice for the same version. This holds per
+declaration: a consent record states what was presented, and what was presented once for a
+version is not presented again.
 
 ### A request through the middleware
 
@@ -303,7 +317,14 @@ sequenceDiagram
    the Global Privacy Control signal. The party is the signed-in party the app asserted, else
    the anonymous visitor of the visitor cookie, else nobody.
 3. **Validation before forwarding.** It looks the request up in the route map
-   (`declarationsForRequest`), decides each declaration (`entitled`) and acts (`routeAction`).
+   (`declarationsForRequest`), decides each declaration for the path of the request
+   (`entitled`) and acts (`routeAction`).
+   - A declaration with **zones** is entitled only on a path inside them. A required one
+     counts there once it was presented to the party.
+   - `promptDecision` says what the party still has to be shown on this path. On entering a
+     zone that is the zone's unanswered declarations and nothing else: a page navigation gets
+     the consent page for exactly those, an API request that needs one of them a 403.
+   - A consent that is due to be asked again redirects page navigations and still entitles.
 4. **Forwarding.** The request goes on with a signed consent token in `Consentedge-Consent`:
    the party, its state, the jurisdiction and the entitled declarations. Cookies that no
    entitled declaration lists are left out.
@@ -312,7 +333,8 @@ sequenceDiagram
    `Consentedge-Processed` which declarations the request really processed.
 6. **Verification after.** The middleware never trusts the app's answer. It compares the
    processed declarations with the route map and the party's entitlements (`compareProcessed`)
-   and reports mismatches as drift. It filters `Set-Cookie`, removes script tags no entitled
+   and reports mismatches as drift, also a zoned declaration processed outside its zones. It
+   filters `Set-Cookie`, removes script tags no entitled
    declaration permits, and sends a Content-Security-Policy computed from the consent state, so
    the browser also blocks what scripts inject at run time. The policy starts in report-only
    mode per site.
@@ -353,8 +375,9 @@ sequenceDiagram
   sends nothing. `verifyProof` checks that the press landed within the button and whether the
   end of the policy was reached (the proof of read). A consent with one key press is valid.
 - **The record.** A `consent` event names the policy version, its root hash, each offered
-  declaration with its revision and the hash of its text block, what was granted, and the hash
-  of the proof. It holds no text; the stored versions supply it. The middleware signs a receipt
+  declaration with its revision and the hash of its text block, what was presented (the
+  offered declarations and the required ones of a zone, which have no box), what was granted,
+  and the hash of the proof. It holds no text; the stored versions supply it. The middleware signs a receipt
   over the event ID, which covers all of these.
 - **The state.** The visitor's cookie carries the new state at once. A visitor who makes a
   choice gets the visitor cookie now, not before.
@@ -365,24 +388,35 @@ sequenceDiagram
   declarations. Other members are checked against the organisation's consent.
 - **In the privacy portal** a user can also grant. The portal records a proof the same way and
   core signs the receipt itself.
-- **Expiry.** A consent lasts for one validity per site (default one year). After that the
-  party is asked again.
+- **Two periods.** A consent lasts for one validity per site (default one year): the hard
+  expiry. From the ask-again lead before it (default 90 days) the party is asked again, and
+  until it answers the old consent keeps counting. Both are site settings in the admin
+  dashboard; core serves them to the middleware and computes states with them.
 - **Global Privacy Control.** A declaration the signal refuses is not offered on the consent
-  page. The user can still switch it on in the privacy portal.
+  page. The user can still switch it on: on the middleware's policy page or in the privacy
+  portal.
+- **Changing a choice.** What a party declined is not offered again for the same version. The
+  middleware's policy page has an "Allow" control for it, which opens the consent page for
+  that one declaration.
 
 ### Withdrawal
 
 - **On the site.** The middleware's policy page has a control per granted declaration. The
   middleware records a `withdrawn` event (origin `gate`), updates the signed state at once, and
   expires the cookies and storage keys that only the withdrawn declaration covers
-  (`expiryScope`). The event goes to core through the outbox; core pokes the app.
+  (`expiryScope`). The event goes to core through the outbox; core pokes the app. The page
+  that follows shows what is left for the user to delete themselves, if the policy says so.
 - **In the privacy portal.** Core records the event (origin `core`) and pokes the app. The
   middleware learns of it when it renews the party's state, within minutes.
 - **In the app.** `withdraw()` records the event locally (origin `app`). It counts at once in
   the app and is sent to core after the response.
-- **Deletion.** When the app stores a withdrawal, from any of the three, the SDK writes a
-  deletion order per declaration and carries it out from the labels of the stores: rows go,
-  or the declaration's columns are set to `NULL`; KV and R2 keys of the declaration go.
+- **Deletion.** When the app stores a withdrawal, from any of the three, or a decline of what
+  was allowed before, the SDK writes a deletion order per declaration and carries it out from
+  the labels of the stores: rows go, or the declaration's columns are set to `NULL`; KV and R2
+  keys of the declaration go. Then it goes through the party's holdings of the declaration:
+  what it deleted is dropped, and each holding that needs a manual step becomes a deletion task
+  for core ("Data-subject requests" below). The task rests in the app's database and is sent
+  after the response, so the withdrawal waits for nobody.
 
 A withdrawal is its own record. Within one identity the latest record decides.
 
@@ -392,10 +426,14 @@ An anonymous visitor who made choices signs in.
 
 1. The app's response carries an identity assertion. On the first request with both a visitor
    cookie and an assertion, the middleware sends the pair to core after the response.
-2. Core decides with `mergeConsent`. A merge only carries grants. "Never consented" and a
-   declined offer are not refusals, and the visitor's withdrawals are not carried.
-3. **No conflict:** core records one `merged` event for the account. It links the visitor and
-   names the carried grants. Nothing earlier is rewritten.
+2. Core decides with `mergeConsent`. A merge carries the visitor's grants and the fact that
+   the visitor answered a policy version. "Never consented" is not a refusal, and the visitor's
+   withdrawals are not carried.
+3. **No conflict:** core records one `merged` event for the account. It links the visitor,
+   names the carried grants and carries the answered version: its number and root hash, what
+   was presented for it, and what the visitor declined where the account has no answer of its
+   own. The account then counts as having answered that version, so what was declined is not
+   asked again. Nothing earlier is rewritten.
 4. **Conflict:** a grant on one side against a withdrawal on the other, or grants given under
    different policy versions. Core records nothing and lists the conflicts. The middleware
    shows the merge prompt at the next page navigation. The confirmed answer is a new consent
@@ -438,7 +476,9 @@ sequenceDiagram
   Q->>App: POST /export or /erase (signed)
   App-->>Q: { id }
   App->>App: gather or delete from the labelled stores
+  App->>Core: POST /v1/apps/{app}/deletion-tasks (what it cannot delete itself)
   App->>Core: POST /v1/requests/{id}/status
+  Core->>Core: an erasure waits until the privacy contact marked its tasks done
   Core->>Core: record request_completed, and for an erasure of everything delete the proofs
   U->>Core: GET /user/api/requests/{id}
   Core->>App: GET /requests/{id} (signed)
@@ -453,6 +493,16 @@ by core's own poll. The download link is the app's; core passes it on and does n
 
 - **In the app** the SDK works from the labels: an export gathers what every declared store
   holds about the party, an erasure deletes it, or only one declaration's data.
+- **Deletion tasks.** Where the SDK cannot delete (an outbound host, or a store with a
+  `manual` rule), the app sends core a deletion task: declaration, target, a reference to find
+  the data, and the instructions of the policy's rule. The privacy contact sees the tasks in
+  the admin dashboard and marks each done. Core then tells the app (`deletion_task.done`),
+  which drops the holding. An erasure request completes only when the app reported its part,
+  core holds as many tasks as the app said it made, and all of them are done
+  (`erasureProgress`). A withdrawal leaves tasks too; they belong to no request.
+- **Guidance for the user.** A rule of the method `user` makes no task. The privacy portal
+  and the middleware's policy page show its text and link after a withdrawal and with an
+  erasure request, from the policy version in force.
 - **Proofs** of the party, and of a visitor a merge linked to it, are deleted by core when an
   erasure of everything is completed, whoever recorded the completion. The party's grants end
   at the same moment: its state reads as never asked.
@@ -464,19 +514,22 @@ by core's own poll. The download link is the app's; core passes it on and does n
 
 ## Availability
 
-| While core is down                           | What happens                                                                                  |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Page views and API requests of the site      | Decided by the middleware from cookies and cached documents, as before                        |
-| New consent, withdrawal on the site          | Recorded by the middleware, effective at once, kept in its outbox queue for about three hours |
-| Declaration code and stores in the app       | Decided from the consent header and the app's database                                        |
-| Policy changes, choices made in the portal   | Do not arrive until core is back                                                              |
-| The privacy portal, the admin dashboard      | Down: they are core's                                                                         |
-| Export and erasure requests                  | Cannot be filed in the portal; running ones finish in the app and are reported later          |
-| A middleware isolate that never had a policy | Waits up to 2.5 seconds, then offers and allows nothing optional                              |
+| While core is down                           | What happens                                                                                                                   |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Page views and API requests of the site      | Decided by the middleware from cookies and cached documents, as before                                                         |
+| New consent, withdrawal on the site          | Recorded by the middleware, effective at once. The record waits in its outbox queue, then in its KV store, until core takes it |
+| Declaration code and stores in the app       | Decided from the consent header and the app's database                                                                         |
+| Policy changes, choices made in the portal   | Do not arrive until core is back                                                                                               |
+| The privacy portal, the admin dashboard      | Down: they are core's                                                                                                          |
+| Export and erasure requests                  | Cannot be filed in the portal; running ones finish in the app and are reported later                                           |
+| A middleware isolate that never had a policy | Waits up to 2.5 seconds, then offers and allows nothing optional                                                               |
 
 No request path of an app depends on core being reachable. Core depends on apps for nothing in
 a request path either: handlers enqueue, and the queue consumer calls apps with retries (30
-seconds, doubling up to an hour, 8 retries, then the dead-letter queue).
+seconds, doubling up to an hour, 8 retries, then the dead-letter queue). Core consumes the
+dead-letter queue into its database and offers each message again on its scheduled run until
+it is taken. The admin dashboard shows how many messages wait and since when, and the same for
+what the middleware and the app of each site report (`POST /v1/apps/{app}/waiting`).
 
 Before the app has read a policy version from core for the first time, the SDK entitles
 nothing from local state. For the party the consent header names, the middleware's decision
@@ -606,22 +659,35 @@ Nothing has been deployed yet. Core's deploy step is tested as far as
 
 ## Testing
 
-| Layer                   | Where                         | How                                                                                                                                                |
-| ----------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Protocol                | `packages/schema/test`        | Vitest in Node. Fixed vectors for every hash and digest                                                                                            |
-| Core                    | `workers/core/test`           | Vitest in workerd (`@cloudflare/vitest-plugin`) against real local D1, KV, queues, R2 and the Durable Object. Apps and middlewares are played      |
-| Dashboards              | `workers/core/dashboard/test` | Vitest in Node: logic, and components rendered on the server side                                                                                  |
-| Dashboards in a browser | `workers/core/e2e`            | Playwright against core under `wrangler dev`, with a stub for what lies outside core                                                               |
-| Middleware              | `workers/gate/test`           | Vitest in workerd with real local KV and queue. Core and the app are small Workers written with the schema package                                 |
-| Middleware in a browser | `workers/gate/e2e`            | Playwright: the consent page, the proof it records, the page script, a withdrawal                                                                  |
-| SDK                     | `packages/sdk/test`           | Vitest in workerd against real local D1, KV, R2 and a queue. Core is played by a protocol double                                                   |
-| Analyzer, CLI           | `packages/*/test`             | Vitest in Node, on fixture projects: one overlay per kind of structural difference and per validity rule                                           |
-| Example app             | `examples/app/test`           | The Worker alone in workerd, with the consent header signed as the middleware does; `consentedge check`                                            |
-| Whole system            | `examples/app/e2e`            | Core, the middleware and the example app under `wrangler dev`, driven by Playwright in Chromium and the real CLI. Only the admin sign-in is played |
+| Layer                   | Where                         | How                                                                                                                                            |
+| ----------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Protocol                | `packages/schema/test`        | Vitest in Node. Fixed vectors for every hash and digest                                                                                        |
+| Core                    | `workers/core/test`           | Vitest in workerd (`@cloudflare/vitest-plugin`) against real local D1, KV, queues, R2 and the Durable Object. Apps and middlewares are played  |
+| Dashboards              | `workers/core/dashboard/test` | Vitest in Node: logic, and components rendered on the server side                                                                              |
+| Dashboards in a browser | `workers/core/e2e`            | Playwright against core under `wrangler dev`, with a stub for what lies outside core                                                           |
+| Middleware              | `workers/gate/test`           | Vitest in workerd with real local KV and queue. Core and the app are small Workers written with the schema package                             |
+| Middleware in a browser | `workers/gate/e2e`            | Playwright: the consent page, the proof it records, the page script, a withdrawal, a zone                                                      |
+| SDK                     | `packages/sdk/test`           | Vitest in workerd against real local D1, KV, R2 and a queue. Core is played by a protocol double                                               |
+| Analyzer, CLI           | `packages/*/test`             | Vitest in Node, on fixture projects: one overlay per kind of structural difference and per validity rule                                       |
+| Example app             | `examples/app/test`           | The Worker alone in workerd, with the consent header signed as the middleware does; `consentedge check`                                        |
+| Whole system            | `examples/app/e2e`            | Core, the middleware and the example app under `wrangler dev`, driven by Playwright in Chromium and the real CLI. See below for what is played |
 
 Rules: no fakes for bindings, no mocks of crypto (WebCrypto with generated keys), and time is
 injected where a test must decide it. A remote party may be played by a double that follows the
 protocol. `pnpm test` runs everything but the browser suites; `pnpm test:e2e` runs those.
+
+In the suite of the whole system the three Workers are the real ones. Around them:
+
+- The admin sign-in is played by a small server that issues tokens as Cloudflare Access does.
+- Core is reached through a forwarding server, so that a test can cut the line: closed
+  connections, or a core that answers reads and takes no records.
+- `wrangler dev` fires no cron trigger. The server calls the scheduled run of each Worker
+  every five seconds.
+- Two numbers are shorter than deployed. The middleware gives a record to its dead-letter
+  queue after one retry, not twenty. Core accepts a validity of seconds
+  (`MIN_VALIDITY_SECONDS`), so the two periods of a consent pass in a test.
+- The mailer and the parcel service of the example do not exist: the app answers its own
+  outbound requests.
 
 ## Known limitations
 
@@ -637,16 +703,19 @@ list more detail for each package.
 - **A site without the SDK** gets enforcement of cookies, scripts and hosts only. The
   middleware validates no route for it and knows no signed-in party. Its registration in core
   still asks for a key set URL.
-- **The SDK has its own validity option.** The middleware reads the site's settings (validity,
-  Content-Security-Policy mode, regional rules, rights sections) from core; the app's SDK does
-  not, and must be given the same validity.
+- **The SDK knows the site's periods only after its first sync.** It reads the validity and
+  the ask-again lead from core with every sync. Until then its `consentValidity` option, or
+  the default, stands in.
 - **Notification** of the privacy contact needs a notifier plugin with a configured URL. A
   fresh deployment notifies nobody. Overdue requests are not notified at all.
 - **Consent-sync, detection, storage-adapter and dashboard-panel plugins** are interfaces only.
 - **No rate limiting** on the protocol API or on the middleware's report paths. Only the user
   API has a write budget.
-- **The dead-letter queues** of core and of the middleware have no consumer and no view.
-- **Admin dashboard:** no views for plugins, evidence exports or the dead-letter queue; no
+- **Waiting records** are shown as counts and ages only. The admin dashboard has no list of
+  the single messages core holds, and no way to drop one by hand.
+- **No live view of what an app holds of a party.** The portal shows the guidance of the
+  policy, not the party's holdings; an export contains them.
+- **Admin dashboard:** no views for plugins or evidence exports; no
   redirect to an OpenID Connect provider, only the hand-over of an ID token in the URL
   fragment; findings can be dismissed but have no status, no expiry and no catalogue lookup.
 - **One language per policy.** The middleware's own texts exist in English and German.
@@ -665,11 +734,24 @@ list more detail for each package.
   the page was served. Core checks that the trace, the button and the record fit and that the
   site's middleware signed them. A middleware operator, or a script on the site's origin that
   opens the consent page and reads its token, can still produce a consent.
-- **A long outage of core can lose records the middleware made.** Its outbox queue retries a
-  message 20 times over about three hours. After that the message is in the dead-letter queue,
-  which nothing reads. A signed-in party's unrecorded state gives way to core's after four
-  hours; a visitor's cookie keeps a consent core never stored until it expires. A record core
-  refuses for good is different: the state computed from it is dropped at once.
+- **A record the middleware made waits for core in three places, one after the other:** the
+  outbox queue (20 retries over about three hours), the dead-letter queue, and the `HELD` KV
+  namespace, from which the scheduled run offers it again until core takes it. The party's
+  choice stays in effect all that time. Two gaps remain. A dead letter that cannot be written
+  to KV is retried 100 times and is lost after that, or when the queue's retention ends. And
+  the state of a signed-in party that the middleware computed itself is kept in the cache for
+  30 days after the party's last request: a party that stays away longer while its record
+  still waits gets core's older state back until the record arrives. A record core refuses for
+  good is different: the state computed from it is dropped at once.
+- **A message core could not deliver waits in its database** until the scheduled run has
+  delivered it. Two gaps remain. A dead letter that cannot be written to the database is
+  retried 100 times and is lost after that, or when the queue's retention ends. And a waiting
+  message names the parties it is about (a `sync.poke`, a `request.created`), also after an
+  erasure, until it is delivered.
+- **Deletion tasks outlive the erasure they belong to.** A task keeps the party's ID and the
+  reference after it is done, and a completed erasure of everything does not remove it. A task
+  that arrives for an erasure core has already completed is stored and does not open the
+  request again.
 - **Counts of findings and drift live in isolate memory** in the middleware. An isolate that
   is evicted before its next request loses unsent counts.
 - **Enqueueing is not transactional with the database write** in core. A queue failure after a
@@ -682,6 +764,11 @@ list more detail for each package.
   entitled; its state arrives after that response. What core records without the middleware
   (the privacy portal, events of the app) reaches it at once by a signed poke; if the poke is
   lost, at the next renewal, within five minutes.
+- **A required declaration of a zone and a party that is never asked.** Such a declaration
+  counts once it was presented. A member of an organisation who may not consent, and a
+  signed-in party whose state the middleware does not hold yet, are not shown the consent
+  page. Their API requests inside the zone that need the declaration are refused; their pages
+  are forwarded.
 - **Used page tokens are kept in KV,** which is eventually consistent: two posts of one token
   that arrive within moments at different places can both pass.
 - **Reports from browsers are unverified.** Content-Security-Policy reports are taken without a
@@ -698,14 +785,19 @@ list more detail for each package.
   schema are checked at run time only. Inside declaration code values are plain; the analyzer
   reports a label dropped at `console.*`, and does not check that an outbound host matches the
   declaration's hosts.
-- **The analyzer does not follow everything.** Setters, a value a promise rejects with, a
-  router's `c.var` and a `declaration(id)` kept in a variable are not followed. A call it
-  cannot follow becomes an unlabelled node, a value thrown out of its handler is reported, and
-  a function no entry reaches that calls the SDK, reads the request or the environment, calls
-  `fetch` or logs is reported (`unreached_code`), so the check fails closed for those. Data
-  that travels through one of the unfollowed ways inside followed code has no edge in the
-  graph. Flow inside a function is not ordered, and all instances of a class count as one
-  object, so the graph can hold an edge the code never takes.
+- **The analyzer does not follow everything, and says so for most of it.** It follows setters,
+  the value a promise rejects with, a router's error handler and `c.var`, and a
+  `declaration(id)` kept in a variable. A call it cannot follow becomes an unlabelled node, a
+  value thrown out of its handler is reported, an assignment into an object it cannot find
+  again is reported (`untracked_write`), and a function no entry reaches that calls the SDK,
+  reads the request or the environment, calls `fetch` or logs is reported (`unreached_code`),
+  so the check fails closed for those. One way is still silent: a library's method that keeps
+  what it is given (`made.items.push(x)`) on an object the analysis did not see being made is
+  followed through the variable the call names only; read through another name, the data has
+  no edge. A promise kept in a variable and handled later is not connected to its handler;
+  its rejection is reported as thrown. Flow inside a function is not ordered, and all
+  instances of a class count as one object, so the graph can hold an edge the code never
+  takes.
 - **The party's IDs are plain strings.** With the `identity` option a route that uses them
   lists that declaration and the response states it, but the SDK's types do not carry the label
   on the IDs.
@@ -730,8 +822,14 @@ list more detail for each package.
 
 ### Not tested
 
-- Real time: consent expiry, retention sweeps, versions that come into force at a later date
-  and overdue deadlines are covered by tests with an injected clock only.
+- Real time: retention sweeps, versions that come into force at a later date and overdue
+  deadlines are covered by tests with an injected clock only. Asking again and the expiry of
+  a consent also run in a browser against the three Workers, with a validity of 90 seconds
+  instead of months.
+- Cron triggers. Every scheduled run in a test is called by the test or its server.
+- In the whole system: a zone entered by a member of an organisation, a merge prompt inside a
+  zone, a merge or a withdrawal held while core is away, and the dead-letter paths of core
+  and of the SDK. These are covered in each package's own tests, against doubles.
 - Global Privacy Control, jurisdictions other than the fixed test location, German, and
   Content-Security-Policy `enforce` mode are covered in workerd, not in a browser.
 - Core's performance figures in its README were measured before this model and not again.

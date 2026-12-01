@@ -13,6 +13,10 @@ is used, for what, for how long, by which hosts, scripts and cookies. A declarat
 required or optional. An optional one is off until the visitor allows it. Consent is opt-in
 everywhere.
 
+A declaration can name **zones**: the paths of the site on which it is active, such as an
+account area. The visitor is asked for it on entering the zone, not before. A required
+declaration can have zones too: it is then required for that part of the site only.
+
 ```mermaid
 flowchart LR
   browser["Browser"] --> gate["Middleware (workers/gate)"]
@@ -46,6 +50,9 @@ Without it no visitor can consent.
 - **Before it forwards a request** it looks the route up in the app's route map and checks the
   visitor's consent for the declarations that route can reach. Without consent an API request
   gets an error and a page navigation gets the consent page.
+- **It asks per declaration, and once per policy version.** On entering a zone the consent page
+  shows only the declarations of that zone the visitor has not answered. A required one is
+  shown without a box. The record says what was presented, so nothing is shown twice.
 - **After the app answers** it does not trust the answer. The app states in a response header
   which declarations it actually processed. The middleware compares that with the route map
   and reports a mismatch. It removes cookies and script tags that no consented declaration
@@ -58,16 +65,28 @@ Without it no visitor can consent.
   choice. The cookie carries the signed consent state, so no page view waits for the backend.
 - **Withdrawal** takes effect at once and expires the cookies and storage keys the declaration
   covers.
+- **Two periods.** A consent lasts for the site's validity (twelve months unless set). From the
+  ask-again lead before its end (90 days unless set) the visitor is asked again, and the old
+  consent keeps counting until the answer or the end. The visitor cookie lasts as long as the
+  consent in it.
+- **Signing in merges.** What a visitor allowed is carried into the account, together with the
+  fact that the visitor answered that policy version. What was declined stays declined, and
+  the account is not asked again.
+- **Nothing is lost when core is away.** A record core does not take is retried, then held in
+  durable storage and offered again by the scheduled run. The choice stays in effect
+  meanwhile. Core and the SDK do the same with what they cannot deliver.
 
 ### Core (`workers/core`)
 
 One Worker per deployment. It holds the policy versions, the consent records in a hash-chained
-log, the proofs of consent, the middleware's findings, and the export and erasure requests. It
-serves two dashboards:
+log, the proofs of consent, the middleware's findings, the export and erasure requests, and
+the deletion tasks. It serves two dashboards:
 
 - the **admin dashboard**: approve policy versions, write policies for sites without the SDK,
-  see findings and drift, inspect records and proofs, follow requests, verify the log;
-- the **privacy portal** for users: their choices, withdrawal, the policy versions, requests.
+  set a site's two periods, see findings and drift, inspect records and proofs, follow
+  requests, mark deletion tasks done, see how many records wait for delivery, verify the log;
+- the **privacy portal** for users: their choices, withdrawal, the policy versions, requests,
+  and what is left for them to delete themselves.
 
 ### The SDK (`packages/sdk`)
 
@@ -80,6 +99,11 @@ middleware's job.
   wrapper. Such code runs only for a party that consented.
 - The app can ask up front whether a user consented, to leave a feature out.
 - The SDK deletes labelled data on withdrawal, erasure and when a retention runs out.
+- It keeps a **holding** for all labelled data it stores or sends out: whose it is, which
+  declaration, where it went, and a reference to find it again. Never the value. Where the SDK
+  cannot delete, `PRIVACY.md` says who does: the privacy contact, who gets a **deletion task**
+  in the admin dashboard, or the user, who is shown guidance. An erasure request is complete
+  only when its tasks are done.
 - It keeps the app's copy of its users' records in the app's own database and syncs with core
   in the background. No request of the app waits for core.
 
@@ -173,7 +197,7 @@ node e2e/server.ts
 ```
 
 This starts core, the middleware and the shop, each under `wrangler dev` with fresh keys and
-empty local storage. It needs the ports 8795 to 8798 and 9795 to 9798.
+empty local storage. It needs the ports 8795 to 8799 and 9797 to 9799.
 
 | Where                    | What                                             |
 | ------------------------ | ------------------------------------------------ |
@@ -181,6 +205,10 @@ empty local storage. It needs the ports 8795 to 8798 and 9795 to 9798.
 | `http://localhost:8798/` | The shop alone                                   |
 | `http://localhost:8795/` | Core; the admin dashboard is at `/admin/`        |
 | `http://localhost:8796/` | A stand-in for the admin sign-in, for tests only |
+
+Core itself listens on 8799. Port 8795 forwards to it, so that a test can cut the line to core.
+The server also calls the scheduled run of each Worker every few seconds: `wrangler dev` fires
+no cron trigger.
 
 A fresh core knows no site and no privacy contact, so nobody is asked for consent yet. The
 steps a deployer takes are in [`examples/app/e2e/support/core.ts`](examples/app/e2e/support/core.ts):
@@ -193,7 +221,7 @@ pnpm test:e2e   # in examples/app: the whole system in Chromium, a few minutes
 
 From the repository root `pnpm test:e2e` runs three suites, one after another: core's
 dashboards, the middleware, and the example app behind both. They need the ports 8785 to 8787
-and 8795 to 8798, and Chromium for Playwright:
+and 8795 to 8799, and Chromium for Playwright:
 
 ```sh
 pnpm --filter @consentedge/core exec playwright install chromium

@@ -25,7 +25,7 @@ pnpm test:e2e       # Playwright: core's dashboards, the middleware, then exampl
 
 `pnpm test:e2e` runs three suites under `wrangler dev`, one after another. The last one is the
 example app behind the real middleware and the real core, with the real CLI. Run it after a
-change that crosses packages. It needs the ports 8785 to 8787 and 8795 to 8798, and Chromium
+change that crosses packages. It needs the ports 8785 to 8787 and 8795 to 8799, and Chromium
 (`pnpm --filter @consentedge/core exec playwright install chromium`). Environment variables move
 the ports; the README of each package names them.
 
@@ -70,7 +70,8 @@ connects a repository to core.
 3. **No IP addresses and no user agents in records.** Events carry no free text either; the event
    schema is strict and must stay strict. Do not log request headers, query strings, cookies or
    tokens. Errors name paths, never received values. The proof of consent is the interaction on
-   the consent page, never a fingerprint of the client.
+   the consent page, never a fingerprint of the client. A holding and a deletion task name
+   where data went and a reference to find it, never the value.
 4. **No fakes for bindings in tests.** Worker tests run in workerd through
    `@cloudflare/vitest-plugin` against real local D1, KV, queues, R2 and Durable Objects. No
    mocks of crypto: use WebCrypto.
@@ -103,6 +104,16 @@ connects a repository to core.
     consent has a proof.
 18. **A check concerns one party.** There is no hybrid of a person and an organisation, and an
     organisation never consents for a private person.
+19. **Nothing is lost in a dead-letter queue.** A Worker that has one consumes it: the message
+    is kept in durable storage and offered again by the Worker's scheduled run until core takes
+    it. While a consent record waits, the choice it records stays in effect.
+20. **Never ask twice for the same policy version, per declaration.** A consent record states
+    what was presented. Zones, the ask-again lead and a merge decide through `promptDecision`
+    and `mergeConsent` in the schema package, not through checks of their own.
+21. **The SDK deletes only where it controls the store.** For every other target the
+    declaration's `deletion` rule in `PRIVACY.md` decides (`deletionFor`): a task for the
+    privacy contact, or guidance for the user. An erasure completes only through
+    `erasureProgress`.
 
 ## Conventions
 
