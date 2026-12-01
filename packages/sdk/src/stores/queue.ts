@@ -10,6 +10,7 @@ import {
 } from "@consentedge/schema";
 import * as v from "valibot";
 import { LabelError } from "../errors.ts";
+import { dropHoldingsAt, requireRef, storeTarget } from "../holdings.ts";
 import { seal, type Labelled } from "../labelled.ts";
 import { jurisdictionOfCode, partyScope } from "../party.ts";
 import type { Refused } from "../refused.ts";
@@ -18,7 +19,7 @@ import { currentScope, runInScope } from "../scope.ts";
 import { unwrap, wrap } from "./envelope.ts";
 import type { Held } from "./kv.ts";
 import { bindingOf, requireIdentifier, requireRegistered, Store } from "./store.ts";
-import { admit, labelsOf, type Written } from "./write.ts";
+import { admit, hold, labelsOf, type Written } from "./write.ts";
 
 /** The definition of a queue. */
 export interface QueueDefinition<
@@ -41,6 +42,8 @@ const SenderSchema = v.object({
   ),
   region: v.nullable(v.string()),
   gpc: v.boolean(),
+  /** The reference of the message's holding. Messages sent before holdings have none. */
+  ref: v.exactOptional(v.string()),
 });
 
 /** A queue of labelled data. Made with {@link queue}. */
@@ -64,22 +67,28 @@ export class QueueStore<D extends string, S extends v.GenericSchema | undefined>
    * declaration or one it depends on. If the current party is not entitled to the declaration,
    * nothing is sent and the answer is a `Refused`. The message carries the current party and
    * its jurisdiction.
+   *
+   * While the message is in transit the party has a holding at the queue. Its reference is
+   * `ref`, an identifier the app gives (never the value), or one the SDK makes up.
    */
   async send(
     value: Held<S> | Labelled<Held<S>, Reach<D>> | Refused,
-    options: { delaySeconds?: number } = {},
+    options: { delaySeconds?: number; ref?: string } = {},
   ): Promise<Written | Refused> {
     const scope = currentScope();
     requireRegistered(scope.inst, this);
     const { declaration } = this.definition;
     const admitted = await admit(scope, [{ declaration, value }]);
     if (!Array.isArray(admitted)) return admitted;
+    const ref = options.ref === undefined ? crypto.randomUUID() : requireRef(options.ref);
     const message = {
       ...wrap(labelsOf(declaration, value), admitted[0]),
       party: scope.party,
       region: jurisdictionCode(scope.jurisdiction) ?? null,
       gpc: scope.gpc,
+      ref,
     };
+    await hold(scope, this, [declaration], undefined, ref);
     await bindingOf<Queue>(scope.inst, this).send(message, {
       contentType: "json",
       ...(options.delaySeconds === undefined ? {} : { delaySeconds: options.delaySeconds }),
@@ -107,7 +116,7 @@ export class QueueStore<D extends string, S extends v.GenericSchema | undefined>
         declaration,
       ]);
     }
-    const { party, region, gpc } = sender.output;
+    const { party, region, gpc, ref } = sender.output;
     const child = partyScope(
       scope,
       party === null
@@ -120,10 +129,16 @@ export class QueueStore<D extends string, S extends v.GenericSchema | undefined>
       jurisdictionOfCode(region),
       gpc,
     );
-    return runInScope(child, () => handler(seal(body, labels) as Labelled<Held<S>, Reach<D>>));
+    const result = await runInScope(child, () =>
+      handler(seal(body, labels) as Labelled<Held<S>, Reach<D>>),
+    );
+    // The message was handled: it is no longer in transit. A handler that throws leaves the
+    // holding, as the queue delivers the message again.
+    if (ref !== undefined) await dropHoldingsAt(scope.inst, storeTarget(this.id), { ref });
+    return result;
   }
 
-  /** @internal Messages are in transit: there is nothing to erase. */
+  /** @internal Messages are in transit: there is nothing to erase. The consumer decides anew. */
   async erase(): Promise<void> {}
   /** @internal Messages are in transit: there is nothing to export. */
   async export(): Promise<unknown> {

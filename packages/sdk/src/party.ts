@@ -15,6 +15,7 @@ import {
   signIdentityAssertion,
   subjectKind,
   verifyConsentToken,
+  zonePath,
   type ConsentTokenClaims,
   type Jurisdiction,
   type Jwks,
@@ -223,6 +224,7 @@ export async function openRequestScope(
   }
   return {
     ...baseScope(inst, waitUntil, request),
+    path: zonePath(new URL(request.url).pathname),
     party,
     token,
     jurisdiction: token?.jur ?? resolveJurisdiction(locationOf(request)),

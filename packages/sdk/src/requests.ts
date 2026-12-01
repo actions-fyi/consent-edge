@@ -2,7 +2,7 @@
  * Data-subject requests the app fulfils for core (protocol §11): export and erasure, driven by
  * the stores' labels.
  */
-import { eraseDeclaration } from "./deletions.ts";
+import { eraseDeclaration, sendTasks } from "./deletions.ts";
 import {
   toTimestamp,
   type RequestKind,
@@ -13,8 +13,10 @@ import {
 } from "@consentedge/schema";
 import { postRequestStatus } from "./core-client.ts";
 import { ConfigurationError } from "./errors.ts";
-import type { Instance } from "./instance.ts";
+import { holdingsDocument } from "./holdings.ts";
+import { dependentsOf, type Instance } from "./instance.ts";
 import { subjectEvents } from "./state/events.ts";
+import { requestTasks, settleHoldings } from "./tasks.ts";
 
 /** How often a request is attempted before it is marked `failed`. */
 export const MAX_REQUEST_ATTEMPTS = 5;
@@ -39,6 +41,7 @@ interface Row {
   download_url: string | null;
   download_expires_at: string | null;
   reported_status: string | null;
+  tasks: number | null;
 }
 
 async function row(inst: Instance, id: string): Promise<Row | null> {
@@ -87,6 +90,7 @@ function statusOf(request: Row): RequestStatusResponse {
     kind: request.kind,
     status: request.status,
     ...(request.completed_at === null ? {} : { completedAt: request.completed_at as Timestamp }),
+    ...(request.kind === "erasure" && request.tasks !== null ? { tasks: request.tasks } : {}),
     ...(request.download_url === null || request.download_expires_at === null
       ? {}
       : {
@@ -134,6 +138,13 @@ async function fulfil(
       // The declaration's data, and the data of what depends on it (see deletions.ts).
       await eraseDeclaration(inst, request.subject, request.declaration);
     }
+    // What the SDK cannot delete itself becomes a deletion task of this request (protocol §7).
+    await settleHoldings(
+      inst,
+      request.subject,
+      request.declaration === null ? undefined : dependentsOf(inst, request.declaration),
+      { cause: "erasure", request: request.id },
+    );
     return null;
   }
   const { deliverExport } = inst.options;
@@ -146,6 +157,7 @@ async function fulfil(
     generatedAt: toTimestamp(inst.now()),
     records: await subjectEvents(inst, request.subject),
     stores,
+    holdings: await holdingsDocument(inst, request.subject),
   });
 }
 
@@ -154,6 +166,11 @@ async function fulfil(
  * data labelled with the request's declaration), an export gathers it and hands it to
  * `deliverExport`. A failure leaves the request for the next run, up to
  * {@link MAX_REQUEST_ATTEMPTS}. The status is then reported to core.
+ *
+ * An erasure is `completed` here when the app's own part is done (protocol §11): its automatic
+ * deletion ran and its deletion tasks were sent. While core cannot be reached to take the tasks,
+ * the request stays `in_progress`, and that is no failed attempt. The report names the number
+ * of tasks; core completes the request when all of them are done.
  *
  * An erasure does not remove the app's copy of the consent records: core holds the records, and
  * the next sync would bring them back. Core erases them on its side.
@@ -174,14 +191,30 @@ export async function processRequest(inst: Instance, id: string): Promise<void> 
       .run();
     try {
       const download = await fulfil(inst, request);
-      await db
-        .prepare(
-          `UPDATE ${t.requests} SET status = 'completed', completed_at = ?1, updated_at = ?1,
-             download_url = ?2, download_expires_at = ?3
-           WHERE id = ?4`,
-        )
-        .bind(toTimestamp(inst.now()), download?.url ?? null, download?.expiresAt ?? null, id)
-        .run();
+      if (request.kind === "erasure") await sendTasks(inst);
+      const made = await requestTasks(inst, id);
+      if (made.pending > 0) {
+        // Core has not taken every task yet. That is not a failure of the request.
+        await db
+          .prepare(`UPDATE ${t.requests} SET attempts = attempts - 1 WHERE id = ?`)
+          .bind(id)
+          .run();
+      } else {
+        await db
+          .prepare(
+            `UPDATE ${t.requests} SET status = 'completed', completed_at = ?1, updated_at = ?1,
+               download_url = ?2, download_expires_at = ?3, tasks = ?5
+             WHERE id = ?4`,
+          )
+          .bind(
+            toTimestamp(inst.now()),
+            download?.url ?? null,
+            download?.expiresAt ?? null,
+            id,
+            request.kind === "erasure" ? made.taken : null,
+          )
+          .run();
+      }
     } catch (error) {
       inst.report("request", error);
       if (request.attempts + 1 >= MAX_REQUEST_ATTEMPTS) {

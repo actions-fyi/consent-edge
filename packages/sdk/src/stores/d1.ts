@@ -5,13 +5,14 @@
  */
 import type { SubjectId, SubjectKind } from "@consentedge/schema";
 import { ConfigurationError } from "../errors.ts";
+import { dropHoldingsAt, NO_REF, ownerOf, refOf, storeTarget } from "../holdings.ts";
 import type { Instance } from "../instance.ts";
 import { isLabelled, reveal, seal, type Labelled } from "../labelled.ts";
 import type { Refused } from "../refused.ts";
 import type { BuildDeclaration, DeclarationId, Reach } from "../register.ts";
 import { currentScope } from "../scope.ts";
 import { bindingOf, requireIdentifier, requireRegistered, Store, subjectKey } from "./store.ts";
-import { admit, type Written } from "./write.ts";
+import { admit, hold, type Written } from "./write.ts";
 
 /** A column of a table: the declaration its data belongs to and the type of its values. */
 export interface Column<out T, out D extends string> {
@@ -234,6 +235,7 @@ export class Table<C extends Columns> extends Store {
     values: Values<C>,
     statement: (names: string[]) => string,
     extra: unknown[] = [],
+    where?: Where<C>,
   ): Promise<Written | Refused> {
     const scope = currentScope();
     requireRegistered(scope.inst, this);
@@ -244,6 +246,20 @@ export class Table<C extends Columns> extends Store {
       entries.map(([name, value]) => ({ declaration: this.#known(name).declaration, value })),
     );
     if (!Array.isArray(admitted)) return admitted;
+    // The row's subject column names the owner and is the row key; it is among the values of an
+    // insert or in the condition of an update.
+    const subjectColumn = this.definition.subject.column;
+    const at = entries.findIndex(([name]) => name === subjectColumn);
+    const named = where?.[subjectColumn];
+    const key = at === -1 ? (isLabelled(named) ? reveal(named) : named) : admitted[at];
+    const owner = ownerOf(scope.inst, this.definition.subject.kind, key);
+    await hold(
+      scope,
+      this,
+      entries.map(([name]) => this.#known(name).declaration),
+      owner,
+      owner === undefined ? NO_REF : refOf(key),
+    );
     const result = await this.#db(scope.inst)
       .prepare(statement(entries.map(([name]) => name)))
       .bind(...admitted, ...extra)
@@ -272,6 +288,7 @@ export class Table<C extends Columns> extends Store {
       (names) =>
         `UPDATE ${this.name} SET ${names.map((name) => `${name} = ?`).join(", ")}${condition.sql}`,
       condition.values,
+      where,
     );
   }
 
@@ -284,6 +301,16 @@ export class Table<C extends Columns> extends Store {
       .prepare(`DELETE FROM ${this.name}${condition.sql}`)
       .bind(...condition.values)
       .run();
+    // A deletion by the subject column takes the subject's rows: nothing of it is held here.
+    const named = where[this.definition.subject.column];
+    const owner = ownerOf(
+      inst,
+      this.definition.subject.kind,
+      isLabelled(named) ? reveal(named) : named,
+    );
+    if (owner !== undefined && Object.keys(where).length === 1) {
+      await dropHoldingsAt(inst, storeTarget(this.id), { subject: owner });
+    }
     return { changes: result.meta.changes };
   }
 

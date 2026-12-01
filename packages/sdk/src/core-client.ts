@@ -5,6 +5,8 @@
  */
 import {
   buildPath,
+  DeletionTasksListResponseSchema,
+  DeletionTasksResponseSchema,
   EventsBatchResponseSchema,
   isProblem,
   isSupportedProtocol,
@@ -17,19 +19,27 @@ import {
   RequestStatusReportResponseSchema,
   ROUTES,
   signAppToken,
+  SiteSettingsSchema,
   SubjectEventsResponseSchema,
   SyncBucketResponseSchema,
   SyncRootResponseSchema,
+  WaitingReportResponseSchema,
+  type DeletionTask,
+  type DeletionTasksListResponse,
+  type DeletionTasksResponse,
   type EventRecord,
   type EventsBatchResponse,
   type Jwks,
   type PolicyInForceResponse,
   type RequestStatusReport,
   type RequestStatusReportResponse,
+  type SiteSettings,
   type SubjectEventsResponse,
   type SubjectId,
   type SyncBucketResponse,
   type SyncRootResponse,
+  type WaitingReport,
+  type WaitingReportResponse,
 } from "@consentedge/schema";
 import * as v from "valibot";
 import { CoreResponseError, CoreUnreachableError } from "./errors.ts";
@@ -179,6 +189,64 @@ export async function postRequestStatus(
   const response = await send(inst, "POST", buildPath(ROUTES.requestStatus, { id }), report);
   if (response.status === 404) return null;
   return response.ok ? parse(RequestStatusReportResponseSchema, response) : fail(response);
+}
+
+/**
+ * `GET /v1/apps/{app}/settings` (protocol §11, "Site settings"): what an administrator set for
+ * the site, with the validity of a consent and the ask-again lead. `null` when core answers 404.
+ */
+export async function getSiteSettings(inst: Instance): Promise<SiteSettings | null> {
+  const response = await send(inst, "GET", buildPath(ROUTES.siteSettings, { app: inst.app }));
+  if (response.status === 404) return null;
+  return response.ok ? parse(SiteSettingsSchema, response) : fail(response);
+}
+
+/**
+ * `POST /v1/apps/{app}/deletion-tasks` (protocol §11): hands core up to 500 deletion tasks,
+ * without their IDs. Sending a task again changes nothing.
+ */
+export async function postDeletionTasks(
+  inst: Instance,
+  tasks: readonly DeletionTask[],
+): Promise<DeletionTasksResponse> {
+  const path = buildPath(ROUTES.deletionTasks, { app: inst.app });
+  const response = await send(inst, "POST", path, { tasks });
+  if (!response.ok) return fail(response);
+  const parsed = await parse(DeletionTasksResponseSchema, response);
+  if (parsed.results.length !== tasks.length) {
+    throw new CoreResponseError("Core answered for another number of tasks", response.status);
+  }
+  return parsed;
+}
+
+/**
+ * `GET /v1/apps/{app}/deletion-tasks` (protocol §11): one page of the tasks core keeps for a
+ * subject that were marked done, to catch up on a lost `deletion_task.done` webhook.
+ */
+export async function getDoneDeletionTasks(
+  inst: Instance,
+  subject: SubjectId,
+  cursor?: string,
+): Promise<DeletionTasksListResponse> {
+  const path = buildPath(
+    ROUTES.deletionTaskList,
+    { app: inst.app },
+    { status: "done", subject, cursor },
+  );
+  const response = await send(inst, "GET", path);
+  return response.ok ? parse(DeletionTasksListResponseSchema, response) : fail(response);
+}
+
+/**
+ * `POST /v1/apps/{app}/waiting` (protocol §11, "Waiting records"): tells core how many records
+ * the app holds for retry, and since when. It names no party and no record.
+ */
+export async function postWaiting(
+  inst: Instance,
+  report: WaitingReport,
+): Promise<WaitingReportResponse> {
+  const response = await send(inst, "POST", buildPath(ROUTES.waiting, { app: inst.app }), report);
+  return response.ok ? parse(WaitingReportResponseSchema, response) : fail(response);
 }
 
 /** Core's key set from `/.well-known/jwks.json` (protocol §1). Sent without a token. */

@@ -3,6 +3,7 @@
  * another party, record a withdrawal, open the privacy portal, run the SDK's maintenance.
  */
 import {
+  deletionGuidance,
   jurisdictionCode,
   MAX_TOKEN_LIFETIME_SEC,
   parseEvent,
@@ -12,13 +13,16 @@ import {
   toTimestamp,
   unknownJurisdiction,
   withEventId,
+  type DeletionGuidance,
   type EventInput,
+  type HoldingsDocument,
   type StoredEvent,
   type SubjectId,
 } from "@consentedge/schema";
 import { forgetDecisions } from "./decide.ts";
 import { processDeletions } from "./deletions.ts";
 import { ConsentedgeError, RecordRefusedError } from "./errors.ts";
+import { holdingsDocument } from "./holdings.ts";
 import { runMaintenance, type MaintenanceRun } from "./maintenance.ts";
 import type { SessionIdentity } from "./options.ts";
 import { flushOutbox } from "./outbox.ts";
@@ -81,7 +85,9 @@ export function asParty<R>(
 /**
  * Records that the current party withdraws its consent to declarations (protocol §7). The
  * withdrawal takes effect at once, in this request and in every later one; it is sent to core
- * and the data labelled with the declarations is deleted after the response.
+ * and the data labelled with the declarations is deleted after the response. Where the SDK
+ * cannot delete itself, the party's holdings decide: a deletion task goes to core for each
+ * manual step, also after the response. `userGuidance` says what is left for the user.
  *
  * Throws a `RecordRefusedError` when there is no party, when the person acting may not withdraw
  * for the party (`consent.manage`), or when a declaration is not one the party can withdraw
@@ -143,6 +149,43 @@ export async function withdraw(declarations: readonly DeclarationId[]): Promise<
     })(),
   );
   return event;
+}
+
+/**
+ * What the app holds of a party, and where (protocol §7, "Holdings and deletion"): the stores
+ * its labelled data was written to and the hosts it was sent to, each with the declaration, a
+ * reference and the time. Never a value. Without an argument it is about the party of the
+ * current request; else about the user a session names, or a subject ID as records name it.
+ */
+export async function holdingsOf(party?: SessionIdentity | SubjectId): Promise<HoldingsDocument> {
+  const scope = currentScope();
+  const subject =
+    party === undefined
+      ? scope.party?.subject
+      : typeof party === "string"
+        ? party
+        : partyOfSession(scope.inst, party).subject;
+  if (subject === undefined || subjectKind(subject) === undefined) {
+    throw new ConsentedgeError("holdingsOf needs a party: a session or a subject ID");
+  }
+  return holdingsDocument(scope.inst, subject);
+}
+
+/**
+ * What a user is told to do themself after a withdrawal or an erasure (protocol §12, "Deletion
+ * guidance"): every deletion rule of the method `user` of the declarations given, or of all of
+ * them for `"all"`, each with its text and, if the policy names one, a link. It is taken from
+ * the policy version in force (the build's declarations until one was read), not from the
+ * party's holdings. The text is plain text; an app that makes HTML of it escapes it.
+ */
+export async function userGuidance(
+  declarations: readonly DeclarationId[] | "all",
+): Promise<DeletionGuidance[]> {
+  const { inst } = currentScope();
+  const policy = await inForce(inst);
+  const known =
+    policy.declarations.length > 0 ? policy.declarations : [...inst.declarations.values()];
+  return deletionGuidance(known, declarations);
 }
 
 /**

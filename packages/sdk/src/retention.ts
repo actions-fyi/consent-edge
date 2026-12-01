@@ -3,6 +3,7 @@
  * removed from every store that names the declaration (protocol §3, `retention`).
  */
 import { durationSeconds } from "@consentedge/schema";
+import { dropHoldingsBefore, storeTarget } from "./holdings.ts";
 import type { Instance } from "./instance.ts";
 
 /** What one run of {@link sweepRetention} did. */
@@ -27,6 +28,8 @@ export async function sweepRetention(inst: Instance): Promise<RetentionRun> {
       if (!store.declarations.includes(declaration.id)) continue;
       try {
         await store.sweep(inst, declaration.id, cutoff);
+        // A holding nothing renewed since the cutoff names data the sweep removed.
+        await dropHoldingsBefore(inst, storeTarget(store.id), declaration.id, cutoff);
       } catch (error) {
         failed = true;
         inst.report("retention", error);

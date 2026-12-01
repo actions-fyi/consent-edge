@@ -126,7 +126,7 @@ test("a refusal that may pass is offered again; a final one leaves the synced se
   expect(w.core.events.has(event.id)).toBe(true);
   expect((await localRoot(w.inst)).root).toBe((await w.core.syncState()).root);
 
-  // After a week a transient refusal is final.
+  // A transient refusal never becomes final by itself (protocol §11, "Waiting records").
   const other = w.user();
   await w.core.consent(person(other), ["newsletter"]);
   await sync(w.inst);
@@ -135,11 +135,16 @@ test("a refusal that may pass is offered again; a final one leaves the synced se
     { session: { user: other }, consent: await w.gate.header(w.core, person(other)) },
     () => withdraw(["newsletter"]),
   );
-  w.clock.now += 8 * DAY;
+  // Nothing is given up on: after any time the record still waits and is offered again.
+  w.clock.now += 400 * DAY;
   expect(await flushOutbox(w.inst)).toEqual({ sent: 0, rejected: 1 });
-  expect(await outboxCounts(w.inst)).toEqual({ pending: 0, retrying: 0, rejected: 1 });
+  expect(await outboxCounts(w.inst)).toEqual({ pending: 1, retrying: 1, rejected: 0 });
   // Stopping is never undone by a refusal: the app still treats it as withdrawn.
   expect(await entitled(w, other, "newsletter")).toBe("consent_withdrawn");
+  w.core.unknownDeclarations.clear();
+  w.clock.now += DAY;
+  expect(await flushOutbox(w.inst)).toEqual({ sent: 1, rejected: 0 });
+  expect(await outboxCounts(w.inst)).toEqual({ pending: 0, retrying: 0, rejected: 0 });
   expect((await sync(w.inst)).complete).toBe(true);
   expect((await localRoot(w.inst)).root).toBe((await w.core.syncState()).root);
 });

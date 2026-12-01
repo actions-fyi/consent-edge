@@ -340,6 +340,8 @@ test("a queue message travels with its labels and its party, and is handled for 
     },
     region: "DE",
     gpc: false,
+    // The reference of the party's holding at the queue, while the message is in transit.
+    ref: expect.any(String),
   });
 
   // The consumer has no request and no consent header: the app's own records decide. They do

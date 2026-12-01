@@ -18,6 +18,7 @@ import { deliver, flushOutbox } from "./outbox.ts";
 import { bucketSubjects, localRoot, refreshDigests, subjectEventIds } from "./state/digests.ts";
 import { acceptEvents, applyEvents, eventsById, rejectedEventIds } from "./state/events.ts";
 import { refreshPolicy } from "./state/policy.ts";
+import { refreshSettings } from "./state/settings.ts";
 import { refreshCoreJwks } from "./verify.ts";
 
 /** What one sync run did. */
@@ -158,7 +159,8 @@ async function differingSubjects(
  * Runs the sync procedure of protocol §9. Never throws because of core: an unreachable core gives
  * `ok: false`, and everything stays queued for the next run.
  *
- * A full run: send the outbox; read the policy version in force and core's key set; compare
+ * A full run: send the outbox; read the policy version in force, the site's settings and core's
+ * key set; compare
  * roots, then the differing buckets, then exchange events for each differing subject, both ways.
  * At most `maxSubjectsPerSync` subjects are exchanged; a run that leaves subjects over is not
  * `complete`, and the next run goes on where it stopped.
@@ -175,7 +177,7 @@ export async function sync(inst: Instance, options: SyncOptions = {}): Promise<S
     received: 0,
     subjects: 0,
     policyChanged: false,
-    deletions: { done: 0, superseded: 0, failed: 0 },
+    deletions: { done: 0, superseded: 0, failed: 0, tasks: 0 },
   };
   try {
     await inst.ready();
@@ -183,6 +185,7 @@ export async function sync(inst: Instance, options: SyncOptions = {}): Promise<S
     result.sent += flushed.sent;
     result.rejected += flushed.rejected;
     result.policyChanged = await refreshPolicy(inst);
+    await refreshSettings(inst);
     if (options.subjects) {
       for (const subject of [...new Set(options.subjects)].slice(0, inst.maxSubjectsPerSync)) {
         await exchange(inst, subject, result);

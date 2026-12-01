@@ -125,6 +125,7 @@ test("a consent header that does not verify counts for nothing", async () => {
       policyVersion: 1,
       consentVersion: 1,
       answered: null,
+      presented: ["newsletter"],
       grants: { newsletter: { state: "granted" as const, revision: 1 } },
     },
     jur: { country: "DE", region: null, rule: null, gpc: [] },

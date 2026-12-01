@@ -14,6 +14,7 @@ import {
 import { decide } from "./decide.ts";
 import { requireFrame } from "./declaration.ts";
 import { LabelError } from "./errors.ts";
+import { hostTarget, keepHoldings, NO_REF, requireRef, scopeOwner } from "./holdings.ts";
 import { isLabelled, reveal, type Labelled } from "./labelled.ts";
 import { Refused } from "./refused.ts";
 import { currentScope } from "./scope.ts";
@@ -37,7 +38,7 @@ function problemResponse(body: Problem, init?: ResponseInit): Response {
  * The response for a refusal, as a problem (protocol §1, §12): `consent_required` (403) with the
  * declaration and the path of the consent page; `declaration_not_offered` (503) when no approved
  * policy version offers the declaration; `not_found` (404) where the declaration does not apply
- * in the party's jurisdiction. The problem carries the `reason`.
+ * in the party's jurisdiction or outside its zones. The problem carries the `reason`.
  */
 export function respondRefused(refused: Refused, init?: ResponseInit): Response {
   const extensions = { reason: refused.reason };
@@ -47,10 +48,15 @@ export function respondRefused(refused: Refused, init?: ResponseInit): Response 
       init,
     );
   }
-  if (refused.reason === "not_in_jurisdiction") {
+  // Outside its zones a declaration is not available, like one outside its jurisdiction
+  // (protocol §8, "Zones").
+  if (refused.reason === "not_in_jurisdiction" || refused.reason === "outside_zone") {
     return problemResponse(
       problem("not_found", {
-        detail: "This is not available where you are.",
+        detail:
+          refused.reason === "outside_zone"
+            ? "This is not available on this part of the site."
+            : "This is not available where you are.",
         extensions: { ...extensions, declarations: [refused.declaration] },
       }),
       init,
@@ -101,10 +107,21 @@ export async function respond(
  * of that declaration (protocol §3, `hosts`); otherwise it throws a `LabelError`. The response
  * is returned as it is: it is inside the declaration's code, and what the code returns is
  * labelled with the declaration.
+ *
+ * The party of the request then has a holding at that host (protocol §7). `options.ref` is the
+ * app's reference for what the recipient now holds, such as the ID the recipient knows the
+ * record by. It is an identifier, never the value. With it a deletion task can say what to
+ * delete there.
  */
-export async function outbound(url: string | URL, init?: RequestInit): Promise<Response> {
+export async function outbound(
+  url: string | URL,
+  init?: RequestInit,
+  options: { ref?: string } = {},
+): Promise<Response> {
   const frame = requireFrame("An outbound request");
-  const { inst } = currentScope();
+  const scope = currentScope();
+  const { inst } = scope;
+  const ref = options.ref === undefined ? NO_REF : requireRef(options.ref);
   const target = new URL(url);
   const patterns = inst.declarations.get(frame.declaration)?.hosts ?? [];
   if (!patterns.some((pattern) => matchesHostPattern(pattern, target.hostname))) {
@@ -113,6 +130,11 @@ export async function outbound(url: string | URL, init?: RequestInit): Promise<R
       `Declaration ${frame.declaration} lists no host pattern for this outbound request`,
       [frame.declaration],
     );
+  }
+  const subject = scopeOwner(scope);
+  const host = hostTarget(target.hostname);
+  if (subject !== undefined && host !== undefined) {
+    await keepHoldings(inst, [{ subject, declaration: frame.declaration, target: host, ref }]);
   }
   const send = inst.options.outboundFetch ?? fetch;
   return send(target.href, init);

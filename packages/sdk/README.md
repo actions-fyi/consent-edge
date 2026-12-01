@@ -14,6 +14,9 @@ The integration kit's runtime for TypeScript apps on Cloudflare Workers.
 - **The app keeps a copy of its parties' consent records** in its own D1 database and exchanges
   it with core in the background. No request path of the app depends on core being reachable.
   Only `core-client.ts` sends requests to core.
+- **The SDK notes where labelled data went**: a holding for every store write and every
+  outbound request, by owner party, never the value. Deletion, deletion tasks for the privacy
+  contact and the answer to "what do you hold of me" come from the holdings.
 
 The SDK does not check routes. Serving or refusing a request is the middleware's job
 ([PROTOCOL.md](../../PROTOCOL.md) §12). Every protocol type, header name, route and decision
@@ -85,7 +88,7 @@ export const build = {
   app: "example",
   // The snapshot of every declaration of PRIVACY.md (`snapshotDeclarations`), sorted by ID:
   // id, revision, optional, owner, category, jurisdiction, dependsOn, data, recipients, hosts,
-  // scripts, retention (if any), cookies, storage, block.
+  // scripts, retention (if any), cookies, storage, zones, deletion, block.
   declarations: [
     { id: "account", revision: 1, optional: false, owner: "person", dependsOn: [] /* … */ },
     {
@@ -141,7 +144,7 @@ declaration("newsletters");
 `tsgo` answers:
 
 ```
-error TS2345: Argument of type '"newsletters"' is not assignable to parameter of type '"account" | "catalogue" | "newsletter" | "performance-tracking" | "team-directory"'.
+error TS2345: Argument of type '"newsletters"' is not assignable to parameter of type '"account" | "catalogue" | "members-area" | "members-chat" | "newsletter" | "performance-tracking" | "reading-habits" | "team-directory"'.
 ```
 
 Data wired into code whose declaration does not depend on its label:
@@ -237,9 +240,12 @@ In both forms, when the code is about to run:
 2. Every label of every argument must be within the reach of the declaration (`LabelError`
    otherwise).
 3. The SDK decides whether the current party is entitled to the declaration, with its
-   dependencies, its jurisdiction and Global Privacy Control (protocol §8; see "Decisions").
+   dependencies, its jurisdiction, its zones and Global Privacy Control (protocol §8; see
+   "Decisions").
 4. Not entitled: the code does not run. The result is a `Refused` with `declaration`, `reason`
-   and, for `dependency_not_entitled`, `dependency`.
+   and, for `dependency_not_entitled`, `dependency`. On a path outside the zones of the
+   declaration the reason is `outside_zone`. For a required declaration with zones that the
+   party was not shown yet it is `not_presented`.
 5. Entitled: the code runs. Its result is labelled with the declaration and with every label
    that went in or was opened. The declaration and those labels count as processed.
 
@@ -332,8 +338,9 @@ nobody.
 - R2 objects keep their labels in the custom metadata `consentedge-labels`.
 - A value that was not written through the SDK is not read (`LabelError`).
 
-**Queues.** `send` wraps the message in the envelope and adds the current party, its place and
-whether the GPC signal was set. `receive(message, handler)` runs the handler for that party.
+**Queues.** `send` wraps the message in the envelope and adds the current party, its place,
+whether the GPC signal was set, and the reference of the party's holding at the queue (`ref`
+in the options, or one the SDK makes up). `receive(message, handler)` runs the handler for that party.
 There is no request and no consent header in a consumer, so decisions come from the app's own
 records, as they are when the message is handled. A party that withdrew in between is refused.
 
@@ -344,6 +351,8 @@ records, as they are when the message is handled. A party that withdrew in betwe
 3. The current party must be entitled to every declaration written to. If not, nothing is written
    and the answer is a `Refused`.
 4. The declarations written to count as processed.
+5. A holding is kept for each declaration written to (see "Holdings"), before the data is
+   written.
 
 ## Outputs
 
@@ -354,17 +363,19 @@ records, as they are when the message is handled. A party that withdrew in betwe
 | `table.insert`, `table.update`   | See "Writes"                                                                |
 | `kvStore.put`, `r2Store.put`     | See "Writes"                                                                |
 | `queueStore.send`                | See "Writes"                                                                |
-| `outbound(url, init)`            | Inside declaration code, to a host that matches the declaration's `hosts`   |
+| `outbound(url, init, { ref? })`  | Inside declaration code, to a host that matches the declaration's `hosts`   |
 | `log(event, fields)`             | Always, but a labelled value is written as its labels, never as its content |
 
 - `respond` sends a string as text and anything else as JSON. Plain data is sent as it is. A
   labelled value inside plain data is a type error; use `combine`. If the party is not entitled
   to a label, the response is `respondRefused` for it.
 - `respondRefused` answers `consent_required` (403) with the declaration and the path of the
-  consent page, `declaration_not_offered` (503), or `not_found` (404) for `not_in_jurisdiction`.
-  The problem carries `reason`.
+  consent page, `declaration_not_offered` (503), or `not_found` (404) for `not_in_jurisdiction`
+  and `outside_zone`. The problem carries `reason`.
 - `outbound` returns the response as it is. It is inside declaration code, and what that code
-  returns is labelled with the declaration.
+  returns is labelled with the declaration. The party of the request then has a holding at the
+  host. `ref` is the app's reference for what the recipient now holds, such as the ID the
+  recipient knows the record by: an identifier, never the value. A deletion task names it.
 - No declaration allows labelled data in a log.
 
 ## The party of a request
@@ -415,7 +426,20 @@ another party, for background work. What it processes counts for the request aro
   not list a declaration, the reason is worked out from the state the header carries.
 - **For any other party, and without a consent header**, the decision is made from the app's own
   records and the policy version in force as last read from core: `entitled()` with the grants
-  of `computeConsentState`, the validity (`consentValidity`), the jurisdiction and `gpcRefused`.
+  and the `presented` list of `computeConsentState`, the site's two periods, the jurisdiction,
+  the path of the request and `gpcRefused`.
+- **Zones.** The path is the request's, as zones see it (`zonePath`). A declaration with zones
+  is entitled only on a path inside them. The middleware decided for the same path, so `ent`
+  lists a zoned declaration only inside its zones. Outside a request (a queue consumer, a
+  scheduled run, `asParty`, the consent query for a user ID) there is no path: the decision is
+  about the site as a whole, and zones do not limit it.
+- **A required declaration with zones** needs no consent, but it must have been presented to
+  the party for the policy version in force (`not_presented` otherwise).
+- **The two periods** (protocol §7) are the site's settings at core: the validity, after which a
+  consent reads `expired`, and the ask-again lead. The SDK reads them with every sync. Until
+  then the `consentValidity` option or the default (`P1Y`) stands in. A consent inside the
+  ask-again lead still counts: asking again is the middleware's job. The answer is a new
+  consent record of the same party and arrives through sync.
 - **The jurisdiction** is the header's. Without a header it is resolved from Cloudflare's
   location data of the request (`request.cf.country`, `regionCode`), like the middleware does. In
   a queue consumer it is the one the message carries. Elsewhere it is unknown, which gets the
@@ -444,6 +468,50 @@ To leave a feature out up front:
 - The place is `region` (`DE`, `US-CA`), else the place of the party's latest consent record,
   else unknown. Global Privacy Control is a signal of a request and is not applied here.
 
+## Holdings
+
+Whenever labelled data is stored or sent out, the SDK keeps a **holding** (protocol §7,
+"Holdings and deletion"): `{ subject, declaration, target, ref, heldAt }`. It says whose data
+went where and what finds it again. It never holds the value.
+
+| Where the data goes            | Target                       | Owner (`subject`)                          | `ref`                                           |
+| ------------------------------ | ---------------------------- | ------------------------------------------ | ----------------------------------------------- |
+| `table.insert`, `table.update` | store `d1:<BINDING>.<name>`  | The subject the row's subject column names | That column's value: the row key                |
+| `kvStore.put`, `r2Store.put`   | store `kv:…`, `r2:…`         | The subject whose ID the key starts with   | The key                                         |
+| `queueStore.send`              | store `queue:<BINDING>`      | The party of the scope                     | `options.ref`, or one the SDK makes up          |
+| `outbound(url, init, { ref })` | host, in normalised spelling | The party of the scope                     | `ref`, the app's reference; `-` when none given |
+
+- One holding per declaration written to, per owner, target and reference. Keeping it again
+  renews its time.
+- Where the place names no owner (a store with `subject: null`, a table write that names no
+  row by its subject column), the owner is the party of the scope, and for the table write the
+  reference is `-`. Without a party nothing is kept: the data is about nobody.
+- A holding is dropped when the data is gone: the app deletes it (`kvStore.delete`,
+  `r2Store.delete`, `table.delete` by the subject column), the retention sweep removes it, a
+  queue message was handled, the SDK deleted it after a withdrawal or an erasure, or the
+  privacy contact marked the deletion task done.
+- `holdingsOf(party?)` answers "what do you hold of this party" as a `HoldingsDocument`: for
+  the party of the request, for a session (`{ user }`) or for a subject ID. An export contains
+  the same document (`ExportBundle.holdings`).
+- A store's name must be at most 256 printable ASCII characters without spaces
+  (`ConfigurationError` otherwise): it names the store in holdings and in `deletion` rules.
+
+**What happens to a holding when the data must go** is decided by `deletionFor` from the
+declaration's `deletion` rules in `PRIVACY.md` (protocol §3):
+
+| Decision    | When                                    | The SDK                                                                                           |
+| ----------- | --------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `automatic` | A store no rule names                   | Deletes the data and drops the holding                                                            |
+| `manual`    | A rule says so, or a host no rule names | Makes a deletion task for core, with the rule's text as instructions. The holding stays till done |
+| `user`      | A rule says so                          | Sends nothing. `userGuidance(declarations \| "all")` gives the app the text and link to show      |
+
+- A deletion task rests in the app's database (table `tasks`) and is sent to core after the
+  response and by every scheduled run, until core takes it. No request waits for core.
+- One open task per holding, cause and request: making it again changes nothing.
+- When the privacy contact marks a task done, core sends `deletion_task.done`: the holding is
+  dropped. The scheduled run also asks core for done tasks, so a lost webhook loses time only.
+- The rules come from the policy version in force, else from the build.
+
 ## Withdrawal, deletion, retention
 
 - `withdraw(declarations)` records a `withdrawn` event for the current party (protocol §7). It
@@ -452,9 +520,10 @@ To leave a feature out up front:
   `recordRefusal` (`not_optional`, `wrong_party_kind`, `unknown_declaration`).
 - The app cannot record consent. Consent is given on the middleware's page and arrives through
   sync.
-- **Deletion is driven by the labels.** When a withdrawal is stored, in the app or from core, a
-  deletion order is written for each declaration that then reads `withdrawn`. `processDeletions`
-  carries the orders out:
+- **Deletion is driven by the labels.** When a record that ends a consent is stored, in the app
+  or from core, a deletion order is written for each declaration that then reads `withdrawn`,
+  or reads `declined` after it was allowed once (a later decline). `processDeletions` carries
+  the orders out:
   - a table whose subject column belongs to the declaration loses the subject's rows;
   - any other table has the declaration's columns set to `NULL` for the subject;
   - a KV or R2 store of the declaration loses the subject's keys.
@@ -462,30 +531,39 @@ To leave a feature out up front:
     on it (`dependentsOf`): such data may be derived from the withdrawn one, and the dependent
     declaration is no longer entitled. The same holds for an erasure of one declaration.
   - An order that a later consent superseded is dropped. A failed order stays and is retried.
+  - Then the party's holdings of those declarations are gone through (see "Holdings"): what the
+    SDK deleted is dropped, and what needs a manual step becomes a deletion task.
 - **Retention.** `sweepRetention` goes through every declaration with a `retention`: rows whose
   `age` column for that declaration is older are deleted or have the columns set to `NULL`, by
   the same rule; R2 objects are deleted by their upload time; KV values expire by themselves.
 - **Data-subject requests** (protocol §11). An erasure removes the subject's data from every
-  store, or with `declaration` only the data labelled with it. An export gathers what every
-  store holds about the subject, plus the consent records, and hands it to `deliverExport`. The
-  status is reported to core. After `MAX_REQUEST_ATTEMPTS` failures a request is `failed`.
+  store, or with `declaration` only the data labelled with it, and goes through the subject's
+  holdings: each manual step becomes a deletion task of the request. The request is `completed`
+  here when the automatic deletion ran and the tasks were sent. While core cannot be reached
+  for the tasks it stays `in_progress`, and that is no failed attempt. The status report names
+  the number of tasks (`tasks`); core completes the request when all of them are done. An
+  export gathers what every store holds about the subject, the holdings and the consent
+  records, and hands it to `deliverExport`. The status is reported to core. After
+  `MAX_REQUEST_ATTEMPTS` failures a request is `failed`.
 - `portalUrl()` gives the privacy portal's URL with a fresh identity token in the fragment.
 
-`maintain()` runs sync, deletions, requests and the retention sweep. `withConsentedge` does it
-on every scheduled event unless `maintainOnSchedule` is `false`.
+`maintain()` runs sync, deletions, deletion tasks, requests and the retention sweep, and tells
+core how many records still wait. `withConsentedge` does it on every scheduled event unless
+`maintainOnSchedule` is `false`. Give the Worker a cron trigger: the scheduled run is what
+offers everything again that core has not taken yet.
 
 ## Paths the SDK serves
 
-| Path                                    | Content                                                             |
-| --------------------------------------- | ------------------------------------------------------------------- |
-| `/.well-known/consentedge/PRIVACY.md`   | `build.privacy`, `text/markdown; charset=utf-8`                     |
-| `/.well-known/consentedge/routes.json`  | `build.routes`                                                      |
-| `/.well-known/consentedge/identity`     | `{ assertion }` for the request's session, or `{ assertion: null }` |
-| `/.well-known/jwks.json`                | The app's public keys, for the middleware and for core              |
-| `<basePath>/export`, `<basePath>/erase` | Start a data-subject request (signed by core)                       |
-| `<basePath>/requests/{id}`              | Its status (signed by core)                                         |
-| `<basePath>/webhooks`                   | `sync.poke`, `policy.in_force`, `request.created` (signed)          |
-| `<basePath>/.well-known/jwks.json`      | The app's public keys                                               |
+| Path                                    | Content                                                                          |
+| --------------------------------------- | -------------------------------------------------------------------------------- |
+| `/.well-known/consentedge/PRIVACY.md`   | `build.privacy`, `text/markdown; charset=utf-8`                                  |
+| `/.well-known/consentedge/routes.json`  | `build.routes`                                                                   |
+| `/.well-known/consentedge/identity`     | `{ assertion }` for the request's session, or `{ assertion: null }`              |
+| `/.well-known/jwks.json`                | The app's public keys, for the middleware and for core                           |
+| `<basePath>/export`, `<basePath>/erase` | Start a data-subject request (signed by core)                                    |
+| `<basePath>/requests/{id}`              | Its status (signed by core)                                                      |
+| `<basePath>/webhooks`                   | `sync.poke`, `policy.in_force`, `request.created`, `deletion_task.done` (signed) |
+| `<basePath>/.well-known/jwks.json`      | The app's public keys                                                            |
 
 `basePath` defaults to `/consentedge`. It is the path part of the base URL the app registers at
 core. Requests from core are verified against core's key set (cached in D1, read again at most
@@ -496,28 +574,37 @@ is handled once. Any other path is the app's.
 
 The SDK keeps these tables in the app's D1 database, under `tablePrefix` (`consentedge_`):
 
-| Table                         | Holds                                                            |
-| ----------------------------- | ---------------------------------------------------------------- |
-| `events`                      | The app's copy of its parties' events (protocol §7)              |
-| `outbox`                      | Events still to be sent to core, and those core refused for good |
-| `digests`, `buckets`, `dirty` | The app's side of the digest tree (protocol §9)                  |
-| `meta`                        | The policy version in force, key sets, the sync cursor           |
-| `deletions`                   | Deletions owed after withdrawals                                 |
-| `requests`                    | Data-subject requests                                            |
-| `seen`                        | Signature IDs and webhook IDs already handled                    |
-| `migrations`                  | The schema version                                               |
+| Table                         | Holds                                                                       |
+| ----------------------------- | --------------------------------------------------------------------------- |
+| `events`                      | The app's copy of its parties' events (protocol §7)                         |
+| `outbox`                      | Events still to be sent to core, and those core refused for good            |
+| `holdings`                    | Where labelled data went: owner, declaration, target, reference             |
+| `tasks`                       | Deletion tasks on their way to core, and those core holds                   |
+| `digests`, `buckets`, `dirty` | The app's side of the digest tree (protocol §9)                             |
+| `meta`                        | The policy version in force, the site's settings, key sets, the sync cursor |
+| `deletions`                   | Deletions owed after withdrawals                                            |
+| `requests`                    | Data-subject requests                                                       |
+| `seen`                        | Signature IDs and webhook IDs already handled                               |
+| `migrations`                  | The schema version                                                          |
 
 Nothing derived is stored: grants are computed from the events when they are asked for. No table
 has a column for an IP address, a user agent or free text. `src/db/migrations.ts` holds the
 schema; append a migration to change it.
 
 **Sync** (`src/sync.ts`) is the procedure of protocol §9: send the outbox, read the policy
-version in force and core's keys, compare roots, then buckets, then subjects, and exchange the
-missing events both ways. It never throws because of core. A run exchanges at most
-`maxSubjectsPerSync` subjects and the next goes on where it stopped. An event from core is
-accepted only with its own ID, subject and app. An event core refuses for a reason that may pass
-is offered again with a growing delay, for a week; any other refusal is final, and the event
-leaves the synced set. A refused withdrawal keeps counting in the app.
+version in force, the site's settings and core's keys, compare roots, then buckets, then
+subjects, and exchange the missing events both ways. It never throws because of core. A run
+exchanges at most `maxSubjectsPerSync` subjects and the next goes on where it stopped. An event
+from core is accepted only with its own ID, subject and app.
+
+**Nothing is lost when core cannot take a record** (protocol §11, "Waiting records"). The SDK
+has no queue of its own and so no dead-letter queue: an event and a deletion task rest in the
+app's D1 database until core has taken them, and the scheduled run offers them again, for as
+long as it takes. An event core refuses for a reason that may pass is offered again with a
+growing delay, at most six hours. Only a refusal core gives for good is final: the event then
+leaves the synced set. A refused withdrawal keeps counting in the app. After each scheduled run
+the SDK tells core how many records wait and since when (`POST /v1/apps/{app}/waiting`); a
+count of nothing is reported once.
 
 ## What the analyzer relies on
 
@@ -534,6 +621,8 @@ IDs, no registration by string at run time. A call whose ID is not a literal sho
 | `@declaration("<id>")` on a class method     | The method           |
 
 A marker's labels are its ID. Its node carries that label and every label that leads into it.
+A marker kept in a variable or a member first (`const mark = declaration("<id>")`, then
+`mark(fn)` or `@mark`) is followed by the analyzer too; the ID is still a literal.
 
 **Inputs** (graph `source` in brackets)
 
@@ -578,11 +667,11 @@ declaration. The target names are the stores' `id` at run time.
 | `<table>.insert(values, …)`, `<table>.update(where, values)` [`store`] | `d1:<BINDING>.<name>`, per column of `values` |
 | `<kv>.put(key, value)`, `<r2>.put(key, value)` [`store`]               | The store's ID                                |
 | `<queue>.send(value)` [`store`]                                        | `queue:<BINDING>`                             |
-| `outbound(url, init)` inside a step [`host`]                           | The host of a literal URL                     |
+| `outbound(url, init, options?)` inside a step [`host`]                 | The host of a literal URL                     |
 
 **Not data paths.** `consentTo`, `consentToFeature`, `userConsentTo`, `userConsentToFeature`,
-`withdraw`, `identify`, `asParty`, `portalUrl`, `maintain`, `log`,
-`respondRefused`, `isRefused`, `isLabelled`, `withConsentedge`.
+`withdraw`, `identify`, `asParty`, `portalUrl`, `holdingsOf`, `userGuidance`, `maintain`,
+`log`, `respondRefused`, `isRefused`, `isLabelled`, `withConsentedge`.
 
 **Reading around the SDK** is what the analyzer has to find, because the SDK cannot: `request.json()`,
 `request.headers`, `env.<BINDING>` and the global `fetch` in app code are inputs with
@@ -594,30 +683,30 @@ router.
 
 ## Options
 
-| Option                                | Meaning                                                             | Default            |
-| ------------------------------------- | ------------------------------------------------------------------- | ------------------ |
-| `build`                               | The `build` export of `consentedge.build.ts`                        | required           |
-| `db`                                  | The app's D1 database                                               | required           |
-| `coreUrl`                             | Core's base URL                                                     | required           |
-| `signingKey`                          | The app's Ed25519 private JWK, or its JSON                          | required           |
-| `siteOrigin`                          | The origin of the site the middleware stands on                     | required           |
-| `session`                             | `(request) => { user, organisation?, authority? } \| null`          | required           |
-| `organisationOf`                      | `(user) => organisation \| null`, for the consent query             | none               |
-| `features`                            | `{ name: [declaration IDs] }`                                       | none               |
-| `stores`                              | Every store of labelled data                                        | none               |
-| `basePath`                            | Path of the endpoints for core                                      | `/consentedge`     |
-| `gateKeys`                            | The middleware's public keys, instead of reading them from the site | read from the site |
-| `gateFetch`, `fetch`, `outboundFetch` | `fetch` for the middleware's keys, for core, for `outbound`         | the global `fetch` |
-| `consentValidity`                     | How long a consent lasts on this site                               | `P1Y`              |
-| `assumeBuildInForce`                  | Let the build stand in until a policy version was read from core    | `false`            |
-| `maintainOnSchedule`                  | Run `maintain()` on every scheduled event                           | `true`             |
-| `maxSubjectsPerSync`                  | Most subjects exchanged in one sync run                             | 100                |
-| `cacheTtlMs`                          | How long an isolate reuses the policy version it read from D1       | 30 000             |
-| `tablePrefix`                         | Prefix of the SDK's tables                                          | `consentedge_`     |
-| `portalUrl`, `coreIssuer`             | The privacy portal; the issuer of core's signatures                 | from `coreUrl`     |
-| `deliverExport`                       | Stores an export bundle and returns `{ url, expiresAt }`            | exports fail       |
-| `now`                                 | Clock in epoch milliseconds                                         | `Date.now`         |
-| `onError`                             | Told about failures of background work. The SDK itself logs nothing | none               |
+| Option                                | Meaning                                                                 | Default            |
+| ------------------------------------- | ----------------------------------------------------------------------- | ------------------ |
+| `build`                               | The `build` export of `consentedge.build.ts`                            | required           |
+| `db`                                  | The app's D1 database                                                   | required           |
+| `coreUrl`                             | Core's base URL                                                         | required           |
+| `signingKey`                          | The app's Ed25519 private JWK, or its JSON                              | required           |
+| `siteOrigin`                          | The origin of the site the middleware stands on                         | required           |
+| `session`                             | `(request) => { user, organisation?, authority? } \| null`              | required           |
+| `organisationOf`                      | `(user) => organisation \| null`, for the consent query                 | none               |
+| `features`                            | `{ name: [declaration IDs] }`                                           | none               |
+| `stores`                              | Every store of labelled data                                            | none               |
+| `basePath`                            | Path of the endpoints for core                                          | `/consentedge`     |
+| `gateKeys`                            | The middleware's public keys, instead of reading them from the site     | read from the site |
+| `gateFetch`, `fetch`, `outboundFetch` | `fetch` for the middleware's keys, for core, for `outbound`             | the global `fetch` |
+| `consentValidity`                     | How long a consent lasts, until the site's settings were read from core | `P1Y`              |
+| `assumeBuildInForce`                  | Let the build stand in until a policy version was read from core        | `false`            |
+| `maintainOnSchedule`                  | Run `maintain()` on every scheduled event                               | `true`             |
+| `maxSubjectsPerSync`                  | Most subjects exchanged in one sync run                                 | 100                |
+| `cacheTtlMs`                          | How long an isolate reuses the policy version it read from D1           | 30 000             |
+| `tablePrefix`                         | Prefix of the SDK's tables                                              | `consentedge_`     |
+| `portalUrl`, `coreIssuer`             | The privacy portal; the issuer of core's signatures                     | from `coreUrl`     |
+| `deliverExport`                       | Stores an export bundle and returns `{ url, expiresAt }`                | exports fail       |
+| `now`                                 | Clock in epoch milliseconds                                             | `Date.now`         |
+| `onError`                             | Told about failures of background work. The SDK itself logs nothing     | none               |
 
 ## Errors
 
@@ -636,27 +725,38 @@ A `Refused` is not an error.
 
 Where the model and PROTOCOL.md leave something open, this is what the SDK does.
 
-| Choice                                                                                                               |
-| -------------------------------------------------------------------------------------------------------------------- |
-| The build module is `consentedge.build.ts`, exports `build` and registers its type by module augmentation            |
-| Labels join by union; a value is usable by a declaration when its labels are within the declaration's reach          |
-| A refusal is a value (`Refused`), and it passes through the steps and writes it is handed to                         |
-| For the party the consent header names, `ent` decides; a later withdrawal in the app's records overrides it          |
-| The middleware's state is not used for another party than the one it names                                           |
-| Without a consent header the jurisdiction comes from `request.cf`; in the background it is unknown unless given      |
-| Nothing is entitled from local state before a policy version was read from core                                      |
-| "Processed" is: declaration code that ran with the labels that went in, declarations written to, labels responded    |
-| A write checks the current party's consent, also when the row is about somebody else; use `asParty` for that         |
-| A feature is a name for a list of declarations, given in the options; it is entitled when all of them are            |
-| A query for a user ID picks the party by the declaration's owner; the organisation comes from `organisationOf`       |
-| A member's authority defaults to none; a person's own to both scopes                                                 |
-| Withdrawal deletes the declaration's data and the data of every declaration that depends on it                       |
-| A row goes when its subject column belongs to the declaration; otherwise the declaration's columns are set to `NULL` |
-| The age of data is given per declaration and table; KV uses the retention as expiry; R2 goes by upload time          |
-| An erasure does not remove the app's copy of the consent records: core holds them, and sync would bring them back    |
-| A transient refusal by core is retried for a week                                                                    |
-| `not_in_jurisdiction` answers 404; `declaration_not_offered` 503; every other refusal `consent_required` 403         |
-| The identity assertion names the site's origin as `aud` and is valid for five minutes                                |
+| Choice                                                                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------- |
+| The build module is `consentedge.build.ts`, exports `build` and registers its type by module augmentation                              |
+| Labels join by union; a value is usable by a declaration when its labels are within the declaration's reach                            |
+| A refusal is a value (`Refused`), and it passes through the steps and writes it is handed to                                           |
+| For the party the consent header names, `ent` decides; a later withdrawal in the app's records overrides it                            |
+| The middleware's state is not used for another party than the one it names                                                             |
+| Without a consent header the jurisdiction comes from `request.cf`; in the background it is unknown unless given                        |
+| Nothing is entitled from local state before a policy version was read from core                                                        |
+| "Processed" is: declaration code that ran with the labels that went in, declarations written to, labels responded                      |
+| A write checks the current party's consent, also when the row is about somebody else; use `asParty` for that                           |
+| A feature is a name for a list of declarations, given in the options; it is entitled when all of them are                              |
+| A query for a user ID picks the party by the declaration's owner; the organisation comes from `organisationOf`                         |
+| A member's authority defaults to none; a person's own to both scopes                                                                   |
+| Withdrawal deletes the declaration's data and the data of every declaration that depends on it                                         |
+| A row goes when its subject column belongs to the declaration; otherwise the declaration's columns are set to `NULL`                   |
+| The age of data is given per declaration and table; KV uses the retention as expiry; R2 goes by upload time                            |
+| An erasure does not remove the app's copy of the consent records: core holds them, and sync would bring them back                      |
+| A transient refusal by core is retried until core takes the record; the wait between two offers grows to six hours                     |
+| The owner of a holding is the subject the row or key names; where the place names none, the party of the scope                         |
+| A holding's reference is the row key or the object key; for a queue and a host, what the app gives, else `-` or an ID the SDK makes up |
+| A queue message is held while it is in transit: the holding goes when `receive` has handled it                                         |
+| A holding at a store the app no longer lists cannot be deleted by the SDK: it stays and is reported through `onError`                  |
+| A decline orders a deletion only after the declaration was allowed once                                                                |
+| An erasure makes its own task for a holding, also when a withdrawal left one open for it                                               |
+| A task core refuses (`foreign_app`, `unknown_request`) is kept as refused, reported, and not counted for its request                   |
+| Tasks that are done or refused are removed after 30 days                                                                               |
+| The waiting report counts pending events and unsent deletion tasks; zero is reported once after something waited                       |
+| `outside_zone` answers 404 like `not_in_jurisdiction`; `not_presented` answers `consent_required` 403                                  |
+| Outside a request there is no path, so zones do not limit a decision there                                                             |
+| `not_in_jurisdiction` answers 404; `declaration_not_offered` 503; every other refusal `consent_required` 403                           |
+| The identity assertion names the site's origin as `aud` and is valid for five minutes                                                  |
 
 ## Limits
 
@@ -678,6 +778,18 @@ Where the model and PROTOCOL.md leave something open, this is what the SDK does.
 - **Request events.** The app does not record `request_export` or `request_erasure` itself.
   Requests are filed in the privacy portal and arrive from core.
 - **No reconciliation limit.** Local consent keeps counting however long ago the last sync was.
+- **A holding the user clears stays.** For a `user` rule the SDK cannot know that the user
+  deleted the data at the target. The holding stays, and an export keeps listing it.
+- **Holdings say where data was sent, not that it is still there.** A recipient may have
+  deleted it. A table row that expires by an age column older than its last write keeps its
+  holding until the next write is that old.
+- **A table write that names no row** (`update` with a condition that is not the subject
+  column) is held for the party of the scope with the reference `-`.
+- **A visitor a merge links stays a separate owner.** Holdings, deletion and exports go by the
+  subject asked for. What the app holds under a visitor's ID is not found through the account
+  the visitor was merged into.
+- **Consent can only be given for a zone on the middleware's page.** The SDK reads what was
+  presented from the records; it presents nothing itself.
 
 ## What the flow prototype showed
 
@@ -713,8 +825,8 @@ Tests run in workerd through `@cloudflare/vitest-plugin`, against real local D1,
 real queue (`wrangler.jsonc` is the test harness only). Nothing is faked.
 
 - `test/support/core-double.ts` plays core: a fetch handler that follows the protocol (routes,
-  tokens, digests, record rules) and keeps its events in memory. It is the remote party, not a
-  binding.
+  tokens, digests, record rules, site settings, deletion tasks, waiting reports) and keeps its
+  events and tasks in memory. It is the remote party, not a binding.
 - `test/support/harness.ts` builds one world per test: fresh keys, a fresh table prefix, a
   middleware that signs consent headers as the real one does, a clock, and `call(input, fn)`,
   which runs `fn` inside a request to the wrapped handlers.

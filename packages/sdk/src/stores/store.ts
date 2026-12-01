@@ -4,6 +4,7 @@
  */
 import { parseSubject, type SubjectId, type SubjectKind } from "@consentedge/schema";
 import { ConfigurationError, LabelError } from "../errors.ts";
+import { isTarget, storeTarget } from "../holdings.ts";
 import type { Instance } from "../instance.ts";
 import type { BuildDeclaration } from "../register.ts";
 
@@ -25,6 +26,11 @@ export abstract class Store {
   abstract export(inst: Instance, subject: SubjectId): Promise<unknown>;
   /** @internal Removes the data of a declaration that is older than `cutoff` (epoch ms). */
   abstract sweep(inst: Instance, declaration: string, cutoff: number): Promise<void>;
+  /**
+   * @internal Deletes what one holding names by its reference, where the store can: a key of a
+   * KV namespace or a bucket. A table is erased by its subject column, and a queue holds nothing.
+   */
+  async forget(_inst: Instance, _ref: string): Promise<void> {}
   /** @internal Checks the store's own definition against the build. Throws `ConfigurationError`. */
   check(_declarations: ReadonlyMap<string, BuildDeclaration>): void {}
 }
@@ -39,6 +45,12 @@ export function checkStores(
     if (!(store instanceof Store)) throw new ConfigurationError("stores must list SDK stores");
     if (ids.has(store.id)) throw new ConfigurationError(`Store ${store.id} is listed twice`);
     ids.add(store.id);
+    // The ID names the store in holdings and in deletion rules (protocol §7).
+    if (!isTarget(storeTarget(store.id))) {
+      throw new ConfigurationError(
+        `Store ${store.binding}: its name must be at most 256 printable ASCII characters without spaces`,
+      );
+    }
     for (const id of store.declarations) {
       if (!declarations.has(id)) {
         throw new ConfigurationError(`Store ${store.id} names a declaration the build lacks`);

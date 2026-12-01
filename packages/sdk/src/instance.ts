@@ -48,7 +48,6 @@ export interface Instance {
   readonly basePath: string;
   readonly db: D1Database;
   readonly t: Tables;
-  readonly validityMs: number;
   readonly maxSubjectsPerSync: number;
   readonly cacheTtlMs: number;
   readonly fetch: Fetcher;
@@ -160,9 +159,8 @@ export function createInstance(options: Options, env: object): Instance {
   if (basePath !== "" && !/^(\/[A-Za-z0-9._~-]+)+$/.test(basePath)) {
     throw new ConfigurationError("basePath must be a path such as /consentedge");
   }
-  let validityMs: number;
   try {
-    validityMs = consentValidityMs(options.consentValidity ?? DEFAULT_CONSENT_VALIDITY);
+    consentValidityMs(options.consentValidity ?? DEFAULT_CONSENT_VALIDITY);
   } catch {
     throw new ConfigurationError("consentValidity must be an ISO 8601 duration");
   }
@@ -186,7 +184,6 @@ export function createInstance(options: Options, env: object): Instance {
     basePath,
     db: options.db,
     t,
-    validityMs,
     maxSubjectsPerSync: options.maxSubjectsPerSync ?? 100,
     cacheTtlMs: options.cacheTtlMs ?? 30_000,
     fetch: options.fetch ?? ((input, init) => fetch(input, init)),

@@ -84,6 +84,48 @@ const MIGRATIONS: readonly Migration[] = [
       PRIMARY KEY (kind, id)
     )`,
   ],
+  (t) => [
+    // Where labelled data of a party went (protocol §7, "Holdings and deletion"): one row per
+    // owner, declaration, target and reference. Never the value.
+    `CREATE TABLE IF NOT EXISTS ${t.holdings} (
+      subject TEXT NOT NULL,
+      declaration TEXT NOT NULL,
+      target_kind TEXT NOT NULL,
+      target_name TEXT NOT NULL,
+      ref TEXT NOT NULL,
+      held_at TEXT NOT NULL,
+      PRIMARY KEY (subject, declaration, target_kind, target_name, ref)
+    )`,
+    `CREATE INDEX IF NOT EXISTS ${t.holdings}_target
+       ON ${t.holdings} (target_kind, target_name, ref)`,
+    // Deletion tasks on their way to core, and those core holds until the privacy contact is
+    // done. `id` is the task's ID; `body` is the task as JSON. `request` is empty for a
+    // withdrawal.
+    `CREATE TABLE IF NOT EXISTS ${t.tasks} (
+      id TEXT PRIMARY KEY,
+      subject TEXT NOT NULL,
+      declaration TEXT NOT NULL,
+      target_kind TEXT NOT NULL,
+      target_name TEXT NOT NULL,
+      ref TEXT NOT NULL,
+      cause TEXT NOT NULL,
+      request TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      reason TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      checked_at TEXT,
+      finished_at TEXT
+    )`,
+    // One open task per holding, cause and request: making it again changes nothing.
+    `CREATE UNIQUE INDEX IF NOT EXISTS ${t.tasks}_open
+       ON ${t.tasks} (subject, declaration, target_kind, target_name, ref, cause, request)
+       WHERE status IN ('pending', 'sent')`,
+    `CREATE INDEX IF NOT EXISTS ${t.tasks}_status ON ${t.tasks} (status, created_at)`,
+    // The number of deletion tasks an erasure made, as reported to core.
+    `ALTER TABLE ${t.requests} ADD COLUMN tasks INTEGER`,
+  ],
 ];
 
 /** The schema version this build of the SDK needs. */

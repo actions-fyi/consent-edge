@@ -10,6 +10,8 @@ import {
   asHash,
   buildPath,
   computeSyncState,
+  deletionTaskId,
+  DeletionTasksRequestSchema,
   EventsBatchRequestSchema,
   exportPublicJwk,
   generateEd25519KeyPair,
@@ -31,6 +33,7 @@ import {
   timestampMs,
   toTimestamp,
   verifyAppToken,
+  WaitingReportSchema,
   withEventId,
   type Ed25519PublicJwk,
   type EventInput,
@@ -41,8 +44,11 @@ import {
   type PolicyVersion,
   type ProblemCode,
   type RequestStatusReport,
+  type SiteSettings,
+  type StoredDeletionTask,
   type StoredEvent,
   type SyncState,
+  type WaitingReport,
 } from "@consentedge/schema";
 import * as v from "valibot";
 
@@ -87,6 +93,8 @@ export interface ConsentInput {
   gpc?: boolean;
   /** The person acting, for an organisation. Defaults to the subject for a person. */
   actor?: string;
+  /** Required declarations with zones the consent page presented beside the offered ones. */
+  presented?: readonly string[];
 }
 
 /** The stand-in for core. */
@@ -105,6 +113,14 @@ export class CoreDouble {
   readonly statusReports = new Map<string, RequestStatusReport[]>();
   /** The policy version in force, with its text. */
   inForce: { version: PolicyVersion; content: string } | null = null;
+  /** The site's settings; `null` answers 404. */
+  settings: SiteSettings | null = null;
+  /** The deletion tasks core holds, by ID. */
+  readonly tasks = new Map<string, StoredDeletionTask>();
+  /** The erasure requests core holds: request ID to subject. */
+  readonly erasures = new Map<string, string>();
+  /** The waiting reports received, oldest first. */
+  readonly waiting: WaitingReport[] = [];
 
   /** Core's current public key. */
   jwk: Ed25519PublicJwk;
@@ -207,9 +223,34 @@ export class CoreDouble {
       version: version.number,
       policy: version.root,
       offered,
+      presented: [...Object.keys(offered), ...(input.presented ?? [])].toSorted(),
       granted: granted.toSorted(),
       proof: h("a"),
     });
+  }
+
+  /**
+   * Marks a deletion task done, as the privacy contact would in the admin dashboard. Returns the
+   * body of the `deletion_task.done` webhook core then sends.
+   */
+  markDone(id: string): Record<string, unknown> {
+    const stored = this.tasks.get(id);
+    if (!stored) throw new Error("Core holds no such task");
+    const doneAt = toTimestamp(this.options.now());
+    this.tasks.set(id, { ...stored, status: "done", doneAt });
+    const { subject, declaration, target, ref } = stored.task;
+    return {
+      v: 0,
+      id: `wh_${id.slice(-12)}`,
+      sentAt: doneAt,
+      type: "deletion_task.done",
+      task: id,
+      subject,
+      declaration,
+      target,
+      ref,
+      doneAt,
+    };
   }
 
   /** Records a withdrawal at core, as the privacy portal would. */
@@ -345,13 +386,38 @@ export class CoreDouble {
       const id = decodeURIComponent(status[1] ?? "");
       const report = JSON.parse(String(init.body)) as RequestStatusReport;
       this.statusReports.set(id, [...(this.statusReports.get(id) ?? []), report]);
+      const open = [...this.tasks.values()].filter(
+        (stored) => stored.task.request === id && stored.status === "open",
+      ).length;
       return json({
         id,
         kind: report.kind,
-        status: report.status,
+        status: report.status === "completed" && open > 0 ? "in_progress" : report.status,
         deadline: toTimestamp(this.options.now()),
-        completedAt: report.completedAt ?? null,
+        completedAt: open > 0 ? null : (report.completedAt ?? null),
+        openTasks: open,
       });
+    }
+    const app = { app: this.options.app };
+    if (method === "GET" && path === buildPath(ROUTES.siteSettings, app)) {
+      return this.settings ? json(this.settings) : fail("not_found");
+    }
+    if (method === "POST" && path === buildPath(ROUTES.deletionTasks, app)) {
+      return this.takeTasks(JSON.parse(String(init.body)));
+    }
+    if (method === "GET" && path === buildPath(ROUTES.deletionTaskList, app)) {
+      const wanted = url.searchParams;
+      const tasks = [...this.tasks.values()]
+        .filter((stored) => !wanted.has("status") || stored.status === wanted.get("status"))
+        .filter((stored) => !wanted.has("subject") || stored.task.subject === wanted.get("subject"))
+        .filter((stored) => !wanted.has("request") || stored.task.request === wanted.get("request"))
+        .toSorted((a, b) => (a.task.createdAt + a.id < b.task.createdAt + b.id ? -1 : 1));
+      return json({ tasks, next: null });
+    }
+    if (method === "POST" && path === buildPath(ROUTES.waiting, app)) {
+      const report = v.parse(WaitingReportSchema, JSON.parse(String(init.body)));
+      this.waiting.push(report);
+      return json({ source: "app", ...report });
     }
     return fail("not_found");
   }
@@ -370,6 +436,26 @@ export class CoreDouble {
       return "unknown_declaration";
     }
     return recordRefusal(event, this.inForce?.version.declarations);
+  }
+
+  private async takeTasks(body: unknown): Promise<Response> {
+    const parsed = v.safeParse(DeletionTasksRequestSchema, body);
+    if (!parsed.success) return fail("invalid_request");
+    const results: unknown[] = [];
+    for (const task of parsed.output.tasks) {
+      const id = await deletionTaskId(task);
+      if (task.app !== this.options.app) {
+        results.push({ id, status: "rejected", reason: "foreign_app" });
+      } else if (task.request !== undefined && this.erasures.get(task.request) !== task.subject) {
+        results.push({ id, status: "rejected", reason: "unknown_request" });
+      } else if (this.tasks.has(id)) {
+        results.push({ id, status: "duplicate" });
+      } else {
+        this.tasks.set(id, { id, task, status: "open", doneAt: null });
+        results.push({ id, status: "stored" });
+      }
+    }
+    return json({ results });
   }
 
   private async submit(body: unknown): Promise<Response> {

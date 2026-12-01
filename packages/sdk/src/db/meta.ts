@@ -15,6 +15,10 @@ export const META = {
   coreJwks: "core_jwks",
   /** The middleware's key set: `{ fetchedAt, jwks }`. */
   gateJwks: "gate_jwks",
+  /** The site's settings as core last answered them. */
+  settings: "site_settings",
+  /** The number of waiting records last reported to core. */
+  waitingReported: "waiting_reported",
 } as const;
 
 /** Reads one metadata value, or `undefined`. */

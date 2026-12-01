@@ -5,6 +5,7 @@
 import { durationSeconds, type SubjectId, type SubjectKind } from "@consentedge/schema";
 import type * as v from "valibot";
 import { ConfigurationError } from "../errors.ts";
+import { dropHoldingsAt, NO_REF, ownerOf, refOf, storeTarget } from "../holdings.ts";
 import type { Instance } from "../instance.ts";
 import { seal, type Labelled } from "../labelled.ts";
 import type { Refused } from "../refused.ts";
@@ -12,7 +13,7 @@ import type { DeclarationId, Reach } from "../register.ts";
 import { currentScope } from "../scope.ts";
 import { unwrap, wrap } from "./envelope.ts";
 import { bindingOf, requireIdentifier, requireRegistered, Store, subjectKey } from "./store.ts";
-import { admit, labelsOf, type Written } from "./write.ts";
+import { admit, hold, labelsOf, type Written } from "./write.ts";
 
 /** The smallest expiry KV accepts, in seconds. */
 const MIN_TTL_SEC = 60;
@@ -56,6 +57,20 @@ export function subjectPrefixes(
   const key = subjectKey(inst, definition.subject, subject);
   if (key === undefined) return undefined;
   return { exact: `${definition.prefix}${key}`, prefix: `${definition.prefix}${key}:` };
+}
+
+/**
+ * The owner of what a keyed store holds under a key: the subject whose opaque ID the key is, or
+ * starts with before a `:`. `undefined` for a store about nobody.
+ */
+export function keyOwner(
+  inst: Instance,
+  definition: { subject: SubjectKind | null },
+  key: string,
+): SubjectId | undefined {
+  if (definition.subject === null) return undefined;
+  const end = key.indexOf(":");
+  return ownerOf(inst, definition.subject, end === -1 ? key : key.slice(0, end));
 }
 
 /** A KV namespace of labelled data. Made with {@link kv}. */
@@ -115,6 +130,7 @@ export class KvStore<D extends string, S extends v.GenericSchema | undefined> ex
     const admitted = await admit(scope, [{ declaration, value }]);
     if (!Array.isArray(admitted)) return admitted;
     const retention = inst.declarations.get(declaration)?.retention;
+    await hold(scope, this, [declaration], keyOwner(inst, this.definition, key), refOf(key));
     await this.#namespace(inst).put(
       `${prefix}${key}`,
       JSON.stringify(wrap(labelsOf(declaration, value), admitted[0])),
@@ -131,6 +147,12 @@ export class KvStore<D extends string, S extends v.GenericSchema | undefined> ex
     requireRegistered(inst, this);
     requireKey(key);
     await this.#namespace(inst).delete(`${this.definition.prefix}${key}`);
+    await dropHoldingsAt(inst, storeTarget(this.id), { ref: refOf(key) });
+  }
+
+  /** @internal Deletes the key a holding names. */
+  override async forget(inst: Instance, ref: string): Promise<void> {
+    if (ref !== NO_REF) await this.#namespace(inst).delete(`${this.definition.prefix}${ref}`);
   }
 
   async #keysOf(inst: Instance, subject: SubjectId): Promise<string[]> {

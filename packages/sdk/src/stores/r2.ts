@@ -4,14 +4,15 @@
  */
 import type { SubjectId } from "@consentedge/schema";
 import { LabelError } from "../errors.ts";
+import { dropHoldingsAt, NO_REF, refOf, storeTarget } from "../holdings.ts";
 import type { Instance } from "../instance.ts";
 import { seal, type Labelled } from "../labelled.ts";
 import type { Refused } from "../refused.ts";
 import type { DeclarationId, Reach } from "../register.ts";
 import { currentScope } from "../scope.ts";
-import { requireKey, subjectPrefixes, type KeyedDefinition } from "./kv.ts";
+import { keyOwner, requireKey, subjectPrefixes, type KeyedDefinition } from "./kv.ts";
 import { bindingOf, requireIdentifier, requireRegistered, Store } from "./store.ts";
-import { admit, labelsOf, type Written } from "./write.ts";
+import { admit, hold, labelsOf, type Written } from "./write.ts";
 
 /** The custom metadata entry that holds an object's labels, joined by `,`. */
 export const LABELS_METADATA = "consentedge-labels";
@@ -72,6 +73,7 @@ export class R2Store<D extends string> extends Store {
     const { declaration, prefix } = this.definition;
     const admitted = await admit(scope, [{ declaration, value }]);
     if (!Array.isArray(admitted)) return admitted;
+    await hold(scope, this, [declaration], keyOwner(inst, this.definition, key), refOf(key));
     await this.#bucket(inst).put(`${prefix}${key}`, admitted[0] as ArrayBuffer | string, {
       customMetadata: { [LABELS_METADATA]: labelsOf(declaration, value).join(",") },
       ...(options.contentType === undefined
@@ -87,6 +89,12 @@ export class R2Store<D extends string> extends Store {
     requireRegistered(inst, this);
     requireKey(key);
     await this.#bucket(inst).delete(`${this.definition.prefix}${key}`);
+    await dropHoldingsAt(inst, storeTarget(this.id), { ref: refOf(key) });
+  }
+
+  /** @internal Deletes the object a holding names. */
+  override async forget(inst: Instance, ref: string): Promise<void> {
+    if (ref !== NO_REF) await this.#bucket(inst).delete(`${this.definition.prefix}${ref}`);
   }
 
   async #list(inst: Instance, prefix: string): Promise<R2Object[]> {

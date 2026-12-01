@@ -52,6 +52,8 @@ export function ids(): void {
       DeclarationId,
       | "account"
       | "catalogue"
+      | "members-area"
+      | "members-chat"
       | "newsletter"
       | "performance-tracking"
       | "reading-habits"

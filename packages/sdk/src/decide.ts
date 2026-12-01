@@ -18,24 +18,29 @@ import type { Instance } from "./instance.ts";
 import type { Scope } from "./scope.ts";
 import { subjectEvents } from "./state/events.ts";
 import { inForce, refreshPolicy, type InForce } from "./state/policy.ts";
+import { expiryNow } from "./state/settings.ts";
 
 const POLICY_ATTEMPT_KEY = "policy_attempt";
 const POLICY_RETRY_MS = 60_000;
 
-/** The grants of a party from the app's own records, against the declarations in force. */
-export async function localGrants(
+/**
+ * The grants of a party from the app's own records, against the declarations in force, and what
+ * the party was presented with for that version (protocol §7, "Presented"). The two periods of
+ * the site decide when a grant has expired (`expiryNow`).
+ */
+export async function localState(
   inst: Instance,
   subject: SubjectId,
   events: readonly StoredEvent[],
   policy: InForce,
-): Promise<Record<string, ConsentGrant>> {
+): Promise<{ grants: Record<string, ConsentGrant>; presented: readonly string[] }> {
   const state = await computeConsentState({
     subject,
     events,
     version: { number: policy.number ?? 1, declarations: [...policy.declarations] },
-    expiry: { now: inst.now(), validityMs: inst.validityMs },
+    expiry: await expiryNow(inst),
   });
-  return state.grants;
+  return { grants: state.grants, presented: state.presented };
 }
 
 /** Decides one declaration for one party from the app's own records. */
@@ -47,17 +52,25 @@ export async function decideLocally(
     events: readonly StoredEvent[];
     jurisdiction: Jurisdiction;
     gpc: boolean;
+    /**
+     * The path of the request, as zones see it. Without it the decision is about the site as a
+     * whole, and zones do not limit it (protocol §8, "Zones").
+     */
+    path?: string | undefined;
   },
 ): Promise<EntitlementDecision> {
   const policy = await inForce(inst);
   const kind = input.subject === null ? undefined : subjectKind(input.subject);
-  const grants =
-    input.subject === null ? {} : await localGrants(inst, input.subject, input.events, policy);
+  const { grants, presented } =
+    input.subject === null
+      ? { grants: {}, presented: [] }
+      : await localState(inst, input.subject, input.events, policy);
   return entitled({
     declaration: input.declaration,
     declarations: policy.declarations,
-    party: kind === undefined ? null : { kind, grants },
+    party: kind === undefined ? null : { kind, grants, presented },
     jurisdiction: input.jurisdiction,
+    path: input.path,
     refused: gpcRefused({
       signal: input.gpc,
       jurisdiction: input.jurisdiction,
@@ -99,6 +112,7 @@ async function compute(scope: Scope, id: string): Promise<EntitlementDecision> {
       events: await localEvents(scope),
       jurisdiction: scope.jurisdiction,
       gpc: scope.gpc,
+      path: scope.path,
     });
   }
   // The middleware decided for this party and this request: `ent` is what it is entitled to.
@@ -134,11 +148,14 @@ async function compute(scope: Scope, id: string): Promise<EntitlementDecision> {
   }
   // Not entitled. The reason is worked out from the state the token carries.
   const kind = subjectKind(party.subject);
+  // The token's state says what was presented only for the version it was computed against.
+  const presented = token.st.policyVersion === policy.number ? token.st.presented : [];
   const decision = entitled({
     declaration: id,
     declarations,
-    party: kind === undefined ? null : { kind, grants: token.st.grants },
+    party: kind === undefined ? null : { kind, grants: token.st.grants, presented },
     jurisdiction: token.jur,
+    path: scope.path,
     refused: gpcRefused({
       signal: token.gpc,
       jurisdiction: token.jur,
@@ -158,9 +175,12 @@ async function compute(scope: Scope, id: string): Promise<EntitlementDecision> {
  *
  * - For the party the middleware named, the middleware's decision counts: the declaration is
  *   entitled exactly when the consent header lists it, less what the party has withdrawn in the
- *   app since: the declaration itself, or one it depends on.
+ *   app since: the declaration itself, or one it depends on. The middleware decided for the path
+ *   of this request, so a declaration with zones is listed only inside them.
  * - For any other party, and without a consent header, the decision is made from the app's own
- *   records and the policy version in force as last read from core.
+ *   records and the policy version in force as last read from core, for the path of the request
+ *   (protocol §8, "Zones"). Outside a request there is no path: the decision is then about the
+ *   site as a whole.
  *
  * Decided once per declaration and scope.
  */

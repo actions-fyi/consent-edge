@@ -37,6 +37,11 @@ export interface Scope {
   readonly waitUntil: (promise: Promise<unknown>) => void;
   /** The request, in a `fetch` handler. */
   readonly request: Request | undefined;
+  /**
+   * The path of the request as zones see it (`zonePath`). Absent outside a request, and for a
+   * path that does not normalise: decisions are then about the site as a whole.
+   */
+  readonly path?: string | undefined;
   party: Party | null;
   /** The verified consent header, if the request carried one. */
   readonly token: ConsentTokenClaims | null;

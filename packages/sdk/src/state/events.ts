@@ -64,17 +64,37 @@ export async function eventsById(inst: Instance, ids: readonly Hash[]): Promise<
   return events;
 }
 
+/** The declarations for which a record ends a consent: it withdraws or declines them. */
+function endedBy(event: StoredEvent): readonly string[] {
+  if (event.type === "withdrawn") return event.declarations;
+  if (event.type === "consent") {
+    return Object.keys(event.offered).filter((id) => !event.granted.includes(id));
+  }
+  return event.type === "merged" ? (event.answered?.declined ?? []) : [];
+}
+
+/** True when one of the records allows the declaration: a consent ended only if there was one. */
+function everAllowed(events: readonly StoredEvent[], declaration: string): boolean {
+  return events.some(
+    (event) =>
+      (event.type === "consent" && event.granted.includes(declaration)) ||
+      (event.type === "merged" && Object.hasOwn(event.carried, declaration)),
+  );
+}
+
 /**
- * Writes a deletion order for every declaration that the new events withdraw and that still
- * reads `withdrawn` over all of the subject's events. A withdrawal that a later consent already
- * superseded owes nothing.
+ * Writes a deletion order for every declaration whose consent the new events end and that still
+ * reads so over all of the subject's events (protocol §7, "Holdings and deletion"): it reads
+ * `withdrawn`, or it reads `declined` after it was allowed once (a later decline). An end that a
+ * later consent already superseded owes nothing.
  */
 async function orderDeletions(inst: Instance, fresh: readonly StoredEvent[]): Promise<void> {
   const withdrawn = new Map<SubjectId, Set<string>>();
   for (const event of fresh) {
-    if (event.type !== "withdrawn") continue;
+    const ended = endedBy(event);
+    if (ended.length === 0) continue;
     const ids = withdrawn.get(event.subject) ?? new Set<string>();
-    for (const declaration of event.declarations) ids.add(declaration);
+    for (const declaration of ended) ids.add(declaration);
     withdrawn.set(event.subject, ids);
   }
   const createdAt = new Date(inst.now()).toISOString();
@@ -82,9 +102,12 @@ async function orderDeletions(inst: Instance, fresh: readonly StoredEvent[]): Pr
     const events = await subjectEvents(inst, subject);
     const statements: D1PreparedStatement[] = [];
     for (const declaration of declarations) {
-      // Revisions start at 1, so no grant is "current" here. A withdrawal reads the same anyway.
+      // Revisions start at 1, so no grant is "current" here. An end reads the same anyway.
       const grant = computeGrant(events, { declaration, currentRevision: 0 });
-      if (grant.state !== "withdrawn" || !grant.event) continue;
+      const ended =
+        grant.state === "withdrawn" ||
+        (grant.state === "declined" && everAllowed(events, declaration));
+      if (!ended || !grant.event) continue;
       statements.push(
         inst.db
           .prepare(

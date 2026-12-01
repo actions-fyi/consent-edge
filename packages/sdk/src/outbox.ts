@@ -1,6 +1,8 @@
 /**
  * Outbox delivery (protocol §9, "Sending"): events recorded in the app are sent to
- * `POST /v1/events` until core has stored them.
+ * `POST /v1/events` until core has stored them. Nothing is given up on: a record core cannot
+ * take yet stays in the app's database and is offered again by every scheduled run (protocol
+ * §11, "Waiting records").
  */
 import {
   MAX_EVENTS_PER_BATCH,
@@ -19,9 +21,9 @@ export interface Delivery {
   sent: number;
   /**
    * Events core refused. One refused for a reason that may pass (`in_the_future`,
-   * `unknown_declaration`) stays pending and is offered again later; any other is marked
-   * `rejected` for good and leaves the synced set. A refused withdrawal keeps counting in the
-   * app: stopping is never undone by a refusal.
+   * `unknown_declaration`) stays pending and is offered again until core takes it; any other
+   * is a final answer of core: the event is marked `rejected` and leaves the synced set. A
+   * refused withdrawal keeps counting in the app: stopping is never undone by a refusal.
    */
   rejected: number;
 }
@@ -30,8 +32,6 @@ export interface Delivery {
 const RETRY_BASE_MS = 60_000;
 /** Longest wait between two offers. */
 const RETRY_MAX_MS = 6 * 60 * 60 * 1000;
-/** How long a transient refusal is retried before it counts as final. */
-const RETRY_GIVE_UP_MS = 7 * 24 * 60 * 60 * 1000;
 
 function withoutId(event: StoredEvent): EventRecord {
   const { id: _id, ...content } = event;
@@ -40,9 +40,9 @@ function withoutId(event: StoredEvent): EventRecord {
 
 /**
  * Settles the outbox entries of events core answered for. Delivered ones leave the outbox. A
- * refusal that may pass is tried again with a growing delay for a week; after that, and for
- * every other reason, the event is refused for good. Every new refusal is reported through
- * `onError`.
+ * refusal that may pass is tried again with a growing delay, at most six hours, until core
+ * takes the event. For every other reason core's answer is final. Every new refusal is reported
+ * through `onError`.
  */
 async function settle(
   inst: Instance,
@@ -73,9 +73,7 @@ async function settle(
       continue;
     }
     const entry = entries.get(event.id);
-    const age = entry ? now - Date.parse(entry.created_at) : 0;
-    const transient =
-      (TRANSIENT_REJECTION_REASONS as readonly string[]).includes(reason) && age < RETRY_GIVE_UP_MS;
+    const transient = (TRANSIENT_REJECTION_REASONS as readonly string[]).includes(reason);
     if (!transient) {
       statements.push(
         db
@@ -190,6 +188,27 @@ export async function flushOutbox(inst: Instance): Promise<Delivery> {
       throw error;
     }
   }
+}
+
+/**
+ * The records the app holds for retry because core has not taken them yet (protocol §11,
+ * "Waiting records"): the pending events of the outbox and the deletion tasks not yet sent.
+ * `since` is when the oldest of them was made; `null` exactly when nothing waits.
+ */
+export async function waitingRecords(
+  inst: Instance,
+): Promise<{ waiting: number; since: string | null }> {
+  await inst.ready();
+  const row = await inst.db
+    .prepare(
+      `SELECT COUNT(*) AS waiting, MIN(created_at) AS since FROM (
+         SELECT created_at FROM ${inst.t.outbox} WHERE status = 'pending'
+         UNION ALL
+         SELECT created_at FROM ${inst.t.tasks} WHERE status = 'pending'
+       )`,
+    )
+    .first<{ waiting: number; since: string | null }>();
+  return { waiting: row?.waiting ?? 0, since: row?.since ?? null };
 }
 
 /**

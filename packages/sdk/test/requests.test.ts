@@ -71,8 +71,9 @@ test("an erasure removes everything the stores hold about the subject, and nothi
     kind: "erasure",
     status: "completed",
     completedAt: toTimestamp(w.clock.now),
+    tasks: 0,
   });
-  expect(w.core.statusReports.get(request)).toMatchObject([{ status: "completed" }]);
+  expect(w.core.statusReports.get(request)).toMatchObject([{ status: "completed", tasks: 0 }]);
 
   // The same request again changes nothing; the same ID for something else is a conflict.
   const again = await w.send(

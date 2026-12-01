@@ -93,7 +93,16 @@ export {
 } from "./query.ts";
 
 // The party of the request.
-export { asParty, currentParty, identify, maintain, portalUrl, withdraw } from "./session.ts";
+export {
+  asParty,
+  currentParty,
+  holdingsOf,
+  identify,
+  maintain,
+  portalUrl,
+  userGuidance,
+  withdraw,
+} from "./session.ts";
 export type { Party } from "./scope.ts";
 
 // Background work, as results.

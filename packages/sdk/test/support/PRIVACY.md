@@ -47,6 +47,7 @@ data: newsletter.draft = store, use, share
 recipients: example-mailer
 hosts: mailer.example
 retention: P90D
+deletion: host mailer.example = manual "Remove the contact from the mailing list by its reference."
 -->
 
 ## Newsletter
@@ -66,6 +67,7 @@ data: usage.page_views = collect, use
 hosts: *.analytics.example
 retention: P30D
 cookies: _perf_*
+deletion: host *.analytics.example = user "Sign in and delete your profile." https://privacy.analytics.example/delete
 -->
 
 ## Performance measurement
@@ -101,5 +103,36 @@ data: team.members = store, use
 ## Team directory
 
 We list the members of your organisation to each other.
+
+<!-- /consentedge:declaration -->
+
+<!-- consentedge:declaration
+id: members-area
+optional: false
+owner: person
+depends-on: account
+data: members.visits = collect, use
+zones: /members/*
+-->
+
+## Members' area
+
+In the members' area we note your visits to keep it safe. This applies there only.
+
+<!-- /consentedge:declaration -->
+
+<!-- consentedge:declaration
+id: members-chat
+optional: true
+owner: person
+category: functionality
+depends-on: members-area
+data: members.messages = store, use
+zones: /members/chat/*
+-->
+
+## Members' chat
+
+In the chat of the members' area we keep your messages.
 
 <!-- /consentedge:declaration -->

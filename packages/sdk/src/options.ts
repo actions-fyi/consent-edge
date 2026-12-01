@@ -1,7 +1,14 @@
 /**
  * Options of `withConsentedge` and the shapes an app hands to the SDK.
  */
-import type { AuthorityScope, Jwks, StoredEvent, SubjectId, Timestamp } from "@consentedge/schema";
+import type {
+  AuthorityScope,
+  HoldingsDocument,
+  Jwks,
+  StoredEvent,
+  SubjectId,
+  Timestamp,
+} from "@consentedge/schema";
 import type { Build, Features } from "./register.ts";
 import type { Store } from "./stores/store.ts";
 
@@ -32,6 +39,11 @@ export interface ExportBundle {
   records: StoredEvent[];
   /** What each store holds about the subject, by store ID. */
   stores: Record<string, unknown>;
+  /**
+   * Where the subject's labelled data went (protocol §7, "Holdings and deletion"): the stores
+   * it was written to and the hosts it was sent to, each with a reference. Never a value.
+   */
+  holdings: HoldingsDocument;
 }
 
 /** Where a delivered export can be downloaded. */
@@ -107,7 +119,11 @@ export interface Options {
   now?: () => number;
   /** Prefix of the SDK's tables. Defaults to `consentedge_`. */
   tablePrefix?: string;
-  /** How long a consent lasts on this site (protocol §7, "Validity"). Defaults to `P1Y`. */
+  /**
+   * How long a consent lasts on this site (protocol §7, "Validity"), until the app has read the
+   * site's settings from core. Core is the one place the periods are kept: once read, they
+   * decide. Defaults to `P1Y`.
+   */
   consentValidity?: string;
   /**
    * Until the policy version in force has been read from core, treat the build's declarations as

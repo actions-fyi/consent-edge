@@ -11,6 +11,7 @@ import {
   exportPublicJwk,
   generateEd25519KeyPair,
   gpcRefused,
+  grantExpiry,
   resolveJurisdiction,
   signConsentToken,
   subjectKind,
@@ -81,12 +82,13 @@ export class GateDouble {
 
   /**
    * The consent header the middleware would set for a party: its state from core's records and
-   * the policy version in force, its jurisdiction and what it is entitled to.
+   * the policy version in force, its jurisdiction and what it is entitled to on `path` (on the
+   * site as a whole without one).
    */
   async header(
     core: CoreDouble,
     subject: string,
-    options: { country?: string; region?: string; gpc?: boolean } = {},
+    options: { country?: string; region?: string; gpc?: boolean; path?: string } = {},
   ): Promise<string> {
     const jur: Jurisdiction = resolveJurisdiction({
       country: options.country ?? "DE",
@@ -97,15 +99,16 @@ export class GateDouble {
       subject,
       events: core.eventsOf(subject),
       version,
-      expiry: { now: this.now(), validityMs: 365 * DAY },
+      expiry: grantExpiry(core.settings ?? {}, this.now()),
     });
     const declarations = version?.declarations ?? [];
     const gpc = options.gpc ?? false;
     const kind = subjectKind(subject);
     const ent = entitledDeclarations({
       declarations,
-      party: kind ? { kind, grants: st.grants } : null,
+      party: kind ? { kind, grants: st.grants, presented: st.presented } : null,
       jurisdiction: jur,
+      path: options.path,
       refused: gpcRefused({ signal: gpc, jurisdiction: jur, declarations, grants: st.grants }),
     });
     const { digest: _digest, ...state } = st;

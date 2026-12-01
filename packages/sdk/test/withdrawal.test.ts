@@ -111,11 +111,11 @@ test("a withdrawal that arrives from core deletes the same data", async () => {
 
   await w.core.withdrawal(person(withdrawn), ["newsletter"]);
   const run = await sync(w.inst);
-  expect(run.deletions).toEqual({ done: 1, superseded: 0, failed: 0 });
+  expect(run.deletions).toEqual({ done: 1, superseded: 0, failed: 0, tasks: 0 });
   expect(await newsletterData(withdrawn)).toEqual(DELETED);
   expect(await newsletterData(untouched)).toEqual(KEPT);
   // Carried out once.
-  expect(await processDeletions(w.inst)).toEqual({ done: 0, superseded: 0, failed: 0 });
+  expect(await processDeletions(w.inst)).toEqual({ done: 0, superseded: 0, failed: 0, tasks: 0 });
 });
 
 test("a withdrawal that a later consent superseded deletes nothing", async () => {
@@ -127,7 +127,7 @@ test("a withdrawal that a later consent superseded deletes nothing", async () =>
   await w.core.consent(person(id), ["newsletter"]);
   const run = await sync(w.inst);
   expect(run.received).toBe(3);
-  expect(run.deletions).toEqual({ done: 0, superseded: 0, failed: 0 });
+  expect(run.deletions).toEqual({ done: 0, superseded: 0, failed: 0, tasks: 0 });
   expect(await newsletterData(id)).toEqual(KEPT);
 });
 
@@ -140,12 +140,12 @@ test("a deletion that fails stays owed and is tried again", async () => {
   await env.DB.prepare("ALTER TABLE drafts RENAME TO drafts_away").run();
   try {
     const run = await sync(w.inst);
-    expect(run.deletions).toEqual({ done: 0, superseded: 0, failed: 1 });
+    expect(run.deletions).toEqual({ done: 0, superseded: 0, failed: 1, tasks: 0 });
     expect(w.errors.some((failure) => failure.area === "deletion")).toBe(true);
   } finally {
     await env.DB.prepare("ALTER TABLE drafts_away RENAME TO drafts").run();
   }
-  expect(await processDeletions(w.inst)).toEqual({ done: 1, superseded: 0, failed: 0 });
+  expect(await processDeletions(w.inst)).toEqual({ done: 1, superseded: 0, failed: 0, tasks: 0 });
   expect(await newsletterData(id)).toEqual(DELETED);
 });
 

@@ -18,7 +18,12 @@
  * From then on every declaration ID in the app's code is checked against the build
  * (`DeclarationIdOf<typeof build>`, protocol §13).
  */
-import type { DataOwner, DeclarationIdOf, PROTOCOL_VERSION } from "@consentedge/schema";
+import type {
+  DataOwner,
+  DeclarationIdOf,
+  DeletionRule,
+  PROTOCOL_VERSION,
+} from "@consentedge/schema";
 
 /** The name of the module the CLI emits, beside the app's `PRIVACY.md`. */
 export const BUILD_FILE_NAME = "consentedge.build.ts";
@@ -39,6 +44,10 @@ export interface BuildDeclaration {
   readonly retention?: string;
   readonly cookies: readonly string[];
   readonly storage: readonly string[];
+  /** The paths of the site on which the declaration is active; empty for the whole site. */
+  readonly zones: readonly string[];
+  /** How deletion happens where the SDK cannot delete itself (protocol §3, "Deletion"). */
+  readonly deletion: readonly DeletionRule[];
   readonly block: string;
 }
 
