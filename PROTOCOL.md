@@ -929,6 +929,14 @@ Holding = { subject,                  the party that owns the data
   the time; the SDK keeps one holding per key.
 - The app answers "what do you hold of this party" from its holdings. An export contains them
   as `HoldingsDocument = { v: 0, app, subject, generatedAt, holdings }`.
+- The owner is the party the place names: the subject of the row, or the subject a key starts
+  with. Where the place names none (a store about nobody, a queue, an outbound host), it is
+  the party the code runs for. Without a party nothing is kept.
+- Where nothing names the data at the target, `ref` is `-`: an outbound request the app gave
+  no reference for, or a write that names no row. A queue message is held while it is in
+  transit, under a reference of its own; the holding goes when the message was handled.
+- A holding is dropped when the data is gone: the app deleted it, the retention ran out, the
+  SDK deleted it, or its deletion task was done.
 
 **Deletion.** When the consent for a declaration ends (a withdrawal, or a later decline), and on
 an erasure request, the app goes through the party's holdings of the declarations concerned and
@@ -947,6 +955,11 @@ DeletionTask = { v: 0, app, subject, declaration, target, ref,
                  request?,              the erasure request; present exactly for "erasure"
                  createdAt }
 ```
+
+The app makes one task per holding, cause and request while that task is open. A decline ends
+a consent only where the declaration was allowed before. An erasure makes its own task for a
+holding, also when a withdrawal left one open for it. The app keeps a task in its own database
+until core has taken it, so that no request waits for core.
 
 The ID of a task is the canonical hash of the task (`deletionTaskId`), so sending it again
 changes nothing. **hash** Core keeps a task as `{ id, task, status: "open" | "done", doneAt }`.
@@ -1256,7 +1269,9 @@ site:
 | `rightsVariables` | The current values of the variables the rights sections use (§4)                 | none          |
 
 Core is the one place these are kept. The ask-again lead is shorter than the validity
-(`periodsProblem`); core refuses other settings. The middleware reads the settings here and
+(`periodsProblem`); core refuses other settings. A site that names a validity and no lead gets
+the default lead, or `PT0S` (asked again only after the expiry) when its validity is not longer
+than the default lead. The middleware reads the settings here and
 caches them like the policy in force; it has no variables for them. Until core has answered once
 it uses the defaults (`DEFAULT_SITE_SETTINGS`). Core computes consent states with the same two
 periods, so a consent is due and expires at the same moments for both.
@@ -1309,17 +1324,33 @@ narrow the list. The privacy contact reads it in the admin dashboard; the app re
 up on tasks that were marked done. `POST …/deletion-tasks/{id}/done` marks a task done and
 answers `{ task }`; doing it again changes nothing.
 
+- The list is ordered by the task's `createdAt`, then its ID. The cursor is opaque.
+- Only the privacy contact of the app marks a task done (`not_privacy_contact` otherwise). An
+  administrator who is not the contact can read the list.
+- A task is `rejected` as `unknown_request` unless core holds an erasure request with that ID
+  for the task's subject. A task whose subject belongs to another app is `foreign_app`.
+- A status report without `tasks` leaves the number an earlier report named. Completing an
+  erasure by hand in the admin dashboard counts as the app's report and waits for open tasks
+  all the same.
+- A task that arrives for an erasure core has already completed is stored and listed. It does
+  not open the request again.
+
 **Waiting records.** No record may be lost when core cannot be reached. A Worker that hands
 records to a queue also consumes that queue's dead-letter queue: it keeps such a record in
 durable storage and offers it again on its scheduled run, until core takes it. With
 `POST /v1/apps/{app}/waiting` the Worker tells core how many records wait:
 `{ waiting, since, reportedAt }`. `waiting` is the number of records held for retry, `since`
 the time since which the oldest of them waits (`null` exactly when nothing waits), `reportedAt`
-when the Worker counted. The report names no party and no record. Core knows from the token
+when the Worker counted. The report names no party and no record. An app with the SDK has no queue of its own: its
+events and deletion tasks rest in its database until core takes them, a refusal that may pass
+is offered again without end, and the app reports how many of both wait. A count of nothing is
+reported once after something waited. Core knows from the token
 whether the middleware (`gate`) or the app reports, keeps the latest report of each and answers
 it: `{ source, waiting, since, reportedAt }`. A report counted before the one core holds changes
 nothing. The admin dashboard shows the numbers. Core counts what waits in its own queues
-itself.
+itself: it consumes its dead-letter queue into its database and offers each message again on
+its scheduled run, with a wait that grows to at most one hour, until the message is delivered
+or has nobody to go to.
 
 ### Endpoints the app implements
 
@@ -1475,6 +1506,13 @@ rejection of an event), the state the middleware computed from it is dropped: a 
 gets core's state at once, and a visitor's cookie is removed at its next request, so the visitor
 is asked again. Nothing is processed for long on a consent of which no record exists.
 
+**Waiting.** A message of the outbox that core cannot take is retried. When its retries run out
+it arrives in the dead-letter queue, which the middleware consumes: it keeps the message in
+durable storage and offers it to core again on its scheduled run, until core takes it or
+refuses it for good (§11, "Waiting records"). Reports (findings, drift,
+Content-Security-Policy violations) are held and offered again in the same way. They are not
+records: the number the middleware reports counts consents, merges and events only.
+
 ### The consent header
 
 For every forwarded request the middleware sets `Consentedge-Consent` to a consent token (§10):
@@ -1562,9 +1600,14 @@ read.
 
 The page presents what `promptDecision` says for the path the party came from (`present`): the
 unanswered optional declarations with a box each (`offer`), and the required declarations of the
-zone without a box (`required`). It is the same page, with the same buttons and the same proof,
+zone without a box (`required`). The path is that of the `return` parameter, without its query.
+When the party came from a page of the middleware itself, such as the policy page, there is no
+path: the question is for the site as a whole (§8). It is the same page, with the same buttons and the same proof,
 whether it presents the whole policy at the first visit or two declarations at the entry of a
-zone. A page that presents only required declarations offers nothing: every button then grants
+zone. A party that has not answered the policy version in force is shown the whole policy. A
+party that has is shown the free text and only the declarations the page presents
+(`renderPolicy` with `only`): the ones of the zone it enters, or the ones that are due again. A
+page that presents only required declarations offers nothing: every button then grants
 nothing, and the record says what was presented. The consent record names `present` as
 `presented` (§7), so none of it is presented again for this policy version.
 
@@ -1598,6 +1641,15 @@ A token that fails 1, 2 or 4 is answered with `conflict`; the page then shows it
 `jti` goes into the proof as `page`. The page's script ignores clicks that the browser does not
 mark as trusted. This ties a consent to a page view and makes it single-use. It does not prove a
 person: a script that runs on the site's origin can open the page and read the token.
+
+**Changing a choice.** What a party declined or withdrew is not asked again for the same
+policy version. The party can still allow it. The middleware's policy page shows a control for
+every optional declaration the party could consent to and has not allowed: what it declined or
+withdrew, and what the signal refuses (§8). The control opens the consent page with
+`switch=<declaration>`. That page offers and presents exactly this declaration, unselected; the
+choice is a consent record like any other, with its proof. A declaration the party cannot
+consent to, or has allowed already, is not offered this way. What is allowed is taken back with
+a withdrawal.
 
 The middleware also shows the identity merge prompt (§7) and offers a permanent link to the
 privacy portal.
@@ -1734,8 +1786,8 @@ the declarations concerned, each as `{ declaration, kind, pattern, text, link? }
 `scope` is the list of the declarations withdrawn, or `"all"` for an erasure of everything. It
 is taken from the policy version in force alone, so nobody has to ask the app:
 
-- the middleware's policy page shows it on the response to a withdrawal or an erasure request
-  made there;
+- the middleware's policy page shows it on the page that follows a withdrawal or an erasure
+  request made there;
 - the privacy portal shows it after a withdrawal or an erasure request made there.
 
 The guidance says what applies under the policy, whether or not data of this party went to the

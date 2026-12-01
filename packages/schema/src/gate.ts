@@ -73,9 +73,10 @@ export const GATE_WELL_KNOWN = {
 export const RETURN_PARAMETER = "return";
 
 /**
- * The name of the query parameter of the consent page that names one declaration Global Privacy
- * Control refuses: the page then offers exactly that declaration, so that the party can switch
- * it on in spite of the signal (protocol §8, "Global Privacy Control").
+ * The name of the query parameter of the consent page that names one declaration the party
+ * asks for itself: one Global Privacy Control refuses (protocol §8, "Global Privacy Control"),
+ * or one the party declined or withdrew (protocol §12, "Changing a choice"). The page then
+ * offers exactly that declaration, unselected.
  */
 export const SWITCH_PARAMETER = "switch";
 
