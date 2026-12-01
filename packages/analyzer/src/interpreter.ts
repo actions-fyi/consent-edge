@@ -73,7 +73,9 @@ export interface AnalyzerProblem {
     /** A route whose handler is no function the analysis can follow. */
     | "route_without_handler"
     /** Data reaches a declaration's code or store that the declaration does not depend on. */
-    | "label_outside_reach";
+    | "label_outside_reach"
+    /** Data is written into an object the analysis cannot find again through its other names. */
+    | "untracked_write";
   /** Path relative to the project root, with forward slashes. */
   file: string;
   line: number;
@@ -116,6 +118,11 @@ interface Frame {
   /** What the code threw and did not catch: it goes to the frame that called it. */
   thrown: Value;
   effects: Effects;
+  /**
+   * The variables of the function whose value went somewhere as a whole so far (handed on,
+   * kept, returned): from then on the object may have another name.
+   */
+  aliased: Set<ts.Node>;
   /**
    * Set while the app's session callback is followed: the declaration the app keeps identities
    * under. What the callback reads by itself is read for the SDK and carries that label.
@@ -234,7 +241,16 @@ export class Interpreter {
   readonly #moduleDone = new Set<ts.Node>();
   readonly #escaped = new Map<ts.Node, Value>();
   readonly #returns = new Map<Fn, Value>();
-  readonly #cache = new Map<string, { returns: Value; thrown: Value; effects: Effects }>();
+  readonly #cache = new Map<
+    string,
+    { returns: Value; thrown: Value; effects: Effects; wrote: readonly Value[] }
+  >();
+  /**
+   * What the function followed last wrote into the objects its parameters stand for, where the
+   * analysis did not see those objects being made: by parameter. The call hands it back to the
+   * variables the arguments were.
+   */
+  #wrote: readonly Value[] = [];
   /**
    * What was written into objects after they were made, per object (`Value.objs`): by member
    * name, and `rest` for a write without a known name (`list.push(x)`, `map.set(k, x)`).
@@ -270,17 +286,24 @@ export class Interpreter {
   /**
    * Follows the functions of `handler` as one entry, with the given arguments; parameters beyond
    * them get `fill`. Returns what was found. With `options.identity`, the handler is the app's
-   * session callback: what it reads by itself is labelled with that declaration.
+   * session callback: what it reads by itself is labelled with that declaration. With
+   * `options.errors`, what the handler throws goes to those error handlers of its router.
    */
   run(
     handler: Value,
     args: readonly Value[],
     fill: Value = EMPTY,
-    options: { identity?: string | undefined } = {},
+    options: { identity?: string | undefined; errors?: readonly Value[] | undefined } = {},
   ): Effects {
     const frame = this.#push(undefined, new Map(), undefined);
     frame.identity = options.identity;
     for (const fn of handler.fns) this.#invoke(fn, args, fill);
+    // A router's error handler takes what the handler threw, with the router's context. It
+    // also runs for an error of a library, which carries nothing the analysis follows.
+    const thrown = frame.thrown;
+    const errors = (options.errors ?? []).flatMap((entry) => entry.fns);
+    if (errors.length > 0) frame.thrown = EMPTY;
+    for (const fn of errors) this.#invoke(fn, [thrown, rawValue("context")]);
     this.#stack.pop();
     // A value thrown out of the entry leaves the code the analysis follows.
     for (const handle of frame.thrown.nodes) {
@@ -363,7 +386,13 @@ export class Interpreter {
    * object being made, the object keeps the value, whatever variable it is reached through.
    * Otherwise the variable at the root of `target` carries the data from now on.
    */
-  #write(target: ts.Expression, receiver: Value, name: string | undefined, added: Value): void {
+  #write(
+    target: ts.Expression,
+    receiver: Value,
+    name: string | undefined,
+    added: Value,
+    explicit = false,
+  ): void {
     if (receiver.objs.length > 0) {
       this.#put(receiver, name, added);
       return;
@@ -374,7 +403,94 @@ export class Interpreter {
     while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) {
       root = skip(root.expression);
     }
-    if (ts.isIdentifier(root)) this.#assignName(root, data);
+    const declaration = ts.isIdentifier(root) ? this.#variable(root) : undefined;
+    if (!declaration || !ts.isIdentifier(root)) {
+      // Nothing names the object: an assignment into it cannot be found again.
+      if (explicit) this.#untracked(target, data, "nothing the analysis follows names the object");
+      return;
+    }
+    const owner = enclosingFunction(declaration);
+    const frame = owner ? this.#stack.findLast((entry) => entry.fn === owner) : undefined;
+    if (explicit && frame?.aliased.has(declaration)) {
+      this.#untracked(
+        target,
+        data,
+        "the object was handed on before, and may be read through another name",
+      );
+    }
+    const before = fingerprint(this.#lookup(root));
+    this.#assignName(root, data);
+    // A variable of the module or of a function around this one is read by other handlers too.
+    if (frame !== this.#frame() && fingerprint(this.#lookup(root)) !== before) this.#written++;
+  }
+
+  /**
+   * An assignment into an object that the analysis cannot find again: a node without a label,
+   * and a problem, so that the path is reported and not left out.
+   */
+  #untracked(site: ts.Expression, data: Value, why: string): void {
+    const text = printable(site.getText().replace(/\s+/g, "")).slice(0, MAX_CALLEE);
+    const handle = this.#node(site, {
+      kind: "step",
+      key: `write:${text}`,
+      labels: [],
+      opaque: `Data is written into an object the analysis cannot follow: ${why}`,
+    });
+    this.builder.edges(data.nodes, handle);
+    this.#problem(
+      site,
+      "untracked_write",
+      `Data is written into ${text}, and ${why}. Make the object where the analysis can see it (a literal, a class of the project), or write into it before it is handed on`,
+    );
+  }
+
+  /** The variable or parameter a name stands for, when it is a plain name of the project. */
+  #variable(node: ts.Identifier): ts.VariableDeclaration | ts.ParameterDeclaration | undefined {
+    const declaration = this.#declarationOf(node);
+    return declaration &&
+      (ts.isVariableDeclaration(declaration) || ts.isParameter(declaration)) &&
+      ts.isIdentifier(declaration.name)
+      ? declaration
+      : undefined;
+  }
+
+  /**
+   * The accessors a read or a write of the member `name` runs: those the member's own
+   * declaration has, and those of the objects the receiver may be (a class of the project with
+   * the classes it extends, an object literal). Without a name, every accessor of those objects:
+   * the write may be to any member.
+   */
+  #accessors(
+    receiver: Value,
+    name: string | undefined,
+    nameNode: ts.Node | undefined,
+    kind: "get" | "set",
+  ): FnRef[] {
+    const wanted = (node: ts.Node): node is ts.AccessorDeclaration =>
+      (kind === "get" ? ts.isGetAccessorDeclaration(node) : ts.isSetAccessorDeclaration(node)) &&
+      (node as ts.AccessorDeclaration).body !== undefined &&
+      this.#project.isProjectFile(node.getSourceFile());
+    const found = new Set<ts.AccessorDeclaration>();
+    if (nameNode && isName(nameNode)) {
+      for (const declared of this.#symbol(nameNode)?.declarations ?? []) {
+        if (wanted(declared)) found.add(declared);
+      }
+    }
+    for (const obj of receiver.objs) {
+      const owners = ts.isClassLike(obj) ? this.#classes(obj) : [obj];
+      for (const owner of owners) {
+        const members: readonly ts.Node[] = ts.isClassLike(owner)
+          ? owner.members
+          : ts.isObjectLiteralExpression(owner)
+            ? owner.properties
+            : [];
+        for (const member of members) {
+          if (!wanted(member)) continue;
+          if (name === undefined || memberName(member.name) === name) found.add(member);
+        }
+      }
+    }
+    return [...found].map((node) => this.#functionRef(node));
   }
 
   /** The object `this` is where it is written: the class, or the object literal of the method. */
@@ -392,8 +508,8 @@ export class Interpreter {
   }
 
   /** A class of the project and the classes of the project it extends. */
-  #classes(declared: ts.ClassLikeDeclaration): ts.Node[] {
-    const found: ts.Node[] = [];
+  #classes(declared: ts.ClassLikeDeclaration): ts.ClassLikeDeclaration[] {
+    const found: ts.ClassLikeDeclaration[] = [];
     let current: ts.ClassLikeDeclaration | undefined = declared;
     while (current && !found.includes(current)) {
       found.push(current);
@@ -433,6 +549,7 @@ export class Interpreter {
       returns: EMPTY,
       thrown: EMPTY,
       effects: noEffects(),
+      aliased: new Set(),
     };
     this.#stack.push(frame);
     return frame;
@@ -454,13 +571,20 @@ export class Interpreter {
   #problem(site: ts.Node, code: AnalyzerProblem["code"], message: string): void {
     const file = site.getSourceFile();
     const position = file.getLineAndCharacterOfPosition(site.getStart());
-    this.problems.push({
+    const problem: AnalyzerProblem = {
       code,
       file: relativeFile(this.#project.root, file),
       line: position.line + 1,
       column: position.character + 1,
       message,
-    });
+    };
+    // Code is followed once per entry and per pass: the same finding is one problem.
+    const same = (other: AnalyzerProblem): boolean =>
+      other.code === code &&
+      other.file === problem.file &&
+      other.line === problem.line &&
+      other.column === problem.column;
+    if (!this.problems.some(same)) this.problems.push(problem);
   }
 
   /** The symbol a name stands for, through imports. `undefined` when it cannot be resolved. */
@@ -613,7 +737,12 @@ export class Interpreter {
         name = literal(left.argumentExpression);
         if (name === undefined) this.#eval(left.argumentExpression);
       }
-      this.#write(left.expression, receiver, name, assigned);
+      this.#write(left.expression, receiver, name, assigned, true);
+      // Assigning to a member that has a setter runs the setter with the value.
+      const nameNode = ts.isPropertyAccessExpression(left) ? left.name : undefined;
+      for (const setter of this.#accessors(receiver, name, nameNode, "set")) {
+        this.#invoke(setter, [assigned]);
+      }
       return;
     }
     if (ts.isBinaryExpression(left) && left.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
@@ -765,7 +894,11 @@ export class Interpreter {
   // ---------------------------------------------------------------------------------------------
 
   #eval(node: ts.Expression): Value {
-    if (ts.isIdentifier(node)) return this.#lookup(node);
+    if (ts.isIdentifier(node)) {
+      this.#noteAlias(node);
+      return this.#lookup(node);
+    }
+    if (ts.isAwaitExpression(node)) return this.#eval(node.expression);
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
       return value({ fns: [{ node }] });
     }
@@ -824,6 +957,43 @@ export class Interpreter {
     return out;
   }
 
+  /**
+   * Notes that a variable's value goes somewhere as a whole: it is handed to a call, kept in
+   * another variable or object, or returned. Reading a member of it, testing it and assigning to
+   * it do not hand it on.
+   */
+  #noteAlias(node: ts.Identifier): void {
+    let child: ts.Node = node;
+    let parent = node.parent;
+    while (
+      ts.isParenthesizedExpression(parent) ||
+      ts.isNonNullExpression(parent) ||
+      ts.isAsExpression(parent) ||
+      ts.isSatisfiesExpression(parent)
+    ) {
+      child = parent;
+      parent = parent.parent;
+    }
+    const used =
+      (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)
+        ? parent.expression !== child
+        : true) &&
+      !(ts.isBinaryExpression(parent) && parent.left === child) &&
+      !(ts.isCallExpression(parent) && parent.expression === child) &&
+      !ts.isPrefixUnaryExpression(parent) &&
+      !ts.isTypeOfExpression(parent) &&
+      !ts.isExpressionStatement(parent) &&
+      !(
+        (ts.isIfStatement(parent) || ts.isConditionalExpression(parent)) &&
+        (ts.isIfStatement(parent) ? parent.expression : parent.condition) === child
+      );
+    if (!used) return;
+    const declaration = this.#variable(node);
+    const owner = declaration ? enclosingFunction(declaration) : undefined;
+    if (!declaration || !owner) return;
+    this.#stack.findLast((entry) => entry.fn === owner)?.aliased.add(declaration);
+  }
+
   /** Calls `visit` for the expressions directly inside a node, through what is not one. */
   #children(node: ts.Node, visit: (child: ts.Expression) => void): void {
     ts.forEachChild(node, (child) => {
@@ -872,6 +1042,9 @@ export class Interpreter {
       ) {
         return { node, marker: { id: literal(expression.arguments[0]) }, form: "decorator" };
       }
+      // A marker kept in a variable and used as the decorator.
+      const [marker] = ts.isIdentifier(expression) ? this.#lookup(expression).markers : [];
+      if (marker) return { node, marker, form: "decorator" };
     }
     return { node };
   }
@@ -884,6 +1057,11 @@ export class Interpreter {
     );
     const known = receiver.props?.get(name);
     if (known) return union(raw, known);
+    // Reading a property that has a getter runs the getter.
+    const getters = this.#accessors(receiver, name, nameNode, "get");
+    if (getters.length > 0) {
+      return union(raw, ...getters.map((getter) => this.#invoke(getter, [])));
+    }
     const declaration = isName(nameNode) ? this.#declarationOf(nameNode) : undefined;
     if (declaration) {
       if (ts.isMethodDeclaration(declaration) && declaration.body) {
@@ -892,10 +1070,6 @@ export class Interpreter {
       const initial = ts.isPropertyDeclaration(declaration) ? declaration.initializer : undefined;
       if (initial && (ts.isArrowFunction(initial) || ts.isFunctionExpression(initial))) {
         return union(raw, value({ fns: [{ node: initial }] }));
-      }
-      // Reading a property that has a getter runs the getter.
-      if (ts.isGetAccessorDeclaration(declaration) && declaration.body) {
-        return union(raw, this.#invoke(this.#functionRef(declaration), []));
       }
       // A function or a variable of a module of the project, reached through the module's
       // namespace: `import * as m` and `await import("./m.ts")` alike.
@@ -948,6 +1122,8 @@ export class Interpreter {
       } else if (kind === "context") {
         if (name === "req") out = union(out, rawValue("router-request"));
         else if (name === "env") out = union(out, rawValue("env"));
+        // `c.var` holds what handlers kept with `c.set`.
+        else if (name === "var") out = union(out, this.#context);
         else if (name === "html") this.#frame().effects.page = true;
       } else if (kind === "router-request") {
         const source = Object.hasOwn(ROUTER_REQUEST, name) ? ROUTER_REQUEST[name] : undefined;
@@ -1003,14 +1179,7 @@ export class Interpreter {
     }
     // declaration("<id>")(function): the function is declaration code.
     if (ts.isCallExpression(callee) && this.#sdkName(callee.expression) === "declaration") {
-      const id = literal(callee.arguments[0]);
-      const wrapped = node.arguments[0] ? this.#eval(node.arguments[0]) : EMPTY;
-      if (wrapped.fns.length === 0) {
-        return this.#dynamic(node, [wrapped], "The function tied to the declaration is not known");
-      }
-      return value({
-        fns: wrapped.fns.map((fn) => ({ node: fn.node, marker: { id }, form: "wrapper" })),
-      });
+      return this.#mark([{ id: literal(callee.arguments[0]) }], node);
     }
     const sdk = this.#sdkName(callee);
     if (sdk !== undefined) return this.#sdkCall(sdk, node);
@@ -1038,7 +1207,13 @@ export class Interpreter {
       ) {
         return this.#bareFetch(node);
       }
+      const frame = this.#frame();
+      const outer = frame.thrown;
+      frame.thrown = EMPTY;
       const receiver = this.#eval(callee.expression);
+      // What evaluating the receiver threw: for a promise, what it rejects with.
+      const rejected = frame.thrown;
+      frame.thrown = union(outer, rejected);
       if (receiver.stores.length > 0) return this.#storeCall(receiver.stores, name, node);
       if (receiver.routers.length > 0) return this.#routerCall(receiver.routers, name, node);
       if (receiver.fns.length > 0 && ["call", "apply", "bind"].includes(name)) {
@@ -1049,10 +1224,9 @@ export class Interpreter {
         return union(...receiver.fns.map((fn) => this.#invoke(fn, passed, fill)));
       }
       const member = this.#member(receiver, name, callee, nameNode);
+      if (member.markers.length > 0) return this.#mark(member.markers, node);
       const args = this.#args(node);
-      if (member.fns.length > 0) {
-        return union(...member.fns.map((fn) => this.#invoke(fn, args)));
-      }
+      if (member.fns.length > 0) return this.#apply(member.fns, node, args);
       if (member.benign) return EMPTY;
       if (receiver.raw.size > 0) {
         if (receiver.raw.has("context")) {
@@ -1077,9 +1251,43 @@ export class Interpreter {
       const global = ts.isIdentifier(object) && !this.#declarationOf(object) ? object.text : "";
       if (global === "Response") this.#response(node, args);
       if (global === "Object" && name === "assign" && node.arguments[0] && args[0]) {
-        // Object.assign(target, ...sources) writes the sources into the target.
-        this.#write(node.arguments[0], args[0], undefined, union(...args.slice(1)));
+        // Object.assign(target, ...sources) writes the sources into the target, member by
+        // member where a source is written out, and through the target's setters.
+        const setters = this.#accessors(args[0], undefined, undefined, "set");
+        for (const source of args.slice(1)) {
+          for (const [key, entry] of source.props ?? []) {
+            this.#write(node.arguments[0], args[0], key, entry, true);
+          }
+          if (!source.props) this.#write(node.arguments[0], args[0], undefined, source, true);
+          for (const setter of setters) {
+            const key = memberName(setter.node.name as ts.PropertyName);
+            const entry = source.props
+              ? key === undefined
+                ? undefined
+                : source.props.get(key)
+              : this.#data(source);
+            if (entry) this.#invoke(setter, [entry]);
+          }
+        }
         return union(args[0], this.#external(receiver, node, args));
+      }
+      if (global === "Promise" && name === "reject") {
+        // A promise that rejects with a value: the value is thrown where the promise is awaited.
+        const data = this.#data(union(...args));
+        if (data !== EMPTY) {
+          const handle = this.#node(node, { kind: "step", key: "throw", labels: [] });
+          this.builder.edges(data.nodes, handle);
+          frame.thrown = union(frame.thrown, ofNodes(handle));
+        }
+        return EXTERNAL;
+      }
+      const handler = global === "" ? this.#rejection(name, args) : undefined;
+      if (handler) {
+        // The rejection is handled here: it goes to the handler and is no longer thrown.
+        frame.thrown = outer;
+        const handled = union(...handler.fns.map((fn) => this.#invoke(fn, [rejected], rejected)));
+        const rest = args.map((arg) => (arg === handler ? EMPTY : arg));
+        return union(handled, this.#external(receiver, node, rest));
       }
       // A method of a library called on an object may keep what it is given: `list.push(x)`,
       // `map.set(key, x)`. The object carries it from now on.
@@ -1091,11 +1299,59 @@ export class Interpreter {
       return this.#bareFetch(node);
     }
     const target = this.#eval(callee);
+    if (target.markers.length > 0) return this.#mark(target.markers, node);
     const args = this.#args(node);
     if (target.benign) return EMPTY;
-    if (target.fns.length > 0) return union(...target.fns.map((fn) => this.#invoke(fn, args)));
+    if (target.fns.length > 0) return this.#apply(target.fns, node, args);
     if (target.external) return this.#external(EMPTY, node, args);
     return this.#dynamic(node, args, "The function called is not known");
+  }
+
+  /**
+   * A marker applied to a function: the function is declaration code. The marker is written in
+   * place (`declaration("<id>")(fn)`) or was kept in a variable or a member first.
+   */
+  #mark(markers: readonly FnRef["marker"][], node: ts.CallExpression): Value {
+    const wrapped = node.arguments[0] ? this.#eval(node.arguments[0]) : EMPTY;
+    if (wrapped.fns.length === 0) {
+      return this.#dynamic(node, [wrapped], "The function tied to the declaration is not known");
+    }
+    return value({
+      fns: markers.flatMap((marker) =>
+        wrapped.fns.map((fn): FnRef =>
+          marker ? { node: fn.node, marker, form: "wrapper" } : { node: fn.node },
+        ),
+      ),
+    });
+  }
+
+  /**
+   * Follows the functions a call may run, each with the arguments. What a function wrote into
+   * the object a parameter stands for, where nothing else names that object, goes back to the
+   * variable the argument was.
+   */
+  #apply(fns: readonly FnRef[], node: ts.CallExpression, args: readonly Value[]): Value {
+    let out = EMPTY;
+    for (const fn of fns) {
+      out = union(out, this.#invoke(fn, args));
+      for (const [index, wrote] of this.#wrote.entries()) {
+        const argument = node.arguments[index];
+        if (argument && wrote !== EMPTY && (args[index]?.objs.length ?? 0) === 0) {
+          this.#write(argument, EMPTY, undefined, wrote);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The handlers of a promise's rejection: `promise.catch(fn)` and the second argument of
+   * `promise.then(ok, fn)`. What the receiver's code threw goes to them, as it goes to the
+   * `catch` around an `await`. Without such a handler the value stays thrown.
+   */
+  #rejection(name: string, args: readonly Value[]): Value | undefined {
+    const handler = name === "catch" ? args[0] : name === "then" ? args[1] : undefined;
+    return handler && handler.fns.length > 0 ? handler : undefined;
   }
 
   #construct(node: ts.NewExpression): Value {
@@ -1105,7 +1361,13 @@ export class Interpreter {
       this.#response(node, args);
     }
     if (this.#imported(node.expression)?.module === ROUTER_MODULE) {
-      const router: Router = { id: this.routers.length + 1, base: "", routes: [], mounts: [] };
+      const router: Router = {
+        id: this.routers.length + 1,
+        base: "",
+        routes: [],
+        mounts: [],
+        errors: [],
+      };
       this.routers.push(router);
       return value({ routers: [router] });
     }
@@ -1185,6 +1447,7 @@ export class Interpreter {
   /** Follows a function of the project with the values of its arguments. */
   #invoke(ref: FnRef, args: readonly Value[], fill: Value = EMPTY): Value {
     const fn = ref.node;
+    this.#wrote = [];
     if (!fn.body) return EMPTY;
     const current = this.#frame();
     let step = current.step;
@@ -1226,6 +1489,7 @@ export class Interpreter {
     if (cached) {
       mergeEffects(current.effects, cached.effects);
       current.thrown = union(current.thrown, cached.thrown);
+      this.#wrote = cached.wrote;
       return cached.returns;
     }
 
@@ -1240,15 +1504,23 @@ export class Interpreter {
     else frame.returns = this.#eval(fn.body);
     this.#stack.pop();
 
+    // What the code wrote into a parameter beyond what was passed: the caller's object has it.
+    const wrote = fn.parameters.map((parameter, index) => {
+      const passed = this.#data(params[index] ?? EMPTY).nodes;
+      const after = this.#data(frame.env.get(parameter) ?? EMPTY).nodes;
+      const added = [...after].filter((handle) => !passed.has(handle));
+      return inside || parameter.initializer || added.length === 0 ? EMPTY : ofNodes(...added);
+    });
     for (const [declaration, bound] of frame.env) {
       this.#escaped.set(declaration, union(this.#escaped.get(declaration) ?? EMPTY, bound));
     }
     if (ref.marker && step) this.builder.edges(this.#data(frame.returns).nodes, step.handle);
     const returns = result(frame.returns);
     this.#returns.set(fn, union(this.#returns.get(fn) ?? EMPTY, returns));
-    this.#cache.set(key, { returns, thrown: frame.thrown, effects: frame.effects });
+    this.#cache.set(key, { returns, thrown: frame.thrown, effects: frame.effects, wrote });
     mergeEffects(current.effects, frame.effects);
     current.thrown = union(current.thrown, frame.thrown);
+    this.#wrote = wrote;
     return returns;
   }
 
@@ -1317,6 +1589,9 @@ export class Interpreter {
       }
       case "outbound":
         return this.#outbound(node, data);
+      case "declaration":
+        // The marker before it is applied: a value, followed like any other.
+        return value({ markers: [{ id: literal(first) }] });
       case "asParty":
         return union(...(args[1]?.fns ?? []).map((fn) => this.#invoke(fn, [])));
       case "withConsentedge": {
@@ -1674,6 +1949,7 @@ export class Interpreter {
           base: router.base + prefix,
           routes: [],
           mounts: [],
+          errors: router.errors,
         };
         this.routers.push(copy);
         return copy;
@@ -1681,6 +1957,11 @@ export class Interpreter {
       return value({ routers: based });
     }
 
+    if (method === "onError") {
+      // What a handler of the router throws goes to this handler, as its first argument.
+      for (const router of routers) router.errors.push(...this.#args(node));
+      return same;
+    }
     const isRoute = Object.hasOwn(ROUTER_METHODS, method);
     if (!isRoute && method !== "on" && method !== "use" && method !== "notFound") {
       this.#args(node);

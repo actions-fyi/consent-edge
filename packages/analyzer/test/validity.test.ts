@@ -43,15 +43,24 @@ const CASES: Record<string, string[]> = {
     `label_dropped ${newsletter}:dynamic:composers[kind] ${newsletter}:get:kv:CACHE/edition: catalogue`,
     `label_dropped ${newsletter}:dynamic:composers[kind] ${newsletter}:where:d1:DB.users account`,
   ],
+  // The measurement on a route outside the zones of its declaration.
+  "outside-zone": ["outside_zone GET /pricing performance-tracking"],
+  "untracked-write": [
+    `unlabelled ${show}:write:note`,
+    `label_dropped ${show}:write:note ${show}:where:d1:DB.users account`,
+  ],
   "console-log": [
     `unlabelled ${track}:console.log`,
     `label_dropped ${track}:console.log ${track}:step:performance-tracking performance-tracking`,
   ],
 };
 
+/** The overlays the analyzer itself reports a problem for, beside the issues of the graph. */
+const PROBLEMS: Record<string, string[]> = { "untracked-write": ["untracked_write"] };
+
 test.each(Object.entries(CASES))("%s", async (name, expected) => {
   const result = await analyzed(await fixture("clean", `invalid/${name}`));
-  expect(result.problems).toEqual([]);
+  expect(result.problems.map((problem) => problem.code)).toEqual(PROBLEMS[name] ?? []);
   expect(
     result.issues.map((issue) =>
       [issue.code, issue.node ?? issue.entry, issue.from, issue.label]

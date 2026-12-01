@@ -7,6 +7,7 @@
       "data": {
         "account.email": ["collect", "store", "use"]
       },
+      "deletion": [],
       "dependsOn": [],
       "hosts": [],
       "id": "account",
@@ -17,7 +18,8 @@
       "retention": "P2Y",
       "revision": 1,
       "scripts": [],
-      "storage": []
+      "storage": [],
+      "zones": []
     },
     {
       "block": "sha256:648796652d218d318fda16551686ce04553d4cf3e8744b44b6dde61f82ed11e7",
@@ -26,6 +28,7 @@
       "data": {
         "catalogue.editions": ["store", "use"]
       },
+      "deletion": [],
       "dependsOn": [],
       "hosts": [],
       "id": "catalogue",
@@ -35,7 +38,8 @@
       "recipients": [],
       "revision": 1,
       "scripts": [],
-      "storage": []
+      "storage": [],
+      "zones": []
     },
     {
       "block": "sha256:7e8549566815a8482e5a9bb25570d05906024ef1fb88c963c135baf97858ebdc",
@@ -44,6 +48,14 @@
       "data": {
         "newsletter.day": ["collect", "store", "use"]
       },
+      "deletion": [
+        {
+          "how": "manual",
+          "kind": "host",
+          "pattern": "mailer.example",
+          "text": "Remove the address from the mailing list at the mailer."
+        }
+      ],
       "dependsOn": ["account", "catalogue"],
       "hosts": ["mailer.example"],
       "id": "newsletter",
@@ -54,7 +66,8 @@
       "retention": "P1Y",
       "revision": 1,
       "scripts": [],
-      "storage": []
+      "storage": [],
+      "zones": []
     },
     {
       "block": "sha256:a5ea24ac2c4013a6df3f8c425b26dcfe6054c85a546353746eb204e72e57cc0d",
@@ -63,6 +76,7 @@
       "data": {
         "usage.page_views": ["collect", "store", "use"]
       },
+      "deletion": [],
       "dependsOn": [],
       "hosts": [],
       "id": "performance-tracking",
@@ -73,7 +87,8 @@
       "retention": "P90D",
       "revision": 1,
       "scripts": [],
-      "storage": []
+      "storage": [],
+      "zones": ["/"]
     }
   ],
   "graph": {

@@ -26,12 +26,12 @@ const { graph, locations, problems } = analyze({
 `analyze` reads files and writes nothing. It uses the compiler API of the `typescript` package to
 load the project of `tsconfig.json`. It throws a `ProjectError` when the project cannot be loaded.
 
-| Result         | Meaning                                                                                                                                                     |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `graph`        | The `DataGraph`, in canonical order                                                                                                                         |
-| `locations`    | File, line and column of every node, and a note why a node has no label. For messages                                                                       |
-| `problems`     | What the analysis cannot work with: a route it cannot read, no entry at all, code no entry reaches, data outside the reach of the declaration it flows into |
-| `buildModules` | The `consentedge.build.ts` files of the project. They are never analyzed                                                                                    |
+| Result         | Meaning                                                                                                                                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `graph`        | The `DataGraph`, in canonical order                                                                                                                                                                            |
+| `locations`    | File, line and column of every node, and a note why a node has no label. For messages                                                                                                                          |
+| `problems`     | What the analysis cannot work with: a route it cannot read, no entry at all, code no entry reaches, data outside the reach of the declaration it flows into, an assignment into an object it cannot find again |
+| `buildModules` | The `consentedge.build.ts` files of the project. They are never analyzed                                                                                                                                       |
 
 ## How it works
 
@@ -50,14 +50,34 @@ or `env`.
    every variable and parameter that holds it: a member (`holder.v = x`), a field
    (`this.v = x`), an element or an entry (`list.push(x)`, `map.set(k, x)`: any method of a
    library called on the object), `Object.assign(target, …)`. An object is named by the place
-   that makes it: a literal, a `new` expression, a class for all its instances. A thrown value
-   goes to the `catch` around it, in the same function or in one that called it.
+   that makes it: a literal, a `new` expression, a class for all its instances.
+   - **Accessors.** Assigning to a member that has a setter runs the setter with the value, and
+     reading one that has a getter runs the getter. They are found by the member's declaration
+     and by the object the value is: a setter of the class behind an interface, of a class the
+     object's class extends, of an object literal. `Object.assign` runs the setters of its
+     target; a compound assignment (`+=`) runs both.
+   - **Thrown values.** A thrown value goes to the `catch` around it, in the same function or in
+     one that called it. The value a promise rejects with is a thrown value: it goes to the
+     `catch` around the `await`, to the handler given to `.catch(fn)` and to the second handler
+     of `.then(ok, fn)`. `Promise.reject(x)` throws `x`.
+   - **A router's error handler.** What the handlers of a route throw and do not catch goes to
+     the handler given to the router's `onError`, as its first argument. A mounted router
+     without one has the one of the router around it. The handler is code of every route of
+     its router: what it reads and answers counts for each of them.
+   - **What a callee writes into an object it was handed.** Where the analysis did not see the
+     object being made (a library made it), the data goes back to the variable the argument
+     was.
 5. A call into a library or a global is not followed: its result carries what went in.
 6. A call that **cannot** be followed becomes a node without a label, with edges from what was
    passed. `validateGraph` then reports `unlabelled` and `label_dropped`. Nothing is guessed: the
    function that might have been called is not visited. These are: a call through a computed
    member (`handlers[kind](x)`), a call of a parameter or variable that holds no known function,
    and a call of a member that is declared in the project without a body (an interface member).
+7. An **assignment that cannot be followed** becomes a node without a label too (`write:…`), and
+   the problem `untracked_write`: data assigned to a member of an object that the analysis did
+   not see being made, when nothing it follows names the object (`lib.shared.v = x`), or when
+   the object was handed on before the assignment (kept in a list, passed to a call), so that it
+   may be read through a name the analysis cannot connect.
 
 Only code an entry reaches is part of the graph. The entries are followed again while a pass
 still wrote something new into an object, so that what one handler keeps is seen by a handler
@@ -75,13 +95,14 @@ README is the other side of this contract.
 | `readBody`, `readQuery`, `readHeader`, `readCookie`, `readParam`                                             | Input, labelled with the declaration                                          |
 | `<table>.select`, `.first`                                                                                   | Input `store`, labelled with the declarations of the columns named            |
 | `<kv>.get`, `<r2>.get`, `<queue>.receive`                                                                    | Input `store`, labelled with the store's declaration and all it depends on    |
-| `declaration("<id>")(fn)`, `@declaration("<id>")`                                                            | Step, labelled with the declaration. Every argument leads into it             |
+| `declaration("<id>")(fn)`, `@declaration("<id>")`, also with the marker kept in a variable or a member first | Step, labelled with the declaration. Every argument leads into it             |
 | `combine`, `field`                                                                                           | Step without a label of its own: a merge, a transformation                    |
 | `open`, `label`                                                                                              | No node: an edge into the step they are called in                             |
 | `respond`                                                                                                    | Output `response`, when labelled data goes in                                 |
 | `new Response(…)`, `Response.json(…)`, a router's `c.json(…)`, `c.text`, `c.html`, `c.body`, `c.newResponse` | Output `response`, when data goes in: a response the code builds by itself    |
 | `<table>.select`, `.first` with a condition that carries data                                                | Step `where`: the rows read and the values they were chosen by merge          |
-| `throw` of a value that carries data                                                                         | Step `throw`. Thrown out of its handler it keeps no label, so it is reported  |
+| `throw` of a value that carries data, `Promise.reject` of one                                                | Step `throw`. Thrown out of its handler it keeps no label, so it is reported  |
+| An assignment into an object that cannot be found again                                                      | Step `write` without a label, and the problem `untracked_write`               |
 | `<table>.insert`, `.update`                                                                                  | One output `store` per column written, labelled with the column's declaration |
 | `<kv>.put`, `<r2>.put`, `<queue>.send`                                                                       | Output `store`, labelled with the store's declaration                         |
 | `outbound` in declaration code                                                                               | Output `host` from the step, and an input `external` into it                  |
@@ -179,11 +200,21 @@ Labelled data handed to the global `fetch` also makes an output `host`.
   SDK.
 - Values are followed through variables, parameters, results, object literals, destructuring
   (also as an assignment), elements of a list, members and fields written later, constructors,
-  getters, thrown values, a router's `c.set` and `c.get`, and functions of a module reached
-  through `await import("./module.ts")`. They are not followed through setters, a router's
-  `c.var`, the value a promise rejects with (`.catch(fn)`), or an object the analysis did not
-  see being made when it is written through one name and read through another. Data that
-  travels this way has no edge in the graph.
+  getters and setters, thrown values and promise rejections, a router's error handler, a
+  router's `c.set`, `c.get` and `c.var`, declaration markers kept in a variable, and functions
+  of a module reached through `await import("./module.ts")`.
+- **A promise kept and handled later** is not connected to its handler: `const p = risky(x)`
+  followed by `p.catch(fn)` on another line, or by `await p` inside a later `try`. The value is
+  thrown where the promise is made. If nothing catches it there, it is reported as thrown out
+  of its handler. It is never left out.
+- **A function given to `new Promise(...)`** is not followed. One that calls the SDK, reads the
+  request, calls `fetch` or logs is reported by the safety net.
+- **A library's method called on an object the analysis did not see being made** counts as
+  keeping its arguments in the variable the call names (`made.items.push(x)` is followed
+  through `made`). If the object has another name by then, the data is not found through that
+  name, and this is not reported: only assignments are (`untracked_write`). The same holds for
+  a method of a library called on something no variable names (`lib.cache.set(k, x)`): what
+  the library keeps is outside the graph.
 - Objects are told apart by the place that makes them, not by instance: two instances of one
   class, or two objects made by one line, share what is written into them. A method of a
   library called on an object counts as keeping its arguments, also when it does not
@@ -194,13 +225,15 @@ Labelled data handed to the global `fetch` also makes an output `host`.
   for is not reported, and a parameter is taken for the request or `env` by its type or name.
 - Flow inside a function is not ordered: a variable is the union of everything assigned to it.
 - The condition of a table write (`update`, `delete`) is no edge.
-- `declaration("<id>")` kept in a variable and applied later is not recognised; the call is
-  reported as one that cannot be followed.
+- A step made by a marker that was kept in a variable is named by the call that applies it
+  (`mark()`, then `mark()#2` in source order), not by the variable the step is assigned to.
+  The form `declaration("<id>")(fn)` names it by that variable.
 - The values of a table write that are not written as an object literal count for every
   column, so the check of labels (`label_outside_reach`) can then name a column the value
   never reaches.
-- `app.onError` and `app.notFound` handlers of a router are not followed. One that calls the SDK,
-  reads the request, calls `fetch` or logs is reported by the safety net.
+- A router's error handler shares one node per place with every route of the router, so the
+  response it builds carries the labels of what any of those routes throws.
+- `app.notFound` is read as a middleware for every path.
 
 ## Commands and tests
 
@@ -216,7 +249,8 @@ Vitest in Node. The fixture projects are in `fixtures/`; they import `@consented
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `clean/`              | A complete app: router, stores, both forms of declaration code, queue, scheduled. Its `consentedge.lock.json`, `routes.json` and `consentedge.build.ts` are written by the CLI                                                                                                                             |
 | `differences/<kind>/` | Overlays of `clean/`: files that replace its files. One for each kind of structural difference: node, edge and entry, added, removed and changed. `static-route` adds a route that reads nothing, which is no data path; `entry-runs` adds a route whose handler runs declaration code no input leads into |
-| `invalid/<rule>/`     | Overlays that break one rule each: reads around the SDK, an unknown label, an ID that is no literal, a call that cannot be followed, a label dropped at the console                                                                                                                                        |
+| `invalid/<rule>/`     | Overlays that break one rule each: reads around the SDK, an unknown label, an ID that is no literal, a call that cannot be followed, a label dropped at the console, an assignment into an object that cannot be found again                                                                               |
+| `follows/`            | The ways a value travels beyond plain assignment: setters (through the class, an interface and `Object.assign`), the value a promise rejects with, a router's error handler, a marker kept in a variable                                                                                                   |
 | `forms/`              | The wrapper around an arrow function, a function expression and a declared function; the decorator; steps that call steps; an app without a router                                                                                                                                                         |
 | `cross-module/`       | A value followed through four modules; the SDK re-exported by a module of the app; a mounted router; a middleware                                                                                                                                                                                          |
 

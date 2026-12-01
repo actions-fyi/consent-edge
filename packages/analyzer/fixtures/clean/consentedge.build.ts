@@ -20,6 +20,8 @@ export const build = {
       retention: "P2Y",
       cookies: ["session"],
       storage: [],
+      zones: [],
+      deletion: [],
       block: "sha256:8eb0c9d751ca2e6246513f78d3f2b315e9e9f4379967b0ee6341723ee01e2d76",
     },
     {
@@ -38,6 +40,8 @@ export const build = {
       scripts: [],
       cookies: [],
       storage: [],
+      zones: [],
+      deletion: [],
       block: "sha256:648796652d218d318fda16551686ce04553d4cf3e8744b44b6dde61f82ed11e7",
     },
     {
@@ -57,6 +61,15 @@ export const build = {
       retention: "P1Y",
       cookies: [],
       storage: [],
+      zones: [],
+      deletion: [
+        {
+          kind: "host",
+          pattern: "mailer.example",
+          how: "manual",
+          text: "Remove the address from the mailing list at the mailer.",
+        },
+      ],
       block: "sha256:7e8549566815a8482e5a9bb25570d05906024ef1fb88c963c135baf97858ebdc",
     },
     {
@@ -76,11 +89,13 @@ export const build = {
       retention: "P90D",
       cookies: ["_perf_*"],
       storage: [],
+      zones: ["/"],
+      deletion: [],
       block: "sha256:a5ea24ac2c4013a6df3f8c425b26dcfe6054c85a546353746eb204e72e57cc0d",
     },
   ],
   privacy:
-    '<!-- consentedge:policy\napp: fixture\nlocale: en\ncategory: performance = measurement "Performance"\n-->\n\n# Privacy policy\n\nFixture Ltd runs this site. Questions go to {{contact.name}} at {{contact.email}}.\n\n<!-- consentedge:declaration\nid: account\nrevision: 1\noptional: false\nowner: person\ndata: account.email = collect, store, use\nretention: P2Y\ncookies: session\n-->\n\n## Your account\n\nWe keep your email address to sign you in.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: catalogue\nrevision: 1\noptional: false\nowner: public\ndata: catalogue.editions = store, use\n-->\n\n## Our editions\n\nThe editions of the newsletter are public.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: newsletter\nrevision: 1\noptional: true\nowner: person\ncategory: functionality\ndepends-on: account, catalogue\ndata: newsletter.day = collect, store, use\nrecipients: example-mailer\nhosts: mailer.example\nretention: P1Y\n-->\n\n## Newsletter\n\nWe send you the newsletter on the day you choose.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: performance-tracking\nrevision: 1\noptional: true\nowner: person\ncategory: performance\ndata: usage.page_views = collect, store, use\nretention: P90D\ncookies: _perf_*\n-->\n\n## Performance measurement\n\nWe measure which pages are used.\n\n<!-- /consentedge:declaration -->\n',
+    '<!-- consentedge:policy\napp: fixture\nlocale: en\ncategory: performance = measurement "Performance"\n-->\n\n# Privacy policy\n\nFixture Ltd runs this site. Questions go to {{contact.name}} at {{contact.email}}.\n\n<!-- consentedge:declaration\nid: account\nrevision: 1\noptional: false\nowner: person\ndata: account.email = collect, store, use\nretention: P2Y\ncookies: session\n-->\n\n## Your account\n\nWe keep your email address to sign you in.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: catalogue\nrevision: 1\noptional: false\nowner: public\ndata: catalogue.editions = store, use\n-->\n\n## Our editions\n\nThe editions of the newsletter are public.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: newsletter\nrevision: 1\noptional: true\nowner: person\ncategory: functionality\ndepends-on: account, catalogue\ndata: newsletter.day = collect, store, use\nrecipients: example-mailer\nhosts: mailer.example\nretention: P1Y\ndeletion: host mailer.example = manual "Remove the address from the mailing list at the mailer."\n-->\n\n## Newsletter\n\nWe send you the newsletter on the day you choose.\n\n<!-- /consentedge:declaration -->\n\n<!-- consentedge:declaration\nid: performance-tracking\nrevision: 1\noptional: true\nowner: person\ncategory: performance\ndata: usage.page_views = collect, store, use\nretention: P90D\ncookies: _perf_*\nzones: /\n-->\n\n## Performance measurement\n\nWe measure which pages are used.\n\n<!-- /consentedge:declaration -->\n',
   routes: {
     v: 0,
     app: "fixture",

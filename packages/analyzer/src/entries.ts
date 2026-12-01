@@ -96,18 +96,28 @@ export function middlewareCovers(pattern: string, path: string): boolean {
 interface Flat {
   route: Route;
   path: string;
+  /** The error handlers that take what the route's handlers throw. */
+  errors: readonly Value[];
 }
 
-function flatten(router: Router, prefix: string, seen: ReadonlySet<Router>): Flat[] {
+function flatten(
+  router: Router,
+  prefix: string,
+  seen: ReadonlySet<Router>,
+  inherited: readonly Value[] = [],
+): Flat[] {
   if (seen.has(router)) return [];
   const here = prefix + router.base;
   const inside = new Set([...seen, router]);
+  // A mounted router without an error handler of its own has the one of the router around it.
+  const errors = router.errors.length > 0 ? router.errors : inherited;
   return [
     ...router.routes.map((route) => ({
       route,
       path: joinPath(here, route.path === "*" ? "/*" : route.path),
+      errors,
     })),
-    ...router.mounts.flatMap((mount) => flatten(mount.router, here + mount.prefix, inside)),
+    ...router.mounts.flatMap((mount) => flatten(mount.router, here + mount.prefix, inside, errors)),
   ];
 }
 
@@ -175,17 +185,18 @@ export function findEntries(
   for (const router of interpreter.routers) {
     if (mounted.has(router)) continue;
     const flat = flatten(router, "", new Set());
-    const follow = (route: Route): Effects => {
+    const follow = ({ route, errors }: Flat): Effects => {
       const found = noEffects();
       for (const handler of route.handlers) {
-        mergeEffects(found, interpreter.run(handler, [raw("context"), NEXT]));
+        mergeEffects(found, interpreter.run(handler, [raw("context"), NEXT], EMPTY, { errors }));
       }
       return found;
     };
     const middleware = flat
       .filter((entry) => entry.route.middleware)
-      .map((entry) => ({ path: entry.path, effects: follow(entry.route) }));
-    for (const { route, path } of flat) {
+      .map((entry) => ({ path: entry.path, effects: follow(entry) }));
+    for (const flatRoute of flat) {
+      const { route, path } = flatRoute;
       if (route.middleware) continue;
       const patterns = routePatterns(path);
       const unknown = route.methods.find((method) => !methods.includes(method));
@@ -214,7 +225,7 @@ export function findEntries(
           message: `The handler of ${path} is no function the analysis can follow, so what the route does is not in the graph`,
         });
       }
-      const found = follow(route);
+      const found = follow(flatRoute);
       mergeEffects(found, always);
       for (const entry of middleware) {
         if (middlewareCovers(entry.path, path)) mergeEffects(found, entry.effects);

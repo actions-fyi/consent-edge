@@ -49,12 +49,17 @@ export interface Route {
   site: ts.Node;
 }
 
-/** A router: its routes and the routers mounted in it. */
+/** A router: its routes, the routers mounted in it and its error handlers. */
 export interface Router {
   id: number;
   base: string;
   routes: Route[];
   mounts: { prefix: string; router: Router }[];
+  /**
+   * The handlers given to the router's `onError`: what a handler of the router throws goes to
+   * them. A mounted router without one of its own has the one of the router it is mounted in.
+   */
+  errors: Value[];
 }
 
 /** What the analysis knows of a value. Immutable: combine with {@link union}. */
@@ -65,6 +70,12 @@ export interface Value {
   readonly fns: readonly FnRef[];
   readonly stores: readonly StoreDef[];
   readonly routers: readonly Router[];
+  /**
+   * The declaration markers the value may be: `declaration("<id>")` before it is applied. A
+   * marker is a value like any other, so it is followed through variables and members, and
+   * applying it to a function gives that function as declaration code.
+   */
+  readonly markers: readonly Marker[];
   /** The members of an object literal. */
   readonly props?: ReadonlyMap<string, Value>;
   /**
@@ -87,6 +98,7 @@ export const EMPTY: Value = {
   fns: [],
   stores: [],
   routers: [],
+  markers: [],
   objs: [],
   external: false,
   benign: false,
@@ -140,6 +152,10 @@ export function union(...values: readonly Value[]): Value {
       parts.flatMap((part) => part.routers),
       (router) => router,
     ),
+    markers: distinct(
+      parts.flatMap((part) => part.markers),
+      (marker) => marker.id,
+    ),
     ...(props ? { props } : {}),
     objs: distinct(
       parts.flatMap((part) => part.objs),
@@ -164,6 +180,7 @@ export function fingerprint(input: Value): string {
       .join(","),
     input.stores.map((store) => store.target).join(","),
     input.routers.map((router) => router.id).join(","),
+    input.markers.map((marker) => marker.id ?? "?").join(","),
     props.join(","),
     input.objs.map((obj) => `${obj.getSourceFile().fileName}@${obj.pos}`).join(","),
     input.external ? "x" : "",

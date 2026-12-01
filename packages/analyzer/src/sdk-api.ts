@@ -61,6 +61,8 @@ export const SDK_PLAIN = [
   "withdraw",
   "identify",
   "portalUrl",
+  "holdingsOf",
+  "userGuidance",
   "maintain",
   "log",
   "respondRefused",

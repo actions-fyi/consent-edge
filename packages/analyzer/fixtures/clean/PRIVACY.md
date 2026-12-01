@@ -49,6 +49,7 @@ data: newsletter.day = collect, store, use
 recipients: example-mailer
 hosts: mailer.example
 retention: P1Y
+deletion: host mailer.example = manual "Remove the address from the mailing list at the mailer."
 -->
 
 ## Newsletter
@@ -66,6 +67,7 @@ category: performance
 data: usage.page_views = collect, store, use
 retention: P90D
 cookies: _perf_*
+zones: /
 -->
 
 ## Performance measurement

@@ -803,10 +803,8 @@ test("a route whose handler is no function is a problem, not an empty route", as
     app.get("/dynamic", table["x"] as never);
     app.onError((error, c) => { console.error(error); return c.text("failed", 500); });
   `);
-  expect(result.problems.map((problem) => problem.code)).toEqual([
-    "route_without_handler",
-    "unreached_code",
-  ]);
+  // The error handler is followed: it is no code that nothing reaches.
+  expect(result.problems.map((problem) => problem.code)).toEqual(["route_without_handler"]);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -965,4 +963,260 @@ test("the values a table read is chosen by lead into what was read", async () =>
   ]);
   // What was read says something of the newsletter value it was chosen by.
   expect(result.problems.map((problem) => problem.code)).toEqual(["label_outside_reach"]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Setters, promise rejections, a router's error handler, markers kept in a variable
+// ---------------------------------------------------------------------------------------------
+
+test.each([
+  [
+    "a setter of a class that keeps the value in a private field",
+    "class Box { #v: unknown; set value(x: unknown) { this.#v = x; } get value() { return this.#v; } }\n    const box = new Box();",
+    "box.value = x;",
+    "box.value",
+  ],
+  [
+    "a setter written before its getter",
+    "class Box { kept: unknown; set value(x: unknown) { this.kept = x; } get value() { return this.kept; } }\n    const box = new Box();",
+    "box.value = x;",
+    "box.value",
+  ],
+  [
+    "a setter that keeps the value under another name",
+    "class Box { other: unknown; set value(x: unknown) { this.other = x; } }\n    const box = new Box();",
+    "box.value = x;",
+    "box.other",
+  ],
+  [
+    "a setter of an object literal",
+    "let kept: unknown;\n    const holder = { set value(x: unknown) { kept = x; } };",
+    "holder.value = x;",
+    "kept",
+  ],
+  [
+    "a setter reached through an interface",
+    "interface Sink { value: unknown }\n    class Box implements Sink { kept: unknown; set value(x: unknown) { this.kept = x; } }\n    const box = new Box();\n    const sink: Sink = box;",
+    "sink.value = x;",
+    "box.kept",
+  ],
+  [
+    "a setter of a class the object's class extends",
+    "class Base { kept: unknown; set value(x: unknown) { this.kept = x; } }\n    class Box extends Base {}\n    const box = new Box();",
+    "box.value = x;",
+    "box.kept",
+  ],
+  [
+    "a setter run by Object.assign",
+    "class Box { kept: unknown; set value(x: unknown) { this.kept = x; } }\n    const box = new Box();",
+    "Object.assign(box, { value: x });",
+    "box.kept",
+  ],
+  [
+    "a setter run by a compound assignment inside a method",
+    "class Box { kept = ''; set value(x: string) { this.kept = x; } add(x: string) { this.value += x; } }\n    const box = new Box();",
+    "box.add(String(x));",
+    "box.kept",
+  ],
+])("what is assigned to %s is followed to the response", async (_name, setup, write, read) => {
+  const result = await handler(`
+    ${setup}
+    const stash = declaration("newsletter")((x: string | null) => { ${write} return 1; });
+    await stash(readQuery("newsletter", "q"));
+    return new Response(JSON.stringify(${read}));
+  `);
+  expect(result.problems).toEqual([]);
+  expect(result.issues).toEqual([]);
+  expect(intoResponse(result)).toEqual([`${at}.stash:step:newsletter`]);
+});
+
+test("a setter that writes to a store is an output of the route that assigns", async () => {
+  const result = await handler(`
+    class Draft {
+      set text(value: string | null) { void previews.put("latest", value as never); }
+    }
+    new Draft().text = readQuery("newsletter", "q") as never;
+    return respond("ok");
+  `);
+  expect(result.problems).toEqual([]);
+  expect(result.issues).toEqual([]);
+  expect(edgesOf(result.graph)).toEqual([
+    `${at}:query:q:newsletter -> ${at}.Draft.text:put:kv:CACHE/preview:`,
+  ]);
+});
+
+test("the value a promise rejects with goes to its catch handler", async () => {
+  const result = await handler(`
+    const check = declaration("newsletter")(async (x: string | null) => { throw new Error(String(x)); });
+    const failing = async (x: string | null) => { await Promise.resolve(); return Promise.reject(new Error(String(x))); };
+    const first = await check(readQuery("newsletter", "a")).catch((error: unknown) => String(error));
+    const second = await failing(readQuery("account", "b")).then(() => "fine", (error: unknown) => String(error));
+    return new Response(JSON.stringify([first, second]));
+  `);
+  expect(result.problems).toEqual([]);
+  expect(result.issues).toEqual([]);
+  expect(intoResponse(result)).toEqual([
+    `${at}.check:step:newsletter`,
+    `${at}.check:throw`,
+    `${at}.failing:throw`,
+  ]);
+  expect(edgesOf(result.graph)).toContain(`${at}:query:b:account -> ${at}.failing:throw`);
+});
+
+test("a rejection goes to the catch around the await, also through a chain", async () => {
+  const result = await handler(`
+    const check = declaration("newsletter")(async (x: string | null) => { throw new Error(String(x)); });
+    try {
+      await check(readQuery("newsletter", "q")).then((value) => value).finally(() => undefined);
+    } catch (error) {
+      return new Response(String(error));
+    }
+    return respond("ok");
+  `);
+  expect(result.issues).toEqual([]);
+  expect(intoResponse(result)).toEqual([`${at}.check:throw`]);
+});
+
+test("a rejection nobody handles is reported like a value thrown out of its handler", async () => {
+  const result = await handler(`
+    const failing = async (x: string | null) => Promise.reject(new Error(String(x)));
+    await failing(readQuery("account", "q")).then(() => "fine");
+    return respond("ok");
+  `);
+  expect(codes(result)).toEqual([
+    `unlabelled ${at}.failing:throw`,
+    `label_dropped ${at}.failing:throw`,
+  ]);
+});
+
+test("what a route throws goes to the router's error handler, and the handler counts for the route", async () => {
+  const result = await routes(`
+    const check = declaration("newsletter")((x: string | null) => { throw new Error(String(x)); });
+    app.get("/fails", async () => { await check(readQuery("newsletter", "q")); return respond("ok"); });
+    app.get("/fine", () => respond("fine"));
+    app.onError((error, c) => { readQuery("account", "trace"); return c.json({ message: String(error) }, 500); });
+  `);
+  expect(result.problems).toEqual([]);
+  expect(result.issues).toEqual([]);
+  const response = result.graph.nodes.find((node) => node.kind === "output");
+  expect(response).toMatchObject({ sink: "response", labels: ["newsletter"] });
+  expect(edgesOf(result.graph).filter((edge) => edge.endsWith(response?.id ?? "?"))).toEqual([
+    "src/index.ts#check:throw -> src/index.ts#app.onError():response",
+  ]);
+  // The error handler runs for every route of its router: what it reads is theirs.
+  const map = await routeMap(result.graph);
+  expect(map.routes.map((route) => [route.path, route.declarations])).toEqual([
+    ["/fails", ["account", "newsletter"]],
+    ["/fine", ["account"]],
+  ]);
+});
+
+test("a mounted router has the error handler of the router around it, unless it has its own", async () => {
+  const result = await routes(`
+    const fail = (name: string) => { throw new Error(String(readQuery("account", name))); };
+    const inner = new Hono();
+    inner.get("/a", () => fail("a"));
+    const own = new Hono();
+    own.get("/b", () => fail("b"));
+    own.onError((error, c) => c.text("own " + String(error)));
+    app.route("/inner", inner);
+    app.route("/own", own);
+    app.onError((error, c) => c.text("outer " + String(error)));
+  `);
+  expect(result.problems).toEqual([]);
+  expect(result.issues).toEqual([]);
+  expect(
+    result.graph.edges.filter((edge) => edge.to.endsWith(":response")).map((edge) => edge.to),
+  ).toEqual(["src/index.ts#app.onError():response", "src/index.ts#own.onError():response"]);
+});
+
+test("a marker kept in a variable or a member and applied later is declaration code", async () => {
+  const result = await handler(`
+    const mark = declaration("newsletter");
+    const marks = { account: declaration("account") };
+    const pick = () => mark;
+    const one = mark((x: string | null) => String(x));
+    const two = marks.account((x: string | null) => String(x));
+    const three = pick()((x: string | null) => String(x));
+    class Mailer {
+      @mark
+      async send(x: unknown) { return label(open(x as never)); }
+    }
+    return respond(combine([
+      await one(readQuery("newsletter", "a")),
+      await two(readQuery("account", "b")),
+      await three(readQuery("newsletter", "c")),
+      await new Mailer().send(readQuery("newsletter", "d")),
+    ] as never));
+  `);
+  expect(result.problems).toEqual([]);
+  expect(result.issues).toEqual([]);
+  expect(
+    result.graph.nodes.filter((node) => node.kind === "step" && node.id.includes(":step:")),
+  ).toMatchObject([
+    // A function is named by the call it is passed to; one wrapped by a curried call takes the
+    // name of the variable (README, "Node IDs").
+    { id: `${at}.Mailer.send:step:newsletter`, labels: ["newsletter"] },
+    { id: `${at}.mark():step:newsletter`, labels: ["newsletter"] },
+    { id: `${at}.marks.account():step:account`, labels: ["account"] },
+    { id: `${at}.three:step:newsletter`, labels: ["newsletter"] },
+  ]);
+});
+
+test("a marker whose ID is no literal, kept in a variable, still leaves its step without a label", async () => {
+  const result = await handler(`
+    const id = String(Math.random());
+    const mark = declaration(id as never);
+    const step = mark((x: string | null) => String(x));
+    return respond(await step(readQuery("newsletter", "a")));
+  `);
+  expect(codes(result)).toContain(`unlabelled ${at}.mark():step:?`);
+});
+
+test("what handlers keep in a router's context is read through c.var too", async () => {
+  const result = await routes(`
+    app.use("/kept", async (c, next) => { c.set("seen" as never, readQuery("account", "seen") as never); await next(); });
+    app.get("/kept", (c) => c.text(String((c.var as { seen: unknown }).seen)));
+  `);
+  expect(result.problems).toEqual([]);
+  expect(result.issues).toEqual([]);
+  expect(result.graph.nodes.find((node) => node.kind === "output")).toMatchObject({
+    labels: ["account"],
+  });
+});
+
+test("what a helper writes into an object it was handed goes back to the caller's name", async () => {
+  const result = await handler(`
+    const made = (globalThis as any).structuredClone({}) as { v?: unknown; list: unknown[] };
+    const fill = (into: { v?: unknown }, x: unknown) => { into.v = x; };
+    const add = (into: { list: unknown[] }, x: unknown) => { into.list.push(x); };
+    fill(made, readQuery("account", "a"));
+    add(made, readQuery("account", "b"));
+    return new Response(JSON.stringify(made));
+  `);
+  expect(result.problems).toEqual([]);
+  expect(result.issues).toEqual([]);
+  expect(intoResponse(result)).toEqual([`${at}:query:a:account`, `${at}:query:b:account`]);
+});
+
+test("an assignment into an object the analysis cannot find again is a problem, never silent", async () => {
+  const result = await handler(`
+    const made = (globalThis as any).structuredClone({}) as { v?: unknown };
+    const kept = [made];
+    made.v = readQuery("account", "a");
+    ((globalThis as any).shared as { v?: unknown }).v = readQuery("account", "b");
+    return new Response(JSON.stringify(kept));
+  `);
+  expect(result.problems.map((problem) => [problem.code, problem.line])).toEqual([
+    ["untracked_write", 20],
+    ["untracked_write", 21],
+  ]);
+  expect(result.problems[0]?.message).toContain("handed on before");
+  expect(result.problems[1]?.message).toContain("nothing the analysis follows names the object");
+  expect(codes(result).toSorted()).toEqual([
+    `label_dropped ${at}:write:((globalThisasany).sharedas{v?:unknown})`,
+    `label_dropped ${at}:write:made`,
+    `unlabelled ${at}:write:((globalThisasany).sharedas{v?:unknown})`,
+    `unlabelled ${at}:write:made`,
+  ]);
 });
