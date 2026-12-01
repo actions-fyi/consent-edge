@@ -28,6 +28,12 @@ export interface Texts {
   change: string;
   /** The control that switches on a declaration Global Privacy Control refuses. */
   switchOn: string;
+  /** The control that switches on a declaration the party declined or withdrew. */
+  allowNow: string;
+  /** The panel shown after a withdrawal or erasure: what the user has to do themselves. */
+  guidanceTitle: string;
+  guidanceIntro: string;
+  guidanceLink: string;
   portal: string;
   policyLink: string;
   linksLabel: string;
@@ -74,6 +80,11 @@ export const TEXTS: Readonly<Record<ConsentedgeSectionLanguage, Texts>> = {
     withdraw: "Withdraw",
     change: "Change your choices",
     switchOn: "Allow in spite of the signal",
+    allowNow: "Allow",
+    guidanceTitle: "What is left for you to do",
+    guidanceIntro:
+      "This site cannot delete the following for you. Please take these steps yourself.",
+    guidanceLink: "Open",
     portal: "Privacy portal",
     policyLink: "Privacy policy",
     linksLabel: "Privacy",
@@ -121,6 +132,11 @@ export const TEXTS: Readonly<Record<ConsentedgeSectionLanguage, Texts>> = {
     withdraw: "Widerrufen",
     change: "Auswahl ändern",
     switchOn: "Trotz des Signals erlauben",
+    allowNow: "Erlauben",
+    guidanceTitle: "Was Sie selbst noch tun müssen",
+    guidanceIntro:
+      "Das Folgende kann diese Website nicht für Sie löschen. Bitte erledigen Sie diese Schritte selbst.",
+    guidanceLink: "Öffnen",
     portal: "Datenschutz-Portal",
     policyLink: "Datenschutzerklärung",
     linksLabel: "Datenschutz",

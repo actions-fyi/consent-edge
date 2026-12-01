@@ -176,8 +176,11 @@ async function answer(session: Session): Promise<Response> {
 /** Answers the merge path. */
 export async function mergeRoute(runtime: Runtime, request: Request): Promise<Response> {
   if (request.method === "GET" || request.method === "HEAD") {
-    return show(await openSession(runtime, request));
+    // The merge is about the party's choices on the site as a whole: no path.
+    return show(await openSession(runtime, request, { path: undefined }));
   }
-  if (request.method === "POST") return answer(await openSession(runtime, request));
+  if (request.method === "POST") {
+    return answer(await openSession(runtime, request, { path: undefined }));
+  }
   return refuse("invalid_request", "Expected GET or POST");
 }

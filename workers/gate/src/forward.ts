@@ -32,6 +32,7 @@ async function consentToken(session: Session): Promise<string | undefined> {
     policyVersion: session.bundle?.version.number ?? null,
     consentVersion: 0,
     answered: null,
+    presented: [],
     grants: {},
   };
   const iat = Math.floor(runtime.now / 1000);
@@ -62,6 +63,7 @@ export async function forward(session: Session, route: RouteDecision): Promise<R
     session.cookies,
     decisions.declarations,
     decisions.entitled,
+    decisions.elsewhere,
   );
   for (const { cookie, decision } of removed) {
     if (decision.decision !== "blocked" && decision.decision !== "unknown") continue;
@@ -107,11 +109,18 @@ export async function passThrough(runtime: Runtime, request: Request): Promise<R
   headers.delete(CONSENT_HEADER);
   headers.delete("cookie");
   if (url.pathname === APP_WELL_KNOWN.identity) {
-    const anonymous = decide(request, await policyInForce(runtime), null, runtime.site.rules);
+    const anonymous = decide(
+      request,
+      await policyInForce(runtime),
+      null,
+      runtime.site.rules,
+      url.pathname,
+    );
     const { kept } = splitCookies(
       parseCookies(request.headers.get("cookie")),
       anonymous.declarations,
       anonymous.entitled,
+      anonymous.elsewhere,
     );
     const cookies = kept.filter((cookie) => !isGateCookie(cookie.name));
     if (cookies.length > 0) headers.set("cookie", formatCookies(cookies));

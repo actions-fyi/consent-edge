@@ -11,6 +11,7 @@ import {
   core,
   coreState,
   forwardedClaims,
+  html,
   Jar,
   jsonPage,
   origin,
@@ -62,6 +63,7 @@ function accountRecords(account: string, at: string): EventRecord[] {
       policy: version.root,
       offered,
       granted: ["newsletter"],
+      presented: Object.keys(offered).toSorted(),
       proof: version.root,
     },
     {
@@ -112,6 +114,54 @@ test("a visitor who signs in is merged into the account without a prompt", async
   });
   // Nothing was recorded for the visitor, and core was asked once.
   expect((await coreState()).merges).toHaveLength(1);
+});
+
+test("the merge carries the version the visitor answered: what it declined is not asked again", async () => {
+  const jar = new Jar();
+  await choose(jar, "allow_selected", { selected: ["newsletter"] });
+  const visitor = visitorOf(jar);
+  await consentsOf(visitor);
+
+  // The account has no record of its own: it never answered anything.
+  await signIn(jar, "m4");
+  await api("/api/stats", { jar });
+  const account = `person:${APP}/m4`;
+  const [merged] = await mergedAt(account);
+  // The record carries the grant, and the fact that the visitor answered this version.
+  expect(merged).toMatchObject({
+    type: "merged",
+    from: visitor,
+    answered: {
+      version: version.number,
+      policy: version.root,
+      presented: ["heatmaps", "newsletter", "performance-tracking"],
+      declined: ["heatmaps", "performance-tracking"],
+    },
+  });
+  expect(Object.keys((merged as { carried: object }).carried)).toEqual(["newsletter"]);
+
+  // The account now counts as having answered: no consent page, on any page of the site.
+  const next = await until(async () => {
+    const answer = await view("/", { jar });
+    return jar.cookies.has("__Host-consentedge-party") && answer;
+  }, "the account's state");
+  expect(next.status).toBe(200);
+  await origin({ pages: { "/stats": html("<h1>Statistics</h1>", "") } });
+  expect((await view("/stats", { jar })).status).toBe(200);
+  // What the visitor declined stays declined.
+  expect((await api("/api/stats", { jar })).status).toBe(403);
+  expect(await forwardedClaims("/stats")).toMatchObject({
+    sub: account,
+    ent: ["account", "consentedge", "newsletter"],
+    st: {
+      answered: { version: version.number },
+      presented: ["heatmaps", "newsletter", "performance-tracking"],
+    },
+  });
+  // In another browser of the same person the answer counts too.
+  const other = new Jar();
+  await signIn(other, "m4");
+  await until(async () => (await view("/", { jar: other })).status === 200, "the other browser");
 });
 
 test("a grant against a standing withdrawal is a conflict: the user is asked, and the answer supersedes both", async () => {

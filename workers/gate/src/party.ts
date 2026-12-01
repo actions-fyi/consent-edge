@@ -45,7 +45,7 @@ import { callCore, CoreError } from "./core-client.ts";
 import { errorCode, log } from "./log.ts";
 import { fetchFromOrigin } from "./origin.ts";
 import type { Runtime } from "./runtime.ts";
-import { expiryOf } from "./site.ts";
+import { expiryOf, siteOf } from "./site.ts";
 import { appKeys, refreshAppKeys } from "./sources.ts";
 
 /** How old the state of a signed-in party may be before it is fetched from core again. */
@@ -109,8 +109,10 @@ const StoredStateSchema = v.object({
  * How long a refused record of a visitor is remembered, in seconds: as long as a visitor cookie
  * can last, which is the site's validity (protocol §12, "The visitor cookie").
  */
-function unrecordedSeconds(runtime: Runtime): number {
-  return Math.max(60, Math.ceil(expiry(runtime).validityMs / 1000));
+async function unrecordedSeconds(runtime: Runtime): Promise<number> {
+  // The outbox runs without the site's settings: they are read here, from the cache.
+  const site = await siteOf(runtime);
+  return Math.max(60, Math.ceil(expiryOf(site, runtime.now).validityMs / 1000));
 }
 
 function unrecordedKey(runtime: Runtime, subject: SubjectId): string {
@@ -212,7 +214,12 @@ export async function renewPartyState(
     return;
   }
   const held = await storedPartyState(runtime, subject);
-  if (held && held.core !== true && held.state.consentVersion > state.consentVersion) return;
+  if (held && held.core !== true && held.state.consentVersion > state.consentVersion) {
+    // Written again: it is kept for as long as the party comes, and core is asked again only
+    // when the state is due for renewal.
+    await storePartyState(runtime, held.state);
+    return;
+  }
   await storePartyState(runtime, state, held?.core === true ? { core: true } : {});
 }
 
@@ -228,7 +235,7 @@ export async function dropUnrecorded(runtime: Runtime, subject: SubjectId): Prom
     await runtime.env.CACHE.put(
       unrecordedKey(runtime, subject),
       JSON.stringify({ at: runtime.now }),
-      { expirationTtl: unrecordedSeconds(runtime) },
+      { expirationTtl: await unrecordedSeconds(runtime) },
     );
     return;
   }

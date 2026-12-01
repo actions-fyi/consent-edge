@@ -4,10 +4,15 @@
  * (see vitest.config.ts). Nothing is faked: a test sets the doubles up over HTTP, calls the
  * middleware's handler, and looks at what the doubles received.
  */
-import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import {
+  createExecutionContext,
+  createScheduledController,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type {
   ConsentRequest,
+  ConsentState,
   CspViolation,
   DriftReport,
   EventRecord,
@@ -15,8 +20,11 @@ import type {
   PolicyVersion,
   SiteSettings,
   StoredEvent,
+  WaitingReportResponse,
 } from "@consentedge/schema";
+import { signVisitorCookie } from "@consentedge/schema";
 import { resetMemoryCache } from "../../src/cache.ts";
+import { loadKeys } from "../../src/keys.ts";
 import worker from "../../src/index.ts";
 import { resetReports } from "../../src/reports.ts";
 import { PRIVACY_MD, testRouteMap, VARIABLES } from "./fixtures.ts";
@@ -131,6 +139,9 @@ export interface CoreState {
   csp: { reports: CspViolation[]; receivedAt: string }[];
   merges: { anonymous: string; account: string; answer?: ConsentRequest }[];
   requests: { method: string; path: string; status: number }[];
+  /** The middleware's latest report about records that wait, and every report it sent. */
+  waiting: WaitingReportResponse | null;
+  waitingReports: WaitingReportResponse[];
 }
 
 /** Sets the double of core up. */
@@ -139,7 +150,6 @@ export async function core(control: {
   policy?: { content: string; variables?: Record<string, string>; number?: number } | null;
   fail?: number;
   events?: EventRecord[];
-  validityMs?: number;
   /** What an administrator set for the site in core. */
   settings?: Partial<SiteSettings>;
   /** Refuse this many `POST` requests whose path ends with `path`, with `status`. */
@@ -206,6 +216,27 @@ export async function forget(): Promise<void> {
     await Promise.all(listed.keys.map((key) => env.CACHE.delete(key.name)));
     if (listed.list_complete) break;
   }
+  for (;;) {
+    const listed = await env.HELD.list();
+    await Promise.all(listed.keys.map((key) => env.HELD.delete(key.name)));
+    if (listed.list_complete) break;
+  }
+}
+
+/** The keys of the messages the middleware holds for retry. */
+export async function heldKeys(): Promise<string[]> {
+  return (await env.HELD.list()).keys.map((key) => key.name);
+}
+
+/** Runs the middleware's scheduled run, as the cron trigger does, and waits for it. */
+export async function runCron(vars: Partial<Env> = {}): Promise<void> {
+  const ctx = createExecutionContext();
+  await worker.scheduled(
+    createScheduledController() as Parameters<typeof worker.scheduled>[0],
+    { ...env, ...vars },
+    ctx,
+  );
+  await waitOnExecutionContext(ctx);
 }
 
 /** An HTML page with a `Consentedge-Processed` header. */
@@ -291,7 +322,7 @@ export interface PageData {
   post: string;
   policy: boolean;
   return: string;
-  echo: { version: number; root?: string; offered: string[]; token: string };
+  echo: { version: number; root?: string; offered: string[]; presented?: string[]; token: string };
 }
 
 /** Reads the data a consent page or merge prompt embeds for its script. */
@@ -383,6 +414,42 @@ export async function quiet(): Promise<void> {
     last = count;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+}
+
+/**
+ * A browser that holds a visitor cookie with the given state, signed with the middleware's
+ * current key as the middleware would have signed it. For states a test cannot reach by
+ * waiting, such as a consent given 300 days ago.
+ */
+export async function jarWith(state: ConsentState, maxAge = 3600): Promise<Jar> {
+  const keys = await loadKeys(env);
+  const jar = new Jar();
+  jar.cookies.set(
+    "__Host-consentedge",
+    await signVisitorCookie(state, { ...keys.signer, issuer: SITE, maxAge }),
+  );
+  return jar;
+}
+
+/** A visitor's state with the given declarations allowed at `givenAt`, all presented. */
+export function grantedState(
+  subject: string,
+  givenAt: string,
+  granted: Record<string, number>,
+): ConsentState {
+  return {
+    subject,
+    policyVersion: 1,
+    consentVersion: 1,
+    answered: { version: 1, at: givenAt },
+    presented: Object.keys(granted).toSorted(),
+    grants: Object.fromEntries(
+      Object.entries(granted).map(([id, revision]) => [
+        id,
+        { state: "granted" as const, revision, since: givenAt },
+      ]),
+    ),
+  };
 }
 
 /** The subject a jar's visitor cookie names; `undefined` without one. */

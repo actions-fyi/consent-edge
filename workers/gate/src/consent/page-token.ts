@@ -32,6 +32,8 @@ export interface PageShown {
   version: number;
   root: string;
   offered: readonly DeclarationId[];
+  /** Everything the page presented, required declarations included. Absent: the offer. */
+  presented?: readonly DeclarationId[];
 }
 
 /**
@@ -87,6 +89,7 @@ export async function takePageToken(
     claims.ver !== shown.version ||
     claims.root !== shown.root ||
     claims.off.join("\n") !== shown.offered.toSorted().join("\n") ||
+    claims.pre.join("\n") !== (shown.presented ?? shown.offered).toSorted().join("\n") ||
     claims.sub !== session.identity.party?.subject
   ) {
     return { ok: false, reason: "stale" };

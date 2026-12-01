@@ -4,12 +4,15 @@
  * erasure request and applies its effect on cookies and storage at once.
  */
 import {
-  decideAll,
+  deletionGuidance,
+  entitledAnywhere,
   GATE_WELL_KNOWN,
+  isDeclarationId,
   partyClearCookie,
   PRIVACY_MD_CONTENT_TYPE,
   visitorClearCookie,
   type ConsentState,
+  type DeletionGuidance,
 } from "@consentedge/schema";
 import { makeErasureRequest, makeWithdrawal, RecordError } from "../consent/record.ts";
 import { expireCookie, identityClearCookie, isGateCookie } from "../cookies.ts";
@@ -23,6 +26,22 @@ import { fromThisSite, openSession, renderForSession, type Session } from "../se
 
 /** The query parameter that marks the page shown after an erasure request. */
 const ERASED_PARAMETER = "erased";
+/** The query parameter that names the declaration a withdrawal on this page was for. */
+const WITHDRAWN_PARAMETER = "withdrawn";
+
+/**
+ * What is left for the user to do after the withdrawal or erasure request the page follows
+ * (protocol §12, "Deletion guidance"). It is taken from the policy version in force alone and
+ * names no party, so the page can show it to whoever asks.
+ */
+function guidanceOf(session: Session): DeletionGuidance[] {
+  const declarations = session.bundle?.declarations ?? [];
+  if (session.url.searchParams.has(ERASED_PARAMETER)) return deletionGuidance(declarations, "all");
+  const withdrawn = session.url.searchParams.get(WITHDRAWN_PARAMETER);
+  return withdrawn !== null && isDeclarationId(withdrawn)
+    ? deletionGuidance(declarations, [withdrawn])
+    : [];
+}
 
 function wantsMarkdown(request: Request): boolean {
   const accept = (request.headers.get("accept") ?? "").toLowerCase();
@@ -43,7 +62,7 @@ function show(session: Session): Response {
       cookies,
     );
   }
-  return withCookies(policyPage(session, rendered.view, erased), cookies);
+  return withCookies(policyPage(session, rendered.view, erased, guidanceOf(session)), cookies);
 }
 
 async function stateCookie(
@@ -83,13 +102,19 @@ async function withdraw(session: Session, declaration: string): Promise<Response
   // the new state, so that the cookies of the withdrawn declaration and of every declaration
   // that depends on it are expired on this response. The page script removes the storage keys
   // on the next page.
-  const after = decideAll({
+  // Zones are left aside: what the party is entitled to anywhere on the site is not expired.
+  const after = entitledAnywhere({
     ...decisions.context,
-    party: { kind: party.kind, grants: made.state.grants },
-  })
-    .filter((decision) => decision.entitled)
-    .map((decision) => decision.declaration);
-  return withCookies(back, [
+    party: { kind: party.kind, grants: made.state.grants, presented: made.state.presented },
+  });
+  // The page that follows says what is left for the user to do, if the policy says so.
+  const guided = deletionGuidance(bundle.declarations, [declaration]).length > 0;
+  const next = guided
+    ? redirect(
+        `${GATE_WELL_KNOWN.policy}?${WITHDRAWN_PARAMETER}=${encodeURIComponent(declaration)}`,
+      )
+    : back;
+  return withCookies(next, [
     ...session.identity.setCookies,
     await stateCookie(runtime, made.state, party.kind === "device"),
     ...expiryCookies(session, after),
@@ -148,8 +173,11 @@ async function act(session: Session): Promise<Response> {
 /** Answers the policy path. */
 export async function policyRoute(runtime: Runtime, request: Request): Promise<Response> {
   if (request.method === "GET" || request.method === "HEAD") {
-    return show(await openSession(runtime, request));
+    // The policy page is about the site as a whole: zones limit nothing here.
+    return show(await openSession(runtime, request, { path: undefined }));
   }
-  if (request.method === "POST") return act(await openSession(runtime, request));
+  if (request.method === "POST") {
+    return act(await openSession(runtime, request, { path: undefined }));
+  }
   return refuse("invalid_request", "Expected GET or POST");
 }

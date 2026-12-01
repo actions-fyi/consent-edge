@@ -6,6 +6,7 @@
 import {
   cookieDecision,
   MAX_CSP_REPORT_LENGTH,
+  normalizeRequestPath,
   parseCspReport,
   PathSchema,
   storageDecision,
@@ -15,6 +16,7 @@ import * as v from "valibot";
 import { readBody } from "../http.ts";
 import { enqueue } from "../outbox.ts";
 import { flushReports, noteFinding, takeCspBudget } from "../reports.ts";
+import { findingDecision } from "../response.ts";
 import type { Runtime } from "../runtime.ts";
 import { fromThisSite, openSession } from "../session.ts";
 
@@ -63,6 +65,8 @@ const names = v.pipe(v.array(v.pipe(v.string(), v.maxLength(512))), v.maxLength(
 export const PageReportSchema = v.strictObject({
   /** How the middleware named the page to the script: its route pattern or path. */
   p: v.string(),
+  /** The path of the page: the names are decided for it, and so for its zones. */
+  l: v.exactOptional(v.pipe(v.string(), v.maxLength(2048))),
   /** Cookie names. */
   c: names,
   /** Local-storage keys. */
@@ -85,18 +89,24 @@ export async function pageReportRoute(runtime: Runtime, request: Request): Promi
     return accepted();
   }
   if (!parsed.success) return accepted();
-  const session = await openSession(runtime, request, { ask: false });
-  const { declarations, entitled } = session.decisions;
+  // The names are decided for the page they were refused on. A report without a path that
+  // normalises is decided for the site as a whole.
+  const session = await openSession(runtime, request, {
+    ask: false,
+    path: parsed.output.l === undefined ? undefined : normalizeRequestPath(parsed.output.l),
+  });
+  const { declarations, entitled, elsewhere } = session.decisions;
   const path = v.is(PathSchema, parsed.output.p) ? parsed.output.p : "/";
   const note = (
     kind: "cookie" | "storage",
     name: string,
     decision: ReturnType<typeof cookieDecision>,
   ): void => {
-    if (decision.decision !== "blocked" && decision.decision !== "unknown") return;
+    const refused = findingDecision(decision);
+    if (refused === undefined) return;
     noteFinding({
       kind,
-      decision: decision.decision,
+      decision: refused,
       ...(name === "" ? {} : { name }),
       ...(decision.pattern === undefined ? {} : { pattern: decision.pattern }),
       ...(decision.declaration === undefined ? {} : { declaration: decision.declaration }),
@@ -104,10 +114,10 @@ export async function pageReportRoute(runtime: Runtime, request: Request): Promi
     });
   };
   for (const name of parsed.output.c) {
-    note("cookie", name, cookieDecision(name, declarations, entitled));
+    note("cookie", name, cookieDecision(name, declarations, entitled, elsewhere));
   }
   for (const key of parsed.output.s) {
-    note("storage", key, storageDecision(key, declarations, entitled));
+    note("storage", key, storageDecision(key, declarations, entitled, elsewhere));
   }
   runtime.waitUntil(flushReports(runtime.env, runtime.now));
   return accepted();

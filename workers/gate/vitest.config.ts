@@ -63,9 +63,18 @@ export default defineConfig({
         },
         // Every outbound request of the middleware goes to the router Worker.
         outboundService: "router",
-        // Deliver the outbox at once instead of after the seconds a batch may wait.
+        // Deliver the outbox at once instead of after the seconds a batch may wait. After one
+        // retry, which the consumer asks for without a delay, a message goes to the dead-letter
+        // queue, which the middleware consumes too. A deployment retries twenty times.
         queueConsumers: {
           "consentedge-gate-outbox": {
+            maxBatchSize: 100,
+            maxBatchTimeout: 0,
+            maxRetries: 1,
+            retryDelay: 0,
+            deadLetterQueue: "consentedge-gate-outbox-dlq",
+          },
+          "consentedge-gate-outbox-dlq": {
             maxBatchSize: 100,
             maxBatchTimeout: 0,
             maxRetries: 3,

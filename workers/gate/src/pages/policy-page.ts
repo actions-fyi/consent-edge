@@ -5,14 +5,16 @@
  */
 import {
   CHOICE_LABELS,
+  deletionLinkProblem,
   GATE_WELL_KNOWN,
   SWITCH_PARAMETER,
+  type DeletionGuidance,
   type PolicyView,
 } from "@consentedge/schema";
 import { consentPath, type Session } from "../session.ts";
 import { pageResponse } from "./layout.ts";
 import { escapeHtml } from "./markdown.ts";
-import { choiceText, declarationTitle, policyHtml } from "./policy-view.ts";
+import { choiceText, declarationTitle, declarationTitles, policyHtml } from "./policy-view.ts";
 
 function choicesPanel(session: Session, view: PolicyView): string {
   const { texts, language } = session;
@@ -20,7 +22,7 @@ function choicesPanel(session: Session, view: PolicyView): string {
   // A visitor without a cookie can choose too: the choice makes the cookie.
   const canChange = party === null || (party.state !== null && party.mayConsent);
   const mayWithdraw = party !== null && canChange;
-  const { overridable } = session.decisions;
+  const { offer, switchable } = session.decisions;
   const groups = view.categories
     .map((category) => {
       const optional = category.declarations.filter((declaration) => declaration.optional);
@@ -31,11 +33,12 @@ function choicesPanel(session: Session, view: PolicyView): string {
             mayWithdraw && declaration.choice === "granted"
               ? `<form method="post" action="${GATE_WELL_KNOWN.policy}"><input type="hidden" name="action" value="withdraw"><input type="hidden" name="declaration" value="${escapeHtml(declaration.id)}"><button class="small" type="submit">${escapeHtml(texts.withdraw)}</button></form>`
               : "";
-          // What the signal refuses, the party can still switch on itself: on a consent page
-          // that offers exactly this declaration.
+          // What the party declined or withdrew, and what the signal refuses, it can still
+          // switch on itself: on a consent page that offers exactly this declaration. What it
+          // has not answered yet is behind the link to the consent page below.
           const switchOn =
-            canChange && declaration.gpcRefused && overridable.includes(declaration.id)
-              ? `<a class="small" data-switch="${escapeHtml(declaration.id)}" href="${escapeHtml(`${consentPath(GATE_WELL_KNOWN.policy)}&${SWITCH_PARAMETER}=${encodeURIComponent(declaration.id)}`)}">${escapeHtml(texts.switchOn)}</a>`
+            canChange && switchable.includes(declaration.id) && !offer.includes(declaration.id)
+              ? `<a class="small" data-switch="${escapeHtml(declaration.id)}" href="${escapeHtml(`${consentPath(GATE_WELL_KNOWN.policy)}&${SWITCH_PARAMETER}=${encodeURIComponent(declaration.id)}`)}">${escapeHtml(declaration.gpcRefused ? texts.switchOn : texts.allowNow)}</a>`
               : "";
           return `<li data-declaration="${escapeHtml(declaration.id)}" data-choice="${escapeHtml(declaration.choice ?? "none")}"><span class="name">${escapeHtml(declarationTitle(declaration))}</span><span class="state">${escapeHtml(CHOICE_LABELS[language].label)}: ${escapeHtml(choiceText(declaration, language))}</span>${withdraw}${switchOn}</li>`;
         })
@@ -64,8 +67,47 @@ ${erase}
 </section>`;
 }
 
-/** Builds the policy page. `notice` is a message shown above the policy, e.g. after erasure. */
-export function policyPage(session: Session, view: PolicyView, notice?: string): Response {
+/**
+ * What is left for the user to do after a withdrawal or an erasure request (protocol §12,
+ * "Deletion guidance"). The texts and links come from the policy and are treated as untrusted:
+ * everything is escaped, and a link is shown only when it is one a deletion rule may carry.
+ */
+function guidancePanel(
+  session: Session,
+  view: PolicyView,
+  guidance: readonly DeletionGuidance[],
+): string {
+  if (guidance.length === 0) return "";
+  const { texts } = session;
+  const titles = declarationTitles(view);
+  const rows = guidance
+    .map((entry) => {
+      const link =
+        entry.link !== undefined && deletionLinkProblem(entry.link) === null
+          ? ` <a href="${escapeHtml(entry.link)}" rel="noopener noreferrer">${escapeHtml(texts.guidanceLink)}</a>`
+          : "";
+      return `<li data-guidance="${escapeHtml(entry.declaration)}" data-target="${escapeHtml(entry.pattern)}"><span class="name">${escapeHtml(titles.get(entry.declaration) ?? entry.declaration)}</span><span class="state">${escapeHtml(entry.text)}${link}</span></li>`;
+    })
+    .join("\n");
+  return `<section class="panel" id="guidance" role="status" aria-labelledby="guidance-title">
+<h2 id="guidance-title">${escapeHtml(texts.guidanceTitle)}</h2>
+<p class="hint">${escapeHtml(texts.guidanceIntro)}</p>
+<ul class="choices">
+${rows}
+</ul>
+</section>`;
+}
+
+/**
+ * Builds the policy page. `notice` is a message shown above the policy, e.g. after erasure.
+ * `guidance` is what the user is told to do themselves after a withdrawal or erasure request.
+ */
+export function policyPage(
+  session: Session,
+  view: PolicyView,
+  notice?: string,
+  guidance: readonly DeletionGuidance[] = [],
+): Response {
   const { texts, language } = session;
   const version = session.bundle?.version;
   const body = `<main>
@@ -75,6 +117,7 @@ export function policyPage(session: Session, view: PolicyView, notice?: string):
 <p class="lede">${escapeHtml(version ? texts.version(version.number) : "")}</p>
 </header>
 ${notice ? `<p class="notice" role="status">${escapeHtml(notice)}</p>` : ""}
+${guidancePanel(session, view, guidance)}
 <article class="policy" id="consentedge-policy">
 ${policyHtml({ view, texts, language, offer: new Set() })}
 </article>

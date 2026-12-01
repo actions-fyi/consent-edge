@@ -130,8 +130,18 @@ test("a withdrawn declaration's cookies and storage keys are expired", async ({
   const row = page.locator('li[data-declaration="performance-tracking"]');
   await expect(row).toHaveAttribute("data-choice", "granted");
   await row.getByRole("button", { name: "Withdraw" }).click();
-  await expect(page).toHaveURL(`${SITE_ORIGIN}${POLICY_PATH}`);
+  // The page that follows says what is left for the visitor to do: the policy's guidance for
+  // the withdrawn declaration.
+  await expect(page).toHaveURL(`${SITE_ORIGIN}${POLICY_PATH}?withdrawn=performance-tracking`);
   await expect(row).toHaveAttribute("data-choice", "withdrawn");
+  const guidance = page.locator("#guidance");
+  await expect(guidance).toContainText(
+    "Sign in at the analytics provider and delete your profile.",
+  );
+  await expect(guidance.getByRole("link", { name: "Open" })).toHaveAttribute(
+    "href",
+    "https://privacy.analytics.example/delete",
+  );
 
   // The cookie went with the answer to the withdrawal; the others stay.
   expect(await cookieNames(context)).toEqual(["consentedge", "theme"]);

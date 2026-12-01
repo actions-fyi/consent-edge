@@ -22,6 +22,8 @@ export interface PageScriptConfig {
   x: [string[], string[]];
   r: string;
   p: string;
+  /** The path of the page: its report is decided for this path, and so for its zones. */
+  l: string;
 }
 
 /** A script tag the middleware removed. */
@@ -38,7 +40,10 @@ export interface HtmlInput {
   /** The URL of the page as the browser knows it. */
   pageUrl: string;
   declarations: readonly DeclarationSnapshot[];
+  /** The declarations the party is entitled to on the page's path. */
   entitled: readonly DeclarationId[];
+  /** The declarations it is entitled to with zones left aside (`entitledAnywhere`). */
+  elsewhere: readonly DeclarationId[];
   nonce: string;
   script: PageScriptConfig;
   /** HTML appended to the body: the permanent links. */
@@ -68,6 +73,7 @@ export function rewriteHtml(response: Response, input: HtmlInput): Response {
           input.pageUrl,
           input.declarations,
           input.entitled,
+          input.elsewhere,
         );
         if (decision.decision === "allowed" || decision.decision === "own") {
           element.setAttribute("nonce", input.nonce);

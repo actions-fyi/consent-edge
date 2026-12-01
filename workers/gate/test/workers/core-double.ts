@@ -10,11 +10,13 @@ import {
   CONSENTEDGE_SECTION_VERSION,
   ConsentRequestSchema,
   CspReportsRequestSchema,
+  DEFAULT_SITE_SETTINGS,
   DriftRequestSchema,
   EventsBatchRequestSchema,
   fetchJwks,
   FindingsRequestSchema,
   GATE_WELL_KNOWN,
+  grantExpiry,
   hashPolicy,
   isSupportedProtocol,
   JwksSchema,
@@ -28,11 +30,13 @@ import {
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
   recordRefusal,
+  SiteSettingsSchema,
   snapshotDeclarations,
   toTimestamp,
   verifyConsentProof,
   verifyConsentReceipt,
   verifyGateToken,
+  WaitingReportSchema,
   withEventId,
   type ConsentRequest,
   type ConsentState,
@@ -45,6 +49,7 @@ import {
   type ProblemCode,
   type SiteSettings,
   type StoredEvent,
+  type WaitingReportResponse,
 } from "@consentedge/schema";
 import * as v from "valibot";
 
@@ -76,10 +81,12 @@ interface State {
   requests: { method: string; path: string; status: number }[];
   /** Answer this many requests under `/v1/` with status 503 first. */
   fail: number;
-  /** The validity the double computes states with, in milliseconds. */
-  validityMs: number;
-  /** The site settings the double answers. */
+  /** The site settings the double answers, and computes states with: both periods. */
   settings: SiteSettings;
+  /** The latest report of the middleware about records that wait (protocol §11). */
+  waiting: WaitingReportResponse | null;
+  /** Every such report, in the order they arrived. */
+  waitingReports: WaitingReportResponse[];
   /** Answer this many `POST` requests whose path ends with `path` with `status`: a final refusal. */
   refuse: { path: string; status: number; times: number } | null;
   /** The key set the double publishes as core's, for requests it signs. */
@@ -99,14 +106,13 @@ function fresh(): State {
     merges: [],
     requests: [],
     fail: 0,
-    validityMs: 365 * 24 * 60 * 60 * 1000,
     settings: {
-      validity: "P1Y",
-      cspMode: "report-only",
-      regionRules: null,
+      ...DEFAULT_SITE_SETTINGS,
       rightsSections: [],
       rightsVariables: {},
     },
+    waiting: null,
+    waitingReports: [],
     refuse: null,
     jwks: { keys: [] },
   };
@@ -173,7 +179,7 @@ async function stateOf(subject: string): Promise<ConsentState> {
     subject,
     events: state.events,
     version: state.policy?.version ?? null,
-    expiry: { now: Date.now(), validityMs: state.validityMs },
+    expiry: grantExpiry(state.settings, Date.now()),
   });
 }
 
@@ -214,7 +220,6 @@ async function control(request: Request): Promise<Response> {
     policy?: { content: string; variables?: Record<string, string>; number?: number } | null;
     fail?: number;
     events?: EventRecord[];
-    validityMs?: number;
     settings?: Partial<SiteSettings>;
     refuse?: State["refuse"];
     jwks?: unknown;
@@ -222,7 +227,10 @@ async function control(request: Request): Promise<Response> {
   if (body.reset) state = fresh();
   if (body.refuse !== undefined) state.refuse = body.refuse;
   if (body.jwks !== undefined) state.jwks = body.jwks;
-  if (body.settings) state.settings = { ...state.settings, ...body.settings };
+  // Core refuses settings that do not fit together, such as a lead as long as the validity.
+  if (body.settings) {
+    state.settings = v.parse(SiteSettingsSchema, { ...state.settings, ...body.settings });
+  }
   if (body.policy === null) state.policy = null;
   else if (body.policy) {
     state.policy = await versionOf(
@@ -233,7 +241,6 @@ async function control(request: Request): Promise<Response> {
     );
   }
   if (body.fail !== undefined) state.fail = body.fail;
-  if (body.validityMs !== undefined) state.validityMs = body.validityMs;
   const stored: StoredEvent[] = [];
   for (const event of body.events ?? []) stored.push((await store(event)).stored);
   return answer({ events: stored, version: state.policy?.version ?? null });
@@ -337,7 +344,7 @@ async function api(request: Request, env: DoubleEnv, url: URL): Promise<Response
       state.events.filter((event) => event.subject === anonymous),
       state.events.filter((event) => event.subject === account),
       state.policy?.version ?? { declarations: [] },
-      { expiry: { now: Date.now(), validityMs: state.validityMs } },
+      { expiry: grantExpiry(state.settings, Date.now()) },
     );
     if (result.status === "conflict" && !parsed.output.answer) {
       return answer({
@@ -358,6 +365,15 @@ async function api(request: Request, env: DoubleEnv, url: URL): Promise<Response
     );
     events.unshift(merged.stored);
     return answer({ status: "merged", events, state: await stateOf(account) });
+  }
+  if (request.method === "POST" && rest === "waiting") {
+    const parsed = v.safeParse(WaitingReportSchema, body);
+    if (!parsed.success) return refuse("invalid_request");
+    const report: WaitingReportResponse = { source: "gate", ...parsed.output };
+    state.waitingReports.push(report);
+    // A report counted before the one held changes nothing.
+    if (!state.waiting || state.waiting.reportedAt <= report.reportedAt) state.waiting = report;
+    return answer(state.waiting);
   }
   if (request.method === "POST" && rest === "findings") {
     const parsed = v.safeParse(FindingsRequestSchema, body);

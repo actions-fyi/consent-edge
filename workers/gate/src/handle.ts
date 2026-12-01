@@ -62,7 +62,8 @@ function mergeStep(session: Session, kind: ClientRequestKind, returnTo: string):
 
 /** Handles a request that is not for one of the middleware's own paths. */
 export async function handleRequest(runtime: Runtime, request: Request): Promise<Response> {
-  const session = await openSession(runtime, request);
+  // The path was normalised once (index.ts): it is the path the decisions are for.
+  const session = await openSession(runtime, request, { path: new URL(request.url).pathname });
   observePolicy(runtime);
   const { url, decisions } = session;
   const routeMap = await routeMapOfApp(runtime);
@@ -76,6 +77,17 @@ export async function handleRequest(runtime: Runtime, request: Request): Promise
       method: "GET",
       path: APP_WELL_KNOWN.routeMap,
       declarations: [],
+      policyVersion: session.bundle?.version.number ?? null,
+    });
+  }
+
+  if (route.outsideZone.length > 0) {
+    // Code of a declaration with zones may run only on routes inside them (protocol §13).
+    noteDrift({
+      kind: "route_outside_zone",
+      method: request.method.toUpperCase(),
+      path: route.where,
+      declarations: route.outsideZone,
       policyVersion: session.bundle?.version.number ?? null,
     });
   }
@@ -107,7 +119,8 @@ export async function handleRequest(runtime: Runtime, request: Request): Promise
     );
   }
   // A page is interrupted with the consent page when its route needs consent that can be asked
-  // for, and when the party must be asked at this visit: never asked, expired, or a new version.
+  // for, and when the party must be asked at this visit for something that is active on this
+  // path: never asked, expired or due again, a new version, or the entry of a zone.
   const navigation = kind === "page" && request.method === "GET";
   if (action.action === "consent_page" || (navigation && decisions.ask)) {
     return own(redirect(consentPath(returnTo), 302));

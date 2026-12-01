@@ -15,12 +15,15 @@ beforeEach(async () => {
   await setUp();
 });
 
+/** The lifetime the test cookies are signed with, in seconds. */
+const HOUR_SECONDS = 3600;
 const now = toTimestamp(Date.now());
 const STATE: ConsentState = {
   subject: "device:rotating-visitor",
   policyVersion: 1,
   consentVersion: 1,
   answered: { version: 1, at: now },
+  presented: ["heatmaps", "newsletter", "performance-tracking"],
   grants: {
     "performance-tracking": { state: "granted", revision: 2, since: now },
     heatmaps: { state: "declined" },
@@ -52,6 +55,7 @@ test("a cookie signed with a retired key is accepted and signed again with the c
       privateKey: await importPrivateJwk(retired),
       kid: "gate-retired",
       issuer: SITE,
+      maxAge: HOUR_SECONDS,
     }),
   );
   const page = await view("/", { jar });
@@ -76,6 +80,7 @@ test("a cookie signed with a key the set does not list is ignored", async () => 
       privateKey: stranger.privateKey,
       kid: "gate-current",
       issuer: SITE,
+      maxAge: HOUR_SECONDS,
     }),
   );
   expect((await view("/", { jar })).status).toBe(302);
@@ -86,7 +91,11 @@ test("a cookie of another site is ignored", async () => {
   const jar = new Jar();
   jar.cookies.set(
     "__Host-consentedge",
-    await signVisitorCookie(STATE, { ...keys.signer, issuer: "https://other.test" }),
+    await signVisitorCookie(STATE, {
+      ...keys.signer,
+      issuer: "https://other.test",
+      maxAge: HOUR_SECONDS,
+    }),
   );
   expect((await view("/", { jar })).status).toBe(302);
 });

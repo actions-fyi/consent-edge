@@ -5,13 +5,16 @@
  */
 import {
   GATE_WELL_KNOWN,
+  normalizeRequestPath,
   refreshConsentState,
   renderPolicy,
   renderVariables,
   rightsSectionOf,
   RETURN_PARAMETER,
   visitorClearCookie,
+  WELL_KNOWN_PREFIX,
   type ConsentedgeSectionLanguage,
+  type DeclarationId,
   type PolicyView,
 } from "@consentedge/schema";
 import { isGateCookie, parseCookies, type RequestCookie } from "./cookies.ts";
@@ -21,6 +24,7 @@ import { TEXTS, type Texts } from "./pages/texts.ts";
 import { readMergeState, type MergeState } from "./merge-state.ts";
 import { partyCookie, resolveIdentity, type Identity } from "./party.ts";
 import type { Runtime } from "./runtime.ts";
+import { expiryOf } from "./site.ts";
 import { policyInForce, type PolicyBundle } from "./sources.ts";
 
 /**
@@ -65,30 +69,54 @@ export interface Session {
   texts: Texts;
 }
 
+/** Options of {@link openSession}. */
+export interface SessionOptions {
+  /** False keeps the middleware from asking the app's identity path: for requests that report. */
+  ask?: boolean;
+  /**
+   * The path the decisions are for (protocol §8, "Zones"). The request path decides for its own
+   * path. The middleware's own pages name the path they are about: the consent page the one the
+   * party came from ({@link decisionPath}), the policy page none (`undefined`), which is the
+   * question for the site as a whole.
+   */
+  path: string | undefined;
+}
+
 /**
- * Opens the session of a request. `ask: false` keeps the middleware from asking the app's
- * identity path, for requests that only report.
+ * The path a page of the middleware decides for, from the page the party returns to
+ * (`safeReturn`): its path without the query. A page of the middleware itself is in no zone and
+ * stands for the site as a whole: `undefined`.
  */
+export function decisionPath(returnTo: string): string | undefined {
+  const end = returnTo.search(/[?#]/);
+  const path = normalizeRequestPath(end === -1 ? returnTo : returnTo.slice(0, end));
+  return path === undefined || path.startsWith(WELL_KNOWN_PREFIX) ? undefined : path;
+}
+
+/** Opens the session of a request, with the decisions for `options.path`. */
 export async function openSession(
   runtime: Runtime,
   request: Request,
-  options: { ask?: boolean } = {},
+  options: SessionOptions,
 ): Promise<Session> {
   const url = new URL(request.url);
   const cookies = parseCookies(request.headers.get("cookie"));
   const bundle = await policyInForce(runtime);
   // The app is asked who the request is for with the cookies an anonymous party may send.
-  const anonymous = decide(request, bundle, null, runtime.site.rules);
-  const forwardable = splitCookies(cookies, anonymous.declarations, anonymous.entitled).kept.filter(
-    (cookie) => !isGateCookie(cookie.name),
-  );
+  const anonymous = decide(request, bundle, null, runtime.site.rules, options.path);
+  const forwardable = splitCookies(
+    cookies,
+    anonymous.declarations,
+    anonymous.entitled,
+    anonymous.elsewhere,
+  ).kept.filter((cookie) => !isGateCookie(cookie.name));
   const identity = await resolveIdentity(runtime, cookies, forwardable, options);
   const merge = await mergeOf(runtime, identity);
   if (identity.party?.state && bundle) {
     identity.party.state = alignState(identity.party.state, bundle.declarations);
   }
   const decisions = identity.party
-    ? decide(request, bundle, identity.party, runtime.site.rules)
+    ? decide(request, bundle, identity.party, runtime.site.rules, options.path)
     : anonymous;
   const language = bundle?.language ?? "en";
   return {
@@ -105,12 +133,18 @@ export async function openSession(
   };
 }
 
-/** The policy in force as rendered for the session's party (protocol §4). */
+/**
+ * The policy in force as rendered for the session's party (protocol §4). With `only`, the
+ * declarations that are not listed are left out: the consent page of a zone shows what it
+ * presents.
+ */
 export function renderForSession(
   session: Session,
+  only?: readonly DeclarationId[],
 ): { markdown: string; view: PolicyView } | undefined {
   if (!session.bundle) return undefined;
   const rendered = renderPolicy(session.bundle.policy, {
+    ...(only === undefined ? {} : { only }),
     variables: renderVariables(session.bundle.variables, session.runtime.site.rightsVariables),
     jurisdiction: session.decisions.jurisdiction,
     party: {

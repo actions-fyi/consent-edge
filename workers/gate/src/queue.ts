@@ -4,6 +4,10 @@
  * A message core cannot take now is retried. One core refuses for good is dropped and logged;
  * if it was a record of a choice, the state the middleware computed from it is dropped as well
  * (`dropUnrecorded`), so that nothing is processed on a consent of which no record exists.
+ *
+ * A message that runs out of retries goes to the dead-letter queue. This Worker consumes that
+ * queue as well (held.ts): the message is kept in durable storage and offered
+ * to core again by the scheduled run (held.ts). Nothing is lost there.
  */
 import {
   buildPath,

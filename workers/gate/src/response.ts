@@ -4,6 +4,7 @@
  * page gets its Content-Security-Policy, the page script and the permanent links.
  */
 import {
+  activeDeclarations,
   compareProcessed,
   computeCsp,
   CONSENT_HEADER,
@@ -17,6 +18,7 @@ import {
   removesCookie,
   RESERVED_DECLARATION_ID,
   type DeclarationId,
+  type Enforcement,
 } from "@consentedge/schema";
 import { expireCookie, isGateCookie, parseSetCookie, removalCookie } from "./cookies.ts";
 import type { RouteDecision } from "./decide.ts";
@@ -24,22 +26,33 @@ import { rewriteHtml, type PageScriptConfig } from "./html.ts";
 import { newNonce } from "./pages/layout.ts";
 import { escapeHtml } from "./pages/markdown.ts";
 import { identityFromResponse } from "./party.ts";
-import { flushReports, noteDrift, noteFinding } from "./reports.ts";
+import { flushReports, noteDrift, noteFinding, type FindingInput } from "./reports.ts";
 import type { Session } from "./session.ts";
 
 const unique = (values: string[]): string[] => [...new Set(values)].toSorted();
+
+/**
+ * The decision of a finding (protocol §12, "Findings"): what is refused and reported. `own` and
+ * `allowed` are no findings.
+ */
+export function findingDecision(decision: Enforcement): FindingInput["decision"] | undefined {
+  const kind = decision.decision;
+  return kind === "blocked" || kind === "unknown" || kind === "outside_zone" ? kind : undefined;
+}
 
 /**
  * The configuration of the page script for a session (see page/gate.ts). The middleware's own
  * cookies are in no list: no script writes them.
  */
 export function pageScriptConfig(session: Session, where: string): PageScriptConfig {
-  const { declarations, entitled } = session.decisions;
+  const { declarations, entitled, elsewhere } = session.decisions;
+  // Allowed is what is entitled on this path: a declaration with zones allows nothing outside
+  // them. Removed is only what the party is entitled to nowhere: leaving a zone expires nothing.
   const allowed = declarations.filter(
     (declaration) =>
       entitled.includes(declaration.id) && declaration.id !== RESERVED_DECLARATION_ID,
   );
-  const scope = expiryScope({ declarations, entitled });
+  const scope = expiryScope({ declarations, entitled: elsewhere });
   return {
     a: [
       unique(allowed.flatMap((declaration) => declaration.cookies)),
@@ -48,17 +61,19 @@ export function pageScriptConfig(session: Session, where: string): PageScriptCon
     x: [scope.patterns.cookies, scope.patterns.storage],
     r: GATE_WELL_KNOWN.report,
     p: where,
+    l: session.url.pathname,
   };
 }
 
 /**
  * The `Set-Cookie` values that expire the request's cookies the party is not entitled to
- * (protocol §12, "Expiry"). `entitled` defaults to the session's; a path that has just changed
- * the party's state passes the entitlements that follow from the new state.
+ * (protocol §12, "Expiry"). `entitled` are the declarations the party is entitled to anywhere on
+ * the site, so that leaving a zone expires nothing. It defaults to the session's; a path that
+ * has just changed the party's state passes the entitlements that follow from the new state.
  */
 export function expiryCookies(
   session: Session,
-  entitled: readonly DeclarationId[] = session.decisions.entitled,
+  entitled: readonly DeclarationId[] = session.decisions.elsewhere,
 ): string[] {
   const scope = expiryScope({
     declarations: session.decisions.declarations,
@@ -96,12 +111,12 @@ function filterSetCookie(
   where: string,
 ): void {
   headers.delete("set-cookie");
-  const { declarations, entitled } = session.decisions;
+  const { declarations, entitled, elsewhere } = session.decisions;
   for (const value of origin.headers.getSetCookie()) {
     const parts = parseSetCookie(value);
     // The middleware's three cookies are its own to set.
     if (!parts || isGateCookie(parts.name)) continue;
-    const decision = cookieDecision(parts.name, declarations, entitled);
+    const decision = cookieDecision(parts.name, declarations, entitled, elsewhere);
     if (decision.decision === "allowed") {
       headers.append("set-cookie", value);
       continue;
@@ -111,10 +126,12 @@ function filterSetCookie(
       headers.append("set-cookie", removalCookie(parts, session.runtime.config.secure));
       continue;
     }
-    if (decision.decision !== "blocked" && decision.decision !== "unknown") continue;
+    // A cookie of a declaration with zones that is set outside them is refused and reported.
+    const refused = findingDecision(decision);
+    if (refused === undefined) continue;
     noteFinding({
       kind: "cookie",
-      decision: decision.decision,
+      decision: refused,
       name: parts.name,
       ...(decision.pattern === undefined ? {} : { pattern: decision.pattern }),
       ...(decision.declaration === undefined ? {} : { declaration: decision.declaration }),
@@ -135,6 +152,14 @@ function verifyProcessed(
   const policyVersion = session.bundle?.version.number ?? null;
   const base = { method, path: route.where, policyVersion };
   const processed = parseProcessed(processedHeader);
+  // What ran on this path although the path is in none of its zones (protocol §12).
+  const { declarations } = session.decisions;
+  const here = new Set(
+    activeDeclarations(declarations, session.decisions.path).map((declaration) => declaration.id),
+  );
+  const known = new Set(declarations.map((declaration) => declaration.id));
+  // A declaration the version in force does not have has no zones to be outside of.
+  const active = (processed?.declarations ?? []).filter((id) => here.has(id) || !known.has(id));
   if (processed && processed.invalid > 0) {
     noteDrift({ ...base, kind: "processed_invalid", declarations: processed.declarations });
   }
@@ -147,13 +172,17 @@ function verifyProcessed(
     }
     // Nothing was validated before forwarding, so what was processed is held against the
     // party's entitlements here.
-    const { notEntitled } = compareProcessed(
+    const { notEntitled, outsideZone } = compareProcessed(
       processed.declarations,
       processed.declarations,
       session.decisions.entitled,
+      active,
     );
     if (notEntitled.length > 0) {
       noteDrift({ ...base, kind: "processed_not_entitled", declarations: notEntitled });
+    }
+    if (outsideZone.length > 0) {
+      noteDrift({ ...base, kind: "processed_outside_zone", declarations: outsideZone });
     }
     return;
   }
@@ -167,7 +196,11 @@ function verifyProcessed(
     processed.declarations,
     route.reachable,
     session.decisions.entitled,
+    active,
   );
+  if (mismatch.outsideZone.length > 0) {
+    noteDrift({ ...base, kind: "processed_outside_zone", declarations: mismatch.outsideZone });
+  }
   if (mismatch.unmapped.length > 0) {
     noteDrift({ ...base, kind: "processed_unmapped", declarations: mismatch.unmapped });
   }
@@ -270,16 +303,17 @@ export async function finishResponse(
       pageUrl: `${runtime.config.siteOrigin}${session.url.pathname}`,
       declarations: decisions.declarations,
       entitled: decisions.entitled,
+      elsewhere: decisions.elsewhere,
       nonce,
       script: pageScriptConfig(session, route.where),
       links: linksHtml(session),
       warning: route.action.action === "warn" ? warningHtml(session) : null,
       onRemoved(script) {
-        if (script.decision.decision !== "blocked" && script.decision.decision !== "unknown")
-          return;
+        const refused = findingDecision(script.decision);
+        if (refused === undefined) return;
         noteFinding({
           kind: "script",
-          decision: script.decision.decision,
+          decision: refused,
           ...(script.path === undefined ? {} : { name: script.path }),
           ...(script.decision.pattern === undefined ? {} : { pattern: script.decision.pattern }),
           ...(script.decision.declaration === undefined

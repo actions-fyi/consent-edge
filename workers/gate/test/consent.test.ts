@@ -116,7 +116,7 @@ test("a choice sets the visitor cookie, and the record with its proof reaches co
   expect(chosen.json<{ redirect: string }>().redirect).toBe("/");
   const [setCookie] = chosen.setCookies;
   expect(setCookie).toMatch(
-    /^__Host-consentedge=[^;]+; Path=\/; Max-Age=34560000; HttpOnly; SameSite=Lax; Secure$/,
+    /^__Host-consentedge=[^;]+; Path=\/; Max-Age=31536000; HttpOnly; SameSite=Lax; Secure$/,
   );
 
   const keys = await loadKeys(env);
@@ -230,7 +230,12 @@ test("a second choice keeps the visitor's ID and raises the consent version", as
   const jar = new Jar();
   await choose(jar, "only_required");
   const first = jar.cookies.get("__Host-consentedge");
-  await choose(jar, "allow_all");
+  // What was declined is not asked again for this version. The visitor allows it later from the
+  // policy page, on a consent page that offers exactly that declaration.
+  const again = await view(CONSENT, { jar });
+  expect(again.status).toBe(302);
+  const changed = await choose(jar, "allow_all", { page: `${CONSENT}?switch=newsletter` });
+  expect(changed.status).toBe(200);
   const keys = await loadKeys(env);
   const before = await verifyVisitorCookie(first ?? "", keys.jwks);
   const after = await verifyVisitorCookie(jar.cookies.get("__Host-consentedge") ?? "", keys.jwks);

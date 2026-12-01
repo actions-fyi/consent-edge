@@ -42,6 +42,8 @@ hosts: *.analytics.example
 scripts: cdn.analytics.example/tag/*.js
 cookies: _perf_*
 storage: perf.*
+deletion: host *.analytics.example = user "Sign in at the analytics provider and delete your profile." https://privacy.analytics.example/delete
+deletion: store legacy-stats = manual "Ask operations to purge the archive row."
 -->
 
 ## Performance measurement
@@ -113,6 +115,40 @@ We make reports about your organisation's use of the site.
 
 <!-- /consentedge:declaration -->
 
+<!-- consentedge:declaration
+id: portal-terms
+optional: false
+owner: person
+data: account.orders = use
+cookies: portal_session
+zones: /portal/*
+-->
+
+## Customer portal
+
+In the customer portal we show what your account holds. This is required to use the portal.
+
+<!-- /consentedge:declaration -->
+
+<!-- consentedge:declaration
+id: portal-insights
+optional: true
+owner: person
+category: functionality
+data: usage.portal = collect, use
+hosts: insights.example
+scripts: /portal-insights.js
+cookies: _portal_*
+storage: portal.*
+zones: /portal/*
+-->
+
+## Portal insights
+
+We remember how you use the customer portal to arrange it for you.
+
+<!-- /consentedge:declaration -->
+
 ## Contact
 
 Write to {{contact.name}} with any question.
@@ -158,6 +194,8 @@ const GRAPH = {
     "newsletter",
     "local-offers",
     "team-reports",
+    "portal-terms",
+    "portal-insights",
     "beta",
   ].map((id) => ({ kind: "input", id: `in:${id}`, labels: [id], source: "body", sdk: true })),
   edges: [],
@@ -171,6 +209,12 @@ const GRAPH = {
     entry("api", "GET", "/api/offers", ["in:local-offers"]),
     entry("page", "GET", "/team", ["in:team-reports"]),
     entry("api", "GET", "/api/team", ["in:team-reports"]),
+    entry("page", "GET", "/portal", ["in:portal-terms"]),
+    entry("page", "GET", "/portal/orders", ["in:portal-terms", "in:portal-insights"]),
+    entry("api", "GET", "/portal/api/orders", ["in:portal-terms"]),
+    entry("api", "GET", "/portal/api/insights", ["in:portal-insights"]),
+    // A route outside the zone that reaches a declaration of the zone: a fault of the app.
+    entry("api", "GET", "/api/insights", ["in:portal-insights"]),
     entry("page", "GET", "/beta", ["in:beta"]),
     entry("api", "GET", "/api/beta", ["in:beta"]),
   ],

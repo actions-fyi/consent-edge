@@ -345,10 +345,15 @@ test("the page script is injected first, with the patterns the party is entitled
   expect(JSON.parse(config.replaceAll("&quot;", '"'))).toEqual({
     // The middleware's own cookies are in no list: no script writes them.
     a: [["nl_*", "session", "theme"], ["ui.*"]],
-    // The patterns of every declaration the party is not entitled to.
-    x: [["_heat", "_perf_*", "offers", "team"], ["perf.*"]],
+    // The patterns of every declaration the party is entitled to nowhere on the site.
+    x: [
+      ["_heat", "_perf_*", "_portal_*", "offers", "portal_session", "team"],
+      ["perf.*", "portal.*"],
+    ],
     r: "/.well-known/consentedge/report",
     p: "/",
+    // The path of the page: the script's report is decided for it.
+    l: "/",
   });
   const script = await view("/.well-known/consentedge/gate.js");
   expect(script.headers.get("content-type")).toBe("text/javascript; charset=utf-8");

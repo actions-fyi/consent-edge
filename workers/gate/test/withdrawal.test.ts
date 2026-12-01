@@ -1,4 +1,4 @@
-import { problemCode, type Problem } from "@consentedge/schema";
+import { problemCode, toTimestamp, type Problem } from "@consentedge/schema";
 import { beforeEach, expect, test } from "vitest";
 import { APP } from "./support/fixtures.ts";
 import {
@@ -8,8 +8,10 @@ import {
   consentsOf,
   coreState,
   forwardedClaims,
+  grantedState,
   html,
   Jar,
+  jarWith,
   jsonPage,
   origin,
   setUp,
@@ -59,7 +61,8 @@ test("a withdrawal takes effect at once and expires the cookies it covers", asyn
 
   const withdrawn = await post(jar, { action: "withdraw", declaration: "performance-tracking" });
   expect(withdrawn.status).toBe(303);
-  expect(withdrawn.headers.get("location")).toBe(POLICY);
+  // The page that follows tells the visitor what is left for them to do (see below).
+  expect(withdrawn.headers.get("location")).toBe(`${POLICY}?withdrawn=performance-tracking`);
   // The cookie of the withdrawn declaration is expired; the others stay.
   expect(withdrawn.setCookies).toContain("_perf_id=; Path=/; Max-Age=0");
   // It is expired for the parent domain too: the middleware does not know how it was set.
@@ -97,7 +100,7 @@ test("after a withdrawal the page script is told what to remove, and stray cooki
   // The patterns of what is not entitled: the withdrawn declaration and what depends on it.
   expect(parsed.x[0]).toEqual(expect.arrayContaining(["_perf_*", "_heat"]));
   expect(parsed.x[0]).not.toContain("nl_*");
-  expect(parsed.x[1]).toEqual(["perf.*"]);
+  expect(parsed.x[1]).toEqual(["perf.*", "portal.*"]);
   expect(parsed.a[0]).not.toContain("_perf_*");
   // What depends on the withdrawn declaration is not entitled either.
   expect(await forwardedClaims("/")).toMatchObject({
@@ -234,10 +237,20 @@ test("a withdrawal also expires the cookies of what depends on the withdrawn dec
 });
 
 test("a decline after a grant expires the cookies like a withdrawal", async () => {
-  const jar = new Jar();
-  await choose(jar, "allow_all");
+  // The visitor allowed everything 300 days ago. The consent is due again (twelve months less
+  // 90 days), so the consent page offers it once more.
+  const DAYS_AGO = 300;
+  const given = toTimestamp(Date.now() - DAYS_AGO * 24 * 60 * 60 * 1000);
+  const jar = await jarWith(
+    grantedState("device:declines-later", given, {
+      "performance-tracking": 2,
+      heatmaps: 1,
+      newsletter: 1,
+    }),
+  );
   jar.cookies.set("_perf_id", "1");
   jar.cookies.set("nl_seen", "1");
+  expect((await api("/api/stats", { jar })).status).toBe(200);
   // Choosing again on the consent page and allowing less is a decline, not a `withdrawn` state.
   await choose(jar, "allow_selected", { selected: ["newsletter"] });
   expect((await api("/api/stats", { jar })).status).toBe(403);
@@ -251,4 +264,42 @@ test("a decline after a grant expires the cookies like a withdrawal", async () =
   const parsed = JSON.parse(config.replaceAll("&quot;", '"')) as { x: string[][] };
   expect(parsed.x[0]).toContain("_perf_*");
   expect(parsed.x[1]).toContain("perf.*");
+});
+
+test("after a withdrawal the policy page says what is left for the user to do", async () => {
+  const jar = new Jar();
+  await choose(jar, "allow_all");
+  const withdrawn = await post(jar, { action: "withdraw", declaration: "performance-tracking" });
+  const page = await view(withdrawn.headers.get("location") ?? "", { jar });
+  expect(page.status).toBe(200);
+  // The rule of the method `user` of the withdrawn declaration: its text and its link.
+  expect(page.text).toContain("What is left for you to do");
+  expect(page.text).toContain(
+    'data-guidance="performance-tracking" data-target="*.analytics.example"',
+  );
+  expect(page.text).toContain("Sign in at the analytics provider and delete your profile.");
+  expect(page.text).toContain('href="https://privacy.analytics.example/delete"');
+  // A step for the privacy contact is not the user's: it is not shown.
+  expect(page.text).not.toContain("Ask operations to purge the archive row.");
+
+  // A declaration without such a rule leaves nothing to do, and the page says nothing.
+  const other = await post(jar, { action: "withdraw", declaration: "newsletter" });
+  expect(other.headers.get("location")).toBe(POLICY);
+  expect((await view(POLICY, { jar })).text).not.toContain("What is left for you to do");
+  // The guidance is the policy's. It names a declaration, never a party; a name that is no
+  // declaration shows nothing.
+  expect((await view(`${POLICY}?withdrawn=%3Cscript%3E`, { jar })).text).not.toContain(
+    'id="guidance"',
+  );
+});
+
+test("after an erasure request the policy page shows the guidance of every declaration", async () => {
+  const jar = new Jar();
+  await choose(jar, "only_required");
+  const erased = await post(jar, { action: "erase" });
+  const page = await view(erased.headers.get("location") ?? "", { jar });
+  expect(page.text).toContain("Your request was recorded.");
+  expect(page.text).toContain("What is left for you to do");
+  expect(page.text).toContain("Sign in at the analytics provider and delete your profile.");
+  expect(page.text).not.toContain("Ask operations to purge the archive row.");
 });

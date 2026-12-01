@@ -25,6 +25,7 @@ import {
 import type { Decisions } from "../decide.ts";
 import type { Party } from "../party.ts";
 import type { Runtime } from "../runtime.ts";
+import { expiryOf } from "../site.ts";
 import type { PolicyBundle } from "../sources.ts";
 
 /** Who a record is made for: a party, or a visitor who gets an ID with this record. */
@@ -91,7 +92,7 @@ async function stateAfter(
     subject: event.subject,
     events: [event],
     version: bundle.version,
-    expiry: { now: runtime.now, validityMs: runtime.site.validityMs },
+    expiry: expiryOf(runtime.site, runtime.now),
   });
   const grants: Record<DeclarationId, ConsentGrant> = {};
   for (const declaration of bundle.declarations) {
@@ -101,11 +102,15 @@ async function stateAfter(
       : previous?.grants[declaration.id];
     if (grant && grant.state !== "none") grants[declaration.id] = grant;
   }
+  // What was presented before counts on, if it was presented for this version: a declaration
+  // presented once for a version is not presented again.
+  const before = previous?.policyVersion === bundle.version.number ? previous.presented : [];
   return {
     subject: event.subject,
     policyVersion: bundle.version.number,
     consentVersion: (previous?.consentVersion ?? 0) + 1,
     answered: event.type === "consent" ? fresh.answered : (previous?.answered ?? null),
+    presented: [...new Set([...before, ...fresh.presented])].toSorted(),
     grants,
   };
 }
@@ -129,8 +134,13 @@ export function consentInput(
     bundle: PolicyBundle;
     decisions: Decisions;
     recorder: Recorder;
-    /** The declarations the page offered. */
+    /** The declarations the page offered, each with a box. */
     offered: readonly DeclarationId[];
+    /**
+     * Every declaration the page presented: the offered ones, and the required declarations of
+     * a zone it showed without a box (protocol §7).
+     */
+    presented: readonly DeclarationId[];
     /** The offered declarations the party allowed. */
     granted: readonly DeclarationId[];
     /** The hash of the proof of consent. */
@@ -151,6 +161,7 @@ export function consentInput(
     policy: bundle.version.root,
     offered,
     granted: [...input.granted].toSorted(),
+    presented: [...new Set(input.presented)].toSorted(),
     proof: input.proof,
   };
 }

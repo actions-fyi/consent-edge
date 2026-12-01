@@ -22,6 +22,8 @@ export interface PageConfig {
   r: string;
   /** How reports name the page: its route pattern or path. */
   p: string;
+  /** The path of the page as the middleware decided it. Sent back with a report. */
+  l: string;
 }
 
 const cookieName = (text: string): string => {
@@ -51,7 +53,7 @@ const cookieName = (text: string): string => {
   const send = (): void => {
     timer = undefined;
     if (cookies.length + keys.length === 0) return;
-    const body = JSON.stringify({ p: config.p, c: cookies, s: keys });
+    const body = JSON.stringify({ p: config.p, l: config.l, c: cookies, s: keys });
     cookies = [];
     keys = [];
     try {

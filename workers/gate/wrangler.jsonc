@@ -48,7 +48,15 @@
     // Caches only: the policy in force, the route map, key sets, consent states of signed-in
     // parties, and merges in progress. Nothing in it is a record.
     { "binding": "CACHE", "id": "00000000000000000000000000000000" },
+    // Records and reports that ran out of retries in the outbox and wait for core. They are
+    // kept here until core takes them or refuses them for good. Nothing in it expires.
+    { "binding": "HELD", "id": "00000000000000000000000000000001" },
   ],
+  "triggers": {
+    // The scheduled run offers what waits in HELD to core again, and tells core how many
+    // records wait and since when.
+    "crons": ["*/5 * * * *"],
+  },
   "queues": {
     // What goes to core after a response: consent records with their proof, withdrawals,
     // merges, findings, drift and Content-Security-Policy reports.
@@ -60,6 +68,15 @@
         "max_batch_timeout": 5,
         "max_retries": 20,
         "dead_letter_queue": "consentedge-gate-outbox-dlq",
+      },
+      // The dead-letter queue is consumed by this Worker too: a message that ran out of retries
+      // is stored in HELD and offered again by the scheduled run. The Worker tells the two
+      // queues apart by the ending "-dlq" of the name; keep it when the queues are renamed.
+      {
+        "queue": "consentedge-gate-outbox-dlq",
+        "max_batch_size": 100,
+        "max_batch_timeout": 5,
+        "max_retries": 100,
       },
     ],
   },

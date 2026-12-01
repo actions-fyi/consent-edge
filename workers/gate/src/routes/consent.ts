@@ -38,6 +38,7 @@ import { noPolicyPage } from "../pages/policy-page.ts";
 import { partyCookie, storePartyState, visitorCookie } from "../party.ts";
 import type { Runtime } from "../runtime.ts";
 import {
+  decisionPath,
   fromThisSite,
   openSession,
   renderForSession,
@@ -56,7 +57,10 @@ export const ConsentSubmissionSchema = v.strictObject({
   /** The policy version and the declarations the page showed. */
   version: v.number(),
   root: v.string(),
+  /** The declarations the page offered with a box. */
   offered: ids,
+  /** Everything the page presented: the offer, and the required declarations of a zone. */
+  presented: ids,
   /** The page token the page was served with. */
   token: v.pipe(v.string(), v.maxLength(4096)),
   capture: CaptureSchema,
@@ -87,43 +91,61 @@ export function recorderOf(session: Session): Recorder {
   return { subject: party.subject, actor: party.actor, authority: party.authority };
 }
 
+/** What a consent page shows: the boxes, and everything it presents. */
+interface Shown {
+  /** The optional declarations with a box, sorted. */
+  offer: DeclarationId[];
+  /** `offer` and the required declarations of a zone the page shows without a box, sorted. */
+  present: DeclarationId[];
+}
+
 /**
- * What the consent page offers. Normally what remains to ask for. With `switch=<declaration>`,
- * for a declaration Global Privacy Control refuses and the party could consent to: exactly that
- * declaration, so that the party can switch it on itself (protocol §8).
+ * What the consent page shows. Normally what `promptDecision` says for the path the party came
+ * from: the unanswered optional declarations that are active there, and the required
+ * declarations of a zone that were not presented yet (protocol §12, "The consent page"). With
+ * `switch=<declaration>`, for a declaration the party can switch on itself: exactly that
+ * declaration (protocol §8).
  */
-function offerOf(session: Session, wanted: string | null): DeclarationId[] {
-  const { offer, overridable } = session.decisions;
-  return wanted !== null && overridable.includes(wanted) ? [wanted] : offer;
+function shownOf(session: Session, wanted: string | null): Shown {
+  const { offer, present, switchable } = session.decisions;
+  if (wanted !== null && switchable.includes(wanted)) return { offer: [wanted], present: [wanted] };
+  return { offer, present };
 }
 
-/** True when a posted offer is one the page can have shown to this party. */
-function isOffer(session: Session, offered: readonly string[]): boolean {
-  const { offer, overridable } = session.decisions;
-  if (offered.length === 0) return false;
-  if (offered.toSorted().join("\n") === offer.join("\n")) return true;
-  return offered.length === 1 && overridable.includes(offered[0] as string);
+const same = (a: readonly string[], b: readonly string[]): boolean =>
+  a.toSorted().join("\n") === b.toSorted().join("\n");
+
+/** True when what a submission says the page showed is what a page can have shown this party. */
+function isShown(session: Session, offered: readonly string[], presented: readonly string[]) {
+  const { offer, present, switchable } = session.decisions;
+  if (presented.length === 0) return false;
+  if (same(offered, offer) && same(presented, present)) return true;
+  return offered.length === 1 && same(presented, offered) && switchable.includes(offered[0] ?? "");
 }
 
-async function show(session: Session): Promise<Response> {
-  const returnTo = safeReturn(
-    session.url.searchParams.get(RETURN_PARAMETER),
-    session.runtime.config.siteOrigin,
-  );
+async function show(session: Session, returnTo: string): Promise<Response> {
   const cookies = session.identity.setCookies;
   if (!session.bundle) return withCookies(noPolicyPage(session), cookies);
-  const rendered = renderForSession(session);
+  const shown = shownOf(session, session.url.searchParams.get(SWITCH_PARAMETER));
+  // Nothing is left to present: the party has answered, the signal refuses it, or the party
+  // cannot consent to it.
+  if (shown.present.length === 0) return withCookies(redirect(returnTo, 302), cookies);
+  // A party that has answered this policy version is shown what the page presents, and no more:
+  // the declarations of the zone it enters, or the ones that are due again. A party that has
+  // not is shown the whole policy.
+  const rendered = renderForSession(
+    session,
+    session.decisions.answeredVersion ? shown.present : undefined,
+  );
   if (!rendered) return withCookies(refuse("internal", "The policy cannot be rendered"), cookies);
-  const offer = offerOf(session, session.url.searchParams.get(SWITCH_PARAMETER));
-  // Nothing is left to ask for: the signal refuses it, or the party cannot consent to it.
-  if (offer.length === 0) return withCookies(redirect(returnTo, 302), cookies);
   const token = await issuePageToken(session, {
     surface: "consent_page",
     version: session.bundle.version.number,
     root: session.bundle.version.root,
-    offered: offer,
+    offered: shown.offer,
+    presented: shown.present,
   });
-  return withCookies(consentPage(session, rendered.view, offer, returnTo, token), cookies);
+  return withCookies(consentPage(session, rendered.view, shown, returnTo, token), cookies);
 }
 
 /**
@@ -150,12 +172,11 @@ export async function takeToken(
   });
 }
 
-async function choose(session: Session): Promise<Response> {
-  const { runtime, bundle, decisions } = session;
-  if (!fromThisSite(session.request, runtime.config.siteOrigin)) {
+async function choose(runtime: Runtime, request: Request): Promise<Response> {
+  if (!fromThisSite(request, runtime.config.siteOrigin)) {
     return refuse("forbidden", "A choice is made on the consent page of this site");
   }
-  const text = await readBody(session.request, MAX_SUBMISSION_LENGTH);
+  const text = await readBody(request, MAX_SUBMISSION_LENGTH);
   let body: unknown;
   try {
     body = JSON.parse(text ?? "");
@@ -169,6 +190,10 @@ async function choose(session: Session): Promise<Response> {
     });
   }
   const submission = parsed.output;
+  const returnTo = safeReturn(submission.return, runtime.config.siteOrigin);
+  // The choice is decided for the path the page was shown for: the one the party came from.
+  const session = await openSession(runtime, request, { path: decisionPath(returnTo) });
+  const { bundle, decisions } = session;
   const party = session.identity.party;
   if (party && (!party.mayConsent || party.state === null)) {
     return refuse("forbidden", "This party cannot consent here now");
@@ -178,7 +203,7 @@ async function choose(session: Session): Promise<Response> {
     !bundle ||
     submission.version !== bundle.version.number ||
     submission.root !== bundle.version.root ||
-    !isOffer(session, submission.offered)
+    !isShown(session, submission.offered, submission.presented)
   ) {
     return refuse("conflict", "The policy in force is not the one the page showed");
   }
@@ -192,6 +217,7 @@ async function choose(session: Session): Promise<Response> {
     version: bundle.version.number,
     root: bundle.version.root,
     offered: offer,
+    presented: submission.presented,
   });
   if (taken instanceof Response) return taken;
   const built = buildProof(submission.capture, "consent_page", taken);
@@ -210,6 +236,7 @@ async function choose(session: Session): Promise<Response> {
         decisions,
         recorder: recorderOf(session),
         offered: offer,
+        presented: submission.presented,
         granted: consentChoices(submission.button, offered, submission.selected),
         proof: await hashProof(built.proof),
       }),
@@ -225,18 +252,21 @@ async function choose(session: Session): Promise<Response> {
   if (!(await send(runtime.env, [{ kind: "consent", request: consentRequest(act) }]))) {
     return withCookies(notRecorded(), session.identity.setCookies);
   }
-  const response = json({
-    redirect: safeReturn(submission.return, runtime.config.siteOrigin),
-    consent: act.event.id,
-  });
+  const response = json({ redirect: returnTo, consent: act.event.id });
   return withCookies(response, [...session.identity.setCookies, await keepState(runtime, act)]);
 }
 
 /** Answers the consent path. */
 export async function consentRoute(runtime: Runtime, request: Request): Promise<Response> {
   if (request.method === "GET" || request.method === "HEAD") {
-    return show(await openSession(runtime, request));
+    const returnTo = safeReturn(
+      new URL(request.url).searchParams.get(RETURN_PARAMETER),
+      runtime.config.siteOrigin,
+    );
+    // The page presents what is to ask on the path the party came from (protocol §12).
+    const session = await openSession(runtime, request, { path: decisionPath(returnTo) });
+    return show(session, returnTo);
   }
-  if (request.method === "POST") return choose(await openSession(runtime, request));
+  if (request.method === "POST") return choose(runtime, request);
   return refuse("invalid_request", "Expected GET or POST");
 }

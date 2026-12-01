@@ -51,6 +51,8 @@ test("the policy is served as rendered for this visitor, with current choices", 
     "performance-tracking": "declined",
     heatmaps: "declined",
     "team-reports": "none",
+    // Active only in the portal: the visitor was not there and was not asked for it.
+    "portal-insights": "none",
   });
   expect(page.text).toContain("Your choice: allowed");
   // Only what stands has a control to withdraw it.

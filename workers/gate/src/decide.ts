@@ -7,11 +7,13 @@ import {
   decideAll,
   declarationsForRequest,
   entitled,
+  entitledAnywhere,
   gpcRefused,
   gpcSignal,
   promptDecision,
   resolveJurisdiction,
   routeAction,
+  routeWithinZones,
   type ClientRequestKind,
   type ConsentState,
   type DeclarationId,
@@ -78,34 +80,70 @@ export interface Decisions {
   context: EntitlementContext;
   /** One decision per declaration of the version in force, sorted by ID. */
   decisions: EntitlementDecision[];
-  /** The declarations the party is entitled to, sorted. */
+  /**
+   * The path the decisions are for (protocol §8, "Zones"): the request's, or for the consent
+   * page the one the party came from. `undefined` when the question is about the site as a
+   * whole, as on the policy page: zones then limit nothing.
+   */
+  path: string | undefined;
+  /** The declarations the party is entitled to on the path, sorted. */
   entitled: DeclarationId[];
-  /** What the consent page would offer this party now, sorted. */
+  /**
+   * The declarations the party is entitled to with zones left aside, sorted
+   * (`entitledAnywhere`). It tells `outside_zone` from `blocked`, and says what is not expired.
+   */
+  elsewhere: DeclarationId[];
+  /** The unanswered optional declarations the consent page would offer for the path, sorted. */
   offer: DeclarationId[];
+  /** The required declarations of a zone the page would present without a box, sorted. */
+  required: DeclarationId[];
+  /** `offer` and `required` together, sorted: the `presented` of the consent record. */
+  present: DeclarationId[];
+  /** The declarations of `present` that have zones: asked at the entry of the zone. Sorted. */
+  entry: DeclarationId[];
   /** True when the party must be asked at this visit (protocol §8, "Prompting"). */
   ask: boolean;
+  /**
+   * True when the party has answered the policy version in force. Its consent page then shows
+   * only what it presents, not the whole policy again.
+   */
+  answeredVersion: boolean;
   /**
    * The declarations the signal refuses that this party could switch on itself: what the consent
    * page would offer without the signal, and the signal refuses. Sorted.
    */
   overridable: DeclarationId[];
+  /**
+   * The declarations the party can switch on itself, on a consent page that offers exactly one
+   * (`switch=<declaration>`): every optional declaration it could consent to that is not
+   * allowed now. That covers what it declined or withdrew, and what the signal refuses. Sorted.
+   */
+  switchable: DeclarationId[];
 }
 
 /**
- * Decides everything that does not depend on the route. A signed-in party whose state is not
- * held yet is entitled to nothing optional and is not asked; a member who may not consent for
- * its organisation is never asked.
+ * Decides everything that does not depend on the route, for one path (protocol §8). A signed-in
+ * party whose state is not held yet is entitled to nothing optional and is not asked; a member
+ * who may not consent for its organisation is never asked.
+ *
+ * `path` is the request's path, or for the consent page the path the party came from. With
+ * `undefined` the decisions are about the site as a whole.
  */
 export function decide(
   request: Request,
   bundle: PolicyBundle | null,
   party: Party | null,
   rules: readonly RegionRule[],
+  path: string | undefined,
 ): Decisions {
   const jurisdiction = jurisdictionOf(request, rules);
   const gpc = gpcSignal(request.headers);
   const declarations = bundle?.declarations ?? [];
-  const grants = party?.state?.grants ?? {};
+  const state = party?.state ?? null;
+  const grants = state?.grants ?? {};
+  // What was presented counts only for the version the state was computed against.
+  const presented =
+    bundle && state && state.policyVersion === bundle.version.number ? state.presented : [];
   const refused = gpcRefused({
     signal: gpc,
     jurisdiction,
@@ -115,37 +153,42 @@ export function decide(
   });
   const context: EntitlementContext = {
     declarations,
-    party: party ? { kind: party.kind, grants } : null,
+    party: party ? { kind: party.kind, grants, presented } : null,
     jurisdiction,
     refused,
+    path,
   };
   const decisions = decideAll(context);
   const stateKnown = party === null || party.state !== null;
+  const question = {
+    declarations,
+    kind: party?.kind ?? ("device" as const),
+    jurisdiction,
+    mayConsent: party?.mayConsent ?? true,
+  };
   const prompt = bundle
     ? promptDecision({
-        declarations,
+        ...question,
         policyVersion: bundle.version.number,
-        kind: party?.kind ?? "device",
-        state: party?.state ?? null,
-        jurisdiction,
+        state,
         refused,
-        mayConsent: party?.mayConsent ?? true,
+        path,
       })
     : undefined;
   const canAsk = prompt !== undefined && stateKnown && prompt.reason !== "not_authorised";
-  // The same question without the signal says what the party could consent to in spite of it.
-  const unrefused =
-    bundle && canAsk && refused.length > 0
+  // The same question for the whole site, of a party that never answered and without the
+  // signal, says what the party could consent to at all.
+  const possible =
+    bundle && canAsk
       ? promptDecision({
-          declarations,
+          ...question,
           policyVersion: bundle.version.number,
-          kind: party?.kind ?? "device",
-          state: party?.state ?? null,
-          jurisdiction,
+          state: null,
           refused: [],
-          mayConsent: party?.mayConsent ?? true,
         }).offer
       : [];
+  const allowed = (id: DeclarationId): boolean =>
+    Object.hasOwn(grants, id) && grants[id]?.state === "granted" && !refused.includes(id);
   return {
     jurisdiction,
     gpc,
@@ -153,10 +196,18 @@ export function decide(
     refused,
     context,
     decisions,
+    path,
     entitled: decisions.filter((decision) => decision.entitled).map((d) => d.declaration),
+    elsewhere: entitledAnywhere(context),
     offer: canAsk ? prompt.offer : [],
+    required: canAsk ? prompt.required : [],
+    present: canAsk ? prompt.present : [],
+    entry: canAsk ? prompt.entry : [],
     ask: canAsk && prompt.needed,
-    overridable: unrefused.filter((id) => refused.includes(id)),
+    answeredVersion:
+      bundle !== null && state !== null && state.answered?.version === bundle.version.number,
+    overridable: possible.filter((id) => refused.includes(id)),
+    switchable: possible.filter((id) => !allowed(id)),
   };
 }
 
@@ -168,10 +219,40 @@ export interface RouteDecision {
   reachable: DeclarationId[];
   action: RouteAction;
   /**
+   * The declarations the route can reach whose zones do not cover the route (protocol §13,
+   * "Zones"), sorted: code of a zoned declaration may run only on routes inside its zones.
+   */
+  outsideZone: DeclarationId[];
+  /**
    * How findings and drift reports name the place: the route pattern if the map has the route,
    * otherwise the path without query.
    */
   where: string;
+}
+
+/** Whether a route pattern lies inside a list of zones, by both. The check is not cheap. */
+const withinZones = new Map<string, boolean>();
+/** Most answers the isolate remembers. */
+const MAX_REMEMBERED_ZONE_CHECKS = 2000;
+
+function routeOutsideZones(
+  route: MappedRoute,
+  declarations: readonly DeclarationSnapshot[],
+): DeclarationId[] {
+  const outside: DeclarationId[] = [];
+  for (const id of route.declarations) {
+    const zones = declarations.find((declaration) => declaration.id === id)?.zones ?? [];
+    if (zones.length === 0) continue;
+    const key = `${route.path}\n${zones.join(",")}`;
+    let within = withinZones.get(key);
+    if (within === undefined) {
+      within = routeWithinZones(route.path, zones);
+      if (withinZones.size >= MAX_REMEMBERED_ZONE_CHECKS) withinZones.clear();
+      withinZones.set(key, within);
+    }
+    if (!within) outside.push(id);
+  }
+  return outside.toSorted();
 }
 
 /**
@@ -191,17 +272,28 @@ export function decideRoute(
   return {
     route: found?.route,
     reachable,
-    // Only what the party must be asked for at this visit can interrupt a page.
-    action: routeAction(kind, perRoute, decisions.ask ? decisions.offer : []),
+    // Only what the party must be asked for at this visit can interrupt a page. Inside a zone
+    // the declarations of the zone that are not answered do, whatever the route reaches.
+    action: routeAction(
+      kind,
+      perRoute,
+      decisions.ask ? decisions.present : [],
+      decisions.ask ? decisions.entry : [],
+    ),
+    outsideZone: found ? routeOutsideZones(found.route, decisions.declarations) : [],
     where: found?.route.path ?? path,
   };
 }
 
-/** The request's cookies a party may send to the app, and the ones the middleware removes. */
+/**
+ * The request's cookies a party may send to the app, and the ones the middleware removes. A
+ * cookie of a declaration with zones is kept from the app outside them (`outside_zone`).
+ */
 export function splitCookies(
   cookies: readonly RequestCookie[],
   declarations: readonly DeclarationSnapshot[],
   entitledIds: readonly DeclarationId[],
+  elsewhere: readonly DeclarationId[],
 ): {
   kept: RequestCookie[];
   removed: { cookie: RequestCookie; decision: ReturnType<typeof cookieDecision> }[];
@@ -209,7 +301,7 @@ export function splitCookies(
   const kept: RequestCookie[] = [];
   const removed: { cookie: RequestCookie; decision: ReturnType<typeof cookieDecision> }[] = [];
   for (const cookie of cookies) {
-    const decision = cookieDecision(cookie.name, declarations, entitledIds);
+    const decision = cookieDecision(cookie.name, declarations, entitledIds, elsewhere);
     if (decision.decision === "own" || decision.decision === "allowed") kept.push(cookie);
     else removed.push({ cookie, decision });
   }

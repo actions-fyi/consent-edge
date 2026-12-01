@@ -30,16 +30,19 @@ export interface ConsentPageData {
 }
 
 /**
- * Builds the consent page for a session that has a policy and something to offer. `token` is
- * the page token the page posts back with the choice.
+ * Builds the consent page for a session that has a policy and something to present: `offer`
+ * are the optional declarations that get a box, `present` those and the required declarations
+ * of a zone, which are shown without one. `token` is the page token the page posts back with
+ * the choice.
  */
 export function consentPage(
   session: Session,
   view: PolicyView,
-  offer: readonly DeclarationId[],
+  shown: { offer: readonly DeclarationId[]; present: readonly DeclarationId[] },
   returnTo: string,
   token: string,
 ): Response {
+  const { offer } = shown;
   const { texts, language } = session;
   const version = session.bundle?.version;
   const labels = CONSENT_BUTTON_LABELS[language];
@@ -78,6 +81,7 @@ ${buttons}
       version: version?.number ?? 0,
       root: version?.root ?? "",
       offered: [...offer],
+      presented: [...shown.present],
       token,
     },
     failed: texts.failed,
