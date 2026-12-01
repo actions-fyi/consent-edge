@@ -227,11 +227,15 @@ export async function settleErasure(
 ): Promise<RequestRecord> {
   if (request.kind !== "erasure" || request.status === "completed") return request;
   if (request.reportedStatus !== "completed") return request;
-  const tasks = await context.store.listDeletionTasks({ request: request.id, limit: 100_000 });
+  // The rule needs only how many tasks there are and how many are open: the counts stand for
+  // the tasks.
+  const { total, open } = await context.store.countDeletionTasks({ request: request.id });
   const progress = erasureProgress({
     reported: request.reportedStatus,
     expected: request.expectedTasks ?? 0,
-    tasks,
+    tasks: Array.from({ length: total }, (_, index) => ({
+      status: index < open ? ("open" as const) : ("done" as const),
+    })),
   });
   if (!progress.complete) return request;
   return recordCompletion(context, request, completedAt ?? toTimestamp(context.now));
@@ -369,7 +373,9 @@ export async function redispatchPending(
 
 /**
  * Asks the apps about the requests they are working on (scheduled), and hands over again what
- * is still waiting ({@link redispatchPending}). Returns how many requests changed their status.
+ * is still waiting ({@link redispatchPending}). An erasure whose app reported completion waits
+ * for its deletion tasks only, and its app is not asked again. Returns how many requests changed
+ * their status.
  */
 export async function pollOpenRequests(context: RecordContext & OutboundContext): Promise<number> {
   await redispatchPending(context);

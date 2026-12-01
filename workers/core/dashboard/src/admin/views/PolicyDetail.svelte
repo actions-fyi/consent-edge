@@ -19,6 +19,7 @@
   import type { PolicyPreview } from "../api.ts";
   import { api, router } from "../app.svelte.ts";
   import Comparison from "../components/Comparison.svelte";
+  import DeclarationFacts from "../components/DeclarationFacts.svelte";
   import { stateTone, tierTone } from "../tones.ts";
 
   let { app, number }: { app: string; number: number } = $props();
@@ -178,6 +179,12 @@
           : t("policy.first_version")}
       </p>
       <Comparison {comparison} first={row.previous === null} />
+    </section>
+
+    <section class="card stack" aria-labelledby="pv-declarations">
+      <h2 id="pv-declarations">{t("policy.declarations")}</h2>
+      <p class="small muted prose">{t("policy.declarations_text")}</p>
+      <DeclarationFacts declarations={row.version.declarations} />
     </section>
 
     <section class="card stack" aria-labelledby="pv-text">

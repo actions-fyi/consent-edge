@@ -11,7 +11,6 @@ import {
   DEFAULT_CONSENT_VALIDITY,
   DurationSchema,
   durationSeconds,
-  isDuration,
   periodsProblem,
   REGION_RULES,
   REGION_SOURCE,
@@ -57,16 +56,11 @@ export const AppSchema = v.strictObject({
       ),
     ),
   ),
-  /** How long a consent lasts: an ISO 8601 duration of at least one day (protocol §7). */
-  validity: v.exactOptional(
-    v.pipe(
-      DurationSchema,
-      v.check(
-        (value) => isDuration(value) && durationSeconds(value) >= 86_400,
-        "Expected at least one day",
-      ),
-    ),
-  ),
+  /**
+   * How long a consent lasts: an ISO 8601 duration (protocol §7). The handler refuses one
+   * shorter than the deployment allows (`MIN_VALIDITY_SECONDS`, a day unless set).
+   */
+  validity: v.exactOptional(DurationSchema),
   /**
    * How long before the expiry the party is asked again: an ISO 8601 duration, shorter than the
    * validity (protocol §7). `PT0S` asks only once the consent has expired.
@@ -139,6 +133,12 @@ export function appAdminRoutes(): Hono<CoreEnv> {
     const { store, admin } = c.var;
     const existing = await store.getApp(id);
     const validity = input.validity ?? DEFAULT_CONSENT_VALIDITY;
+    if (durationSeconds(validity) < c.var.config.minValiditySec) {
+      throw new HttpProblem("invalid_request", {
+        detail: `The validity is shorter than this deployment allows (${c.var.config.minValiditySec} seconds).`,
+        extensions: { code: "invalid_periods" },
+      });
+    }
     const askAgainLead = input.askAgainLead ?? defaultAskAgainLead(validity);
     const problem = periodsProblem({ validity, askAgainLead });
     if (problem !== null) {

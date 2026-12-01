@@ -114,8 +114,11 @@ test("an explicit grant needs a proof, is signed by core, and takes effect at on
     granted: ["analytics"],
     context: { locale: "en", gpc: false },
   });
-  // Offered is exactly what was switched on: nothing else reads as declined.
+  // Offered is exactly what was switched on: nothing else reads as declined. The same is what
+  // the portal presented.
   expect(event?.type === "consent" && Object.keys(event.offered)).toEqual(["analytics"]);
+  expect(event?.type === "consent" && event.presented).toEqual(["analytics"]);
+  expect(granted.body["state"].presented).toEqual(["analytics"]);
   // The proof is kept like any other, with a receipt that verifies against core's key set.
   const proof = await store.getProof(APP, granted.body["id"]);
   expect(proof?.proof).toEqual(PROOF);
@@ -384,4 +387,24 @@ test("a withdrawal in the portal takes effect against a consent dated ahead of c
   expect(withdrawn.status).toBe(201);
   expect(withdrawn.body["state"].grants["newsletter"].state).toBe("withdrawn");
   expect((await stateOf(APP, PERSON)).grants["newsletter"]?.state).toBe("withdrawn");
+});
+
+test("the portal shows where a declaration is active: its zones", async () => {
+  await inForce(APP, privacyMd(APP, { analyticsLines: ["zones: /shop/*, /portal/*"] }));
+  const session = await userSession(U1);
+  const declarations = declarationsOf((await callUser<Json>("/choices", session)).body);
+  expect(declarations["analytics"].zones).toEqual(["/portal/*", "/shop/*"]);
+  expect(declarations["newsletter"].zones).toEqual([]);
+  // The portal asks for the site as a whole: a declaration with zones can be granted here.
+  const granted = await callUser<Json>("/consents", session, {
+    body: { declarations: ["analytics"], proof: PROOF },
+  });
+  expect(granted.status).toBe(201);
+  expect(granted.body["state"].grants["analytics"].state).toBe("granted");
+  // The version as it was served lists the zones too.
+  const served = await callUser<Json>("/versions/1", session);
+  const view = (served.body["view"].categories as Json[])
+    .flatMap((category) => category["declarations"] as Json[])
+    .find((declaration) => declaration["id"] === "analytics");
+  expect(view?.["zones"]).toEqual(["/portal/*", "/shop/*"]);
 });

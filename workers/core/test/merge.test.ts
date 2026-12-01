@@ -105,15 +105,27 @@ test("without conflicts the visitor's grants are carried, in one record of their
         givenAt: given,
       },
     },
+    // The merge carries the answered version: its number and root, when, what was presented,
+    // and what the account takes over as declined.
+    answered: {
+      version: version.number,
+      policy: version.root,
+      at: given,
+      presented: ["analytics", "newsletter"],
+      declined: ["analytics"],
+    },
   });
-  // Only the positive moved: the declined offer of the visitor is not a refusal of the account.
+  // The account counts as having answered that version: what the visitor declined stays
+  // declined and is not asked again.
   expect(merged.body["state"]).toMatchObject({
     subject: ACCOUNT,
     consentVersion: 1,
+    answered: { version: version.number, at: given },
+    presented: ["analytics", "newsletter"],
     grants: {
       // The validity still counts from the visitor's consent.
       newsletter: { state: "granted", since: given },
-      analytics: { state: "none" },
+      analytics: { state: "declined" },
     },
   });
   // Nothing earlier is rewritten, and nothing is recorded for the visitor.
@@ -132,9 +144,61 @@ test("a merge with nothing to carry is still recorded: it links the two identiti
   const merged = await merge();
   expect(merged.body).toMatchObject({
     status: "merged",
-    events: [{ type: "merged", carried: {} }],
+    events: [
+      {
+        type: "merged",
+        carried: {},
+        answered: { version: version.number, declined: ["analytics", "newsletter"] },
+      },
+    ],
   });
+  // The visitor answered and declined: the account has answered too, and is not asked again.
+  expect(merged.body["state"].grants["newsletter"].state).toBe("declined");
+  expect(merged.body["state"].answered.version).toBe(version.number);
+});
+
+test("a visitor that never answered carries no answer: the account has answered nothing", async () => {
+  await inForce(APP);
+  const merged = await merge();
+  expect(merged.body["status"]).toBe("merged");
+  expect(merged.body["events"][0]).not.toHaveProperty("answered");
+  expect(merged.body["state"]).toMatchObject({ answered: null, presented: [] });
   expect(merged.body["state"].grants["newsletter"].state).toBe("none");
+});
+
+test("a visitor that answered an old version: the account has answered that version, not the one in force", async () => {
+  const first = await inForce(APP);
+  const given = at(-60_000);
+  await consent(APP, first, { subject: VISITOR, granted: [], occurredAt: given });
+  const second = await inForce(
+    APP,
+    privacyMd(APP, { intro: "Questions go to {{contact.name}}. Write to us." }),
+  );
+  expect(second.number).toBeGreaterThan(first.number);
+  const merged = await merge();
+  expect(merged.body["events"][0].answered).toMatchObject({
+    version: first.number,
+    policy: first.root,
+    at: given,
+  });
+  // "Answered an old version" is told from "never answered anything": the state names the old
+  // version, and nothing was presented for the version in force.
+  expect(merged.body["state"]).toMatchObject({
+    policyVersion: second.number,
+    answered: { version: first.number, at: given },
+    presented: [],
+  });
+});
+
+test("a decline of the visitor never stands against a grant or a withdrawal of the account", async () => {
+  const version = await inForce(APP);
+  await consent(APP, version, { subject: VISITOR, granted: [], occurredAt: at(-9000) });
+  const own = at(-5000);
+  await consent(APP, version, { subject: ACCOUNT, granted: ["newsletter"], occurredAt: own });
+  const merged = await merge();
+  // The account answered `analytics` itself (declined) and granted `newsletter`: nothing moves.
+  expect(merged.body["events"][0].answered.declined).toEqual([]);
+  expect(merged.body["state"].grants["newsletter"]).toMatchObject({ state: "granted", since: own });
 });
 
 test("both sides granted the same: nothing moves", async () => {

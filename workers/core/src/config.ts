@@ -2,6 +2,9 @@
  * Deployment configuration read from Worker variables (`wrangler.jsonc`, "vars").
  */
 
+/** The shortest validity an administrator may set unless the deployment says otherwise: a day. */
+export const DEFAULT_MIN_VALIDITY_SEC = 86_400;
+
 /** The configuration one request works with. */
 export interface CoreConfig {
   /** Core's origin: the `aud` of app tokens, the `iss` of what core signs. */
@@ -18,6 +21,8 @@ export interface CoreConfig {
   adminHostname: string | null;
   /** Events older than this many days are written to the archive; 0 switches archiving off. */
   archiveAfterDays: number;
+  /** The shortest validity of a consent an administrator may set for a site, in seconds. */
+  minValiditySec: number;
 }
 
 /** An OpenID Connect issuer core trusts for one purpose. */
@@ -52,6 +57,7 @@ export function readConfig(
         | "ADMIN_JWKS_URL"
         | "ADMIN_HOSTNAME"
         | "ARCHIVE_AFTER_DAYS"
+        | "MIN_VALIDITY_SECONDS"
       >
     >,
   requestUrl: string,
@@ -71,6 +77,7 @@ export function readConfig(
         : null,
     adminHostname: text(env.ADMIN_HOSTNAME).toLowerCase() || null,
     archiveAfterDays: seconds(env.ARCHIVE_AFTER_DAYS, 0, 0, 36_500),
+    minValiditySec: seconds(env.MIN_VALIDITY_SECONDS, DEFAULT_MIN_VALIDITY_SEC, 1, 31_536_000),
     skewWindowMs: seconds(env.SKEW_WINDOW_SECONDS, 300, 0, 86_400) * 1000,
     jwksCacheTtlSec: seconds(env.JWKS_CACHE_TTL_SECONDS, 300, 60, 86_400),
   };

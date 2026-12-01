@@ -13,11 +13,14 @@ import type {
 } from "@consentedge/schema";
 import type { Ropa, RopaActivity } from "../../../src/admin/ropa.ts";
 import type {
+  AdminDeletionTask,
+  AdminDeletionTasks,
   LogStatus,
   PolicyVersionDetail,
   PolicyVersionSummary,
   ProofInspection,
   SetupStatus,
+  WaitingStatus,
 } from "../../../src/admin/types.ts";
 import type { ArchiveCheck } from "../../../src/archive/types.ts";
 import type { RequestView } from "../../../src/requests/types.ts";
@@ -30,10 +33,13 @@ import type {
   LogVerification,
   RightsSectionSetting,
   StoredComparison,
+  WaitingReportRecord,
 } from "../../../src/store/types.ts";
 import { createClient, type Client } from "../shared/api/client.ts";
 
 export type {
+  AdminDeletionTask,
+  AdminDeletionTasks,
   AppRecord,
   ArchiveCheck,
   CspViolationRecord,
@@ -51,6 +57,8 @@ export type {
   RopaActivity,
   SetupStatus,
   StoredComparison,
+  WaitingReportRecord,
+  WaitingStatus,
 };
 
 /** Where the admin API is mounted. */
@@ -69,6 +77,7 @@ export interface AppInput {
   baseUrl?: string | null;
   gateOrigin?: string | null;
   validity?: string;
+  askAgainLead?: string;
   cspMode?: CspMode;
   regionRules?: string[] | null;
   variables?: Record<string, string>;
@@ -123,6 +132,16 @@ export interface RequestQuery {
   overdue?: boolean;
 }
 
+/** The filters of the deletion task list. */
+export interface TaskQuery {
+  app?: string;
+  /** `open` or `done`; empty for both. */
+  status?: string;
+  subject?: string;
+  request?: string;
+  cursor?: string | null;
+}
+
 /** The calls of the admin dashboard. */
 export interface AdminApi {
   setup(): Promise<SetupStatus>;
@@ -162,6 +181,12 @@ export interface AdminApi {
   requests(query: RequestQuery): Promise<{ requests: RequestView[]; overdue: number }>;
   retryRequest(id: string): Promise<RequestView>;
   completeRequest(id: string): Promise<RequestView>;
+  /** The deletion tasks, oldest first: the manual steps a withdrawal or an erasure leaves. */
+  deletionTasks(query?: TaskQuery): Promise<AdminDeletionTasks>;
+  /** Marks a deletion task done. Only the privacy contact of the task's app may. */
+  completeTask(app: string, task: string): Promise<void>;
+  /** How many records wait for delivery, at core and at the sites. */
+  waiting(): Promise<WaitingStatus>;
   ropa(app?: string): Promise<Ropa>;
   verifyLog(options?: { after?: number; deep?: boolean }): Promise<LogStatus>;
 }
@@ -211,6 +236,11 @@ export function adminApi(client: Client): AdminApi {
       (await client.post<{ request: RequestView }>(`/requests/${id(request)}/retry`)).request,
     completeRequest: async (request) =>
       (await client.post<{ request: RequestView }>(`/requests/${id(request)}/complete`)).request,
+    deletionTasks: (query = {}) => client.get("/deletion-tasks", { ...query }),
+    completeTask: async (app, task) => {
+      await client.post(`/apps/${id(app)}/deletion-tasks/${id(task)}/done`, {});
+    },
+    waiting: () => client.get("/waiting"),
     ropa: (app) => client.get("/ropa", { app }),
     verifyLog: (options = {}) =>
       client.get("/log/verify", {

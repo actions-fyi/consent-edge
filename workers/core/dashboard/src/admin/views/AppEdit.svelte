@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * Registers a site or changes it: where the app publishes its keys and listens, the origin of
-   * its middleware, how long a consent lasts, the mode of the Content-Security-Policy, the
+   * its middleware, how long a consent lasts and from when the party is asked again, the mode of
+   * the Content-Security-Policy, the
    * regional rules with their sources and review status, and the values and contact of its own.
    */
   import { CSP_MODES } from "@consentedge/schema";
@@ -18,6 +19,7 @@
     appInput,
     emptyAppDraft,
     isContactIdentity,
+    periodsIssue,
     type AppDraft,
   } from "../app-form.ts";
   import VariableRows from "../components/VariableRows.svelte";
@@ -59,6 +61,8 @@
       setup.value !== undefined &&
       !isContactIdentity(contact, setup.value.identity),
   );
+
+  const periods = $derived(periodsIssue(draft));
 
   function toggleRule(id: string, chosen: boolean): void {
     draft.regionRules = chosen
@@ -226,6 +230,30 @@
           <span class="hint" id="app-validity-hint"
             >{t("apps.validity_hint", { words: formatDuration(locale(), draft.validity) })}</span
           >
+        </div>
+        <div class="field">
+          <label for="app-ask-again">{t("apps.ask_again")}</label>
+          <input
+            id="app-ask-again"
+            class="mono"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            pattern="P.+"
+            aria-invalid={periods !== null}
+            aria-describedby="app-ask-again-hint"
+            bind:value={draft.askAgainLead}
+          />
+          <span class="hint" id="app-ask-again-hint"
+            >{t("apps.ask_again_hint", {
+              words: formatDuration(locale(), draft.askAgainLead),
+            })}</span
+          >
+          {#if periods === "too_long"}
+            <p class="small notice danger" role="alert" data-testid="periods-issue">
+              {t("apps.ask_again_too_long")}
+            </p>
+          {/if}
         </div>
         <div class="field">
           <label for="app-csp">{t("apps.csp")}</label>

@@ -21,12 +21,14 @@
   import Ropa from "./views/Ropa.svelte";
   import Setup from "./views/Setup.svelte";
   import SignIn from "./views/SignIn.svelte";
+  import Tasks from "./views/Tasks.svelte";
 
   const NAV: readonly { path: string; label: MessageKey }[] = [
     { path: "/", label: "nav.overview" },
     { path: "/policy", label: "nav.policy" },
     { path: "/findings", label: "nav.findings" },
     { path: "/requests", label: "nav.requests" },
+    { path: "/tasks", label: "nav.tasks" },
     { path: "/records", label: "nav.records" },
     { path: "/apps", label: "nav.apps" },
     { path: "/processing", label: "nav.ropa" },
@@ -139,6 +141,8 @@
       <Records />
     {:else if path === "/requests"}
       <Requests />
+    {:else if path === "/tasks"}
+      <Tasks />
     {:else if path === "/processing"}
       <Ropa />
     {:else if path === "/log"}

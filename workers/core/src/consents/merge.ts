@@ -55,10 +55,12 @@ async function mergedElsewhere(
  * Merges an anonymous visitor into an account, or says what to ask first.
  *
  * - A pair that was merged before answers `merged` again, with the records core holds for it.
- * - Without conflicts core records one `merged` event for the account (`mergeRecord`).
+ * - Without conflicts core records one `merged` event for the account (`mergeRecord`). It
+ *   carries the visitor's grants and the visitor's answer: the policy version it answered last,
+ *   what it was presented with, and what the account takes over as declined.
  * - With conflicts and no `answer` nothing is recorded: the response lists the conflicts.
  * - With conflicts and an `answer`, the answer must be a consent for the account and the
- *   version in force that offers exactly the conflicting declarations, not dated before the
+ *   version in force that offers and presents exactly the conflicting declarations, not dated before the
  *   merge, with a proof and a receipt that verify. Core then records the merge and the answer.
  *
  * Answers `conflict` (409) while no policy version is in force: there is nothing to merge
@@ -131,11 +133,13 @@ export async function mergeIdentities(
       event.subject !== account ||
       event.version !== inForce.version.number ||
       offered.length !== asked.length ||
-      asked.some((conflict) => !offered.includes(conflict.declaration))
+      asked.some((conflict) => !offered.includes(conflict.declaration)) ||
+      event.presented.length !== offered.length ||
+      event.presented.some((id) => !offered.includes(id))
     ) {
       throw refused(
         "answer_mismatch",
-        "The answer must be a consent of the account for the version in force that offers exactly the conflicting declarations.",
+        "The answer must be a consent of the account for the version in force that offers and presents exactly the conflicting declarations.",
       );
     }
     if (event.occurredAt < request.occurredAt) {

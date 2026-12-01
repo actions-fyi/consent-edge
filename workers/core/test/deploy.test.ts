@@ -92,6 +92,8 @@ test("build variables name the deployment's resources, routes and Worker variabl
       ],
       consumers: [
         { queue: "consent-hooks", dead_letter_queue: "consent-hooks-dlq", max_retries: 8 },
+        // Core consumes its own dead-letter queue.
+        { queue: "consent-hooks-dlq", max_retries: 100 },
       ],
     },
     routes: [
@@ -129,6 +131,7 @@ test("core has a default for every variable the deployment leaves unset", () => 
     admin: null,
     adminHostname: null,
     archiveAfterDays: 0,
+    minValiditySec: 86_400,
   });
   expect(
     readConfig(

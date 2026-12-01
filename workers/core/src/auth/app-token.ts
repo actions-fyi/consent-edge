@@ -95,7 +95,7 @@ export async function withGateKeys<T>(
 export type CallerKind = AppCaller["kind"];
 
 /** The `typ` of an unverified token, to pick the keys it is verified against. */
-function unverifiedType(token: string): string | undefined {
+export function unverifiedType(token: string): string | undefined {
   try {
     const { typ } = decodeJws(token).header;
     return typeof typ === "string" ? typ : undefined;

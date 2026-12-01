@@ -13,6 +13,7 @@ interface AppAnswer {
   app: {
     gateOrigin: string | null;
     validity: string;
+    askAgainLead: string;
     cspMode: string;
     regionRules: string[] | null;
     variables: Record<string, string>;
@@ -42,6 +43,14 @@ test.describe("admin dashboard: a site without the SDK", () => {
     await page.getByLabel("Middleware origin").fill(STUB_ORIGIN);
     await page.getByLabel("Consent validity").fill("P6M");
     await expect(page.getByText("Now: 6 months.")).toBeVisible();
+    // The second period: from when the visitor is asked again. It is shorter than the validity.
+    const lead = page.getByLabel("Ask again before expiry");
+    await expect(lead).toHaveValue("P90D");
+    await lead.fill("P1Y");
+    await expect(page.getByTestId("periods-issue")).toContainText("shorter than the validity");
+    await lead.fill("P30D");
+    await expect(page.getByTestId("periods-issue")).toHaveCount(0);
+    await expect(page.getByText("Now: 30 days.")).toBeVisible();
     await expect(page.getByLabel("Content-Security-Policy")).toHaveValue("report-only");
     await expect(page.getByText("blocks nothing. Start here.")).toBeVisible();
 
@@ -67,6 +76,7 @@ test.describe("admin dashboard: a site without the SDK", () => {
     const { app } = await admin<AppAnswer>(`/apps/${SITE}`);
     expect(app.gateOrigin).toBe(STUB_ORIGIN);
     expect(app.validity).toBe("P6M");
+    expect(app.askAgainLead).toBe("P30D");
     expect(app.cspMode).toBe("report-only");
     expect(app.regionRules).toHaveLength(2);
     expect(app.variables).toEqual({ "controller.name": "Acme Blog" });
@@ -76,7 +86,12 @@ test.describe("admin dashboard: a site without the SDK", () => {
     await page.getByRole("button", { name: "Save" }).click();
     await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
     const saved = (await admin<AppAnswer>(`/apps/${SITE}`)).app;
-    expect(saved).toMatchObject({ cspMode: "enforce", validity: "P6M", gateOrigin: STUB_ORIGIN });
+    expect(saved).toMatchObject({
+      cspMode: "enforce",
+      validity: "P6M",
+      askAgainLead: "P30D",
+      gateOrigin: STUB_ORIGIN,
+    });
     expect(saved.regionRules).toEqual(app.regionRules);
     await shot(page, "admin-site-edit");
 

@@ -26,16 +26,23 @@ import { HttpProblem } from "../http/problem.ts";
 import { jsonBody, parseInput } from "../http/validate.ts";
 import { loadSettings } from "../policy/settings.ts";
 import { servePolicy } from "../policy/serve.ts";
-import { fileRequest, refreshRequest, viewRequest } from "../requests/service.ts";
+import { fileRequest, refreshRequest, viewRequest, viewRequests } from "../requests/service.ts";
 import {
   choicesView,
   grantFromPortal,
+  guidanceFor,
   mayConsent,
   visitOf,
   withdrawFromPortal,
   type PortalContext,
 } from "../user/portal.ts";
-import type { VersionsView, VersionView } from "../user/types.ts";
+import type {
+  PortalRequestView,
+  RequestView,
+  VersionsView,
+  VersionView,
+  WithdrawalView,
+} from "../user/types.ts";
 import { numberOf } from "./policy.ts";
 
 /** Where the user API is mounted. */
@@ -125,6 +132,28 @@ function assertMayConsent(user: UserCaller): void {
   if (!mayConsent(user)) throw forbidden("missing_authority", "The session may not consent.");
 }
 
+/**
+ * Adds to requests what the portal shows with them: for an erasure, the guidance for what the
+ * user deletes themselves (protocol §12, "Deletion guidance").
+ */
+async function withGuidance(
+  c: Context<CoreEnv>,
+  requests: readonly RequestView[],
+): Promise<PortalRequestView[]> {
+  const { store, user } = c.var;
+  const erasures = requests.filter((request) => request.kind === "erasure");
+  const all = erasures.length > 0 ? await guidanceFor(store, user.app.id, "all") : [];
+  return requests.map((request) => ({
+    ...request,
+    guidance:
+      request.kind !== "erasure"
+        ? []
+        : all.filter(
+            (entry) => request.declaration === null || entry.declaration === request.declaration,
+          ),
+  }));
+}
+
 /** Everything under {@link USER_API}. */
 export function userRoutes(): Hono<CoreEnv> {
   const routes = new Hono<CoreEnv>();
@@ -187,7 +216,8 @@ export function userRoutes(): Hono<CoreEnv> {
     return c.json(response, response.status === "stored" ? 201 : 200);
   });
 
-  // An active withdrawal. It takes effect at once.
+  // An active withdrawal. It takes effect at once. The answer says what is left for the user to
+  // delete themselves.
   routes.post("/withdrawals", async (c) => {
     const input = parseInput(PortalWithdrawalSchema, await jsonBody(c), "withdrawal");
     const { user, store } = c.var;
@@ -196,7 +226,12 @@ export function userRoutes(): Hono<CoreEnv> {
     const context = portalContext(c);
     const event = await withdrawFromPortal(context, user, input.declarations);
     const { state } = await partyState(store, user.app, user.claims.sbj, context.now);
-    return c.json({ id: event.id, state }, 201);
+    const view: WithdrawalView = {
+      id: event.id,
+      state,
+      guidance: await guidanceFor(store, user.app.id, input.declarations),
+    };
+    return c.json(view, 201);
   });
 
   // The policy versions that are or were in force, newest first, and which one the party
@@ -262,7 +297,9 @@ export function userRoutes(): Hono<CoreEnv> {
     assertActsForSubject(user);
     const now = c.var.deps.now();
     const requests = await store.listRequests({ app: user.app.id, subject: user.claims.sbj });
-    return c.json({ requests: requests.map((request) => viewRequest(request, now)) });
+    return c.json({
+      requests: await withGuidance(c, await viewRequests(store, requests, now)),
+    });
   });
 
   routes.post("/requests", async (c) => {
@@ -296,7 +333,8 @@ export function userRoutes(): Hono<CoreEnv> {
     const context = portalContext(c);
     await spendWrite(c);
     const request = await fileRequest(context, user, input.kind, declaration);
-    return c.json({ request: viewRequest(request, context.now) }, 201);
+    const [view] = await withGuidance(c, [viewRequest(request, context.now)]);
+    return c.json({ request: view }, 201);
   });
 
   routes.get("/requests/:id", async (c) => {
@@ -314,7 +352,8 @@ export function userRoutes(): Hono<CoreEnv> {
       request,
       user.app,
     );
-    return c.json({ request: view });
+    const [withIt] = await withGuidance(c, [view]);
+    return c.json({ request: withIt });
   });
 
   // The party's own records. No authority scope is about reading them, so the rule is the one

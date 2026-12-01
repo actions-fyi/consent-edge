@@ -434,3 +434,73 @@ test("the policy of a site has one source: served or authored", async () => {
   expect(observed.body).toMatchObject({ code: "policy_source_mismatch", source: "authored" });
   expect(await versions("app-b")).toEqual([[1, "pending"]]);
 });
+
+test("zones and deletion rules are part of a version, and their changes have a tier", async () => {
+  const deletion =
+    'deletion: host *.analytics.example = user "Delete your profile there." https://privacy.analytics.example/delete';
+  const first = await inForce(
+    APP,
+    privacyMd(APP, { accountLines: ["zones: /portal/*"], analyticsLines: ["zones: /shop/*"] }),
+  );
+  const snapshot = (version: PolicyVersion, id: string) =>
+    version.declarations.find((entry) => entry.id === id);
+  expect(snapshot(first, "account")).toMatchObject({ zones: ["/portal/*"], deletion: [] });
+  expect(snapshot(first, "analytics")).toMatchObject({ zones: ["/shop/*"] });
+
+  // Wider zones of an optional declaration are breaking; of a required one additive. A deletion
+  // rule added is additive.
+  const widened = await observe(
+    APP,
+    privacyMd(APP, {
+      accountLines: ["zones: /portal/*, /account/*"],
+      analyticsLines: ["zones: /shop/*, /portal/*", deletion],
+    }),
+  );
+  expect(widened.body.version).toMatchObject({ number: 2, tier: "breaking" });
+  const detail = await callAdmin<Json>(`/apps/${APP}/policy/versions/2`);
+  const codes = (detail.body["comparison"].reasons as Json[])
+    .map((reason) => [reason["declaration"], reason["code"], reason["tier"]].join(" "))
+    .toSorted();
+  expect(codes).toEqual([
+    "account zone_widened additive",
+    "analytics deletion_changed additive",
+    "analytics zone_widened breaking",
+  ]);
+  // The reviewer reads the zones and the deletion rules of the version itself.
+  const reviewed = detail.body["version"] as PolicyVersion;
+  expect(snapshot(reviewed, "analytics")).toMatchObject({
+    zones: ["/portal/*", "/shop/*"],
+    deletion: [
+      {
+        kind: "host",
+        pattern: "*.analytics.example",
+        how: "user",
+        text: "Delete your profile there.",
+        link: "https://privacy.analytics.example/delete",
+      },
+    ],
+  });
+
+  // A zone a dependency does not cover, and a deletion rule for a host that is not declared,
+  // make the content invalid: no version is created.
+  for (const [lines, code] of [
+    [["depends-on: newsletter", "zones: /shop/*"], null],
+    [['deletion: host other.example = manual "Ask them."'], "deletion_host_not_declared"],
+  ] as const) {
+    const response = await observe(APP, privacyMd(APP, { analyticsLines: [...lines] }));
+    if (code === null) expect(response.body.status).toBe("created");
+    else {
+      expect(response.body.status).toBe("invalid");
+      expect(response.body.issues.map((issue) => issue.code)).toContain(code);
+    }
+  }
+  const narrower = await observe(
+    APP,
+    privacyMd(APP, {
+      newsletterLines: ["zones: /shop/*"],
+      analyticsLines: ["depends-on: newsletter"],
+    }),
+  );
+  expect(narrower.body.status).toBe("invalid");
+  expect(narrower.body.issues.map((issue) => issue.code)).toContain("dependency_zone");
+});

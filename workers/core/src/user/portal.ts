@@ -5,6 +5,7 @@
  */
 import {
   canConsent,
+  deletionGuidance,
   EventSchema,
   gpcRefused,
   gpcSignal,
@@ -21,6 +22,7 @@ import type {
   ConsentEvent,
   ConsentProof,
   ConsentState,
+  DeletionGuidance,
   Jurisdiction,
   StoredEvent,
 } from "@consentedge/schema";
@@ -133,6 +135,21 @@ export async function choicesView(
   return view;
 }
 
+/**
+ * What is left for the user to do after a withdrawal or an erasure request (protocol §12,
+ * "Deletion guidance"): the deletion rules of the method `user` of the declarations concerned,
+ * from the policy version in force. `scope` lists the declarations withdrawn; `"all"` stands
+ * for an erasure of everything. Empty when no version is in force.
+ */
+export async function guidanceFor(
+  store: Pick<Store, "policyInForce">,
+  app: string,
+  scope: readonly string[] | "all",
+): Promise<DeletionGuidance[]> {
+  const inForce = await store.policyInForce(app);
+  return inForce ? deletionGuidance(inForce.version.declarations, scope) : [];
+}
+
 function refused(code: string, detail: string): HttpProblem {
   return new HttpProblem("invalid_event", { detail, extensions: { code } });
 }
@@ -146,8 +163,8 @@ export interface PortalContext extends ConsentContext {
 
 /**
  * Records an explicit grant from the portal (protocol §7): one `consent` record of origin `core`
- * for the version in force that offers and grants exactly the declarations the party switched
- * on. A consent given here needs a proof like any other: the portal's page records it
+ * for the version in force that offers, presents and grants exactly the declarations the party
+ * switched on. A consent given here needs a proof like any other: the portal's page records it
  * (`surface: "portal"`, button `confirm`), and core signs the receipt itself.
  *
  * A declaration the Global Privacy Control signal refuses can be granted here: the record keeps
@@ -204,6 +221,8 @@ export async function grantFromPortal(
     policy: inForce.version.root,
     offered,
     granted: [...declarations].toSorted(),
+    // The portal presents what the party switches on, each with its box (protocol §7).
+    presented: [...declarations].toSorted(),
     proof: await hashProof(proof),
   });
   if (event.type !== "consent") throw new Error("Not a consent record");

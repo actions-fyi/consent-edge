@@ -2,11 +2,18 @@
   /**
    * The attributes of one declaration as a form (protocol §3): ID, revision, whether it needs
    * consent, the owner of the data, category, jurisdiction, dependencies, data items, recipients,
-   * and the cookie, storage, script and host patterns, with the text block people read. Every
+   * the cookie, storage, script and host patterns, the zones it is active in and how its data
+   * is deleted where the SDK cannot, with the text block people read. Every
    * change is written as a `PRIVACY.md` and read again by the schema package's parser, so the
    * issues shown are the parser's, with the line of the file they are on.
    */
-  import { BASE_CATEGORIES, DATA_OWNERS, OPERATIONS } from "@consentedge/schema";
+  import {
+    BASE_CATEGORIES,
+    DATA_OWNERS,
+    DELETION_METHODS,
+    HOLDING_TARGET_KINDS,
+    OPERATIONS,
+  } from "@consentedge/schema";
   import type { Policy } from "@consentedge/schema";
   import { label, t } from "../../shared/i18n/locale.svelte.ts";
   import {
@@ -68,6 +75,7 @@
     ["hosts", "hosts", "*.analytics.example.com"],
     ["recipients", "recipients", "example-analytics"],
     ["jurisdiction", "jurisdiction", "EU, US-CA"],
+    ["zones", "zones", "/portal/*, /shop/*"],
     ["dependsOn", "depends-on", ""],
   ] as const;
 
@@ -243,6 +251,86 @@
         class="button small"
         onclick={() => draft.data.push({ item: "", operations: [] })}
         >{t("editor.data.add")}</button
+      >
+    </p>
+  </fieldset>
+
+  <fieldset class="stack">
+    <legend>{t("editor.field.deletion")}</legend>
+    <p class="small muted">{t("editor.field.deletion_hint")}</p>
+    {#each draft.deletion as row, index (index)}
+      <div class="form-grid" data-testid="deletion-row">
+        <div class="field">
+          <label for={`decl-deletion-kind-${index}`}>{t("editor.deletion.kind")}</label>
+          <select id={`decl-deletion-kind-${index}`} bind:value={row.kind}>
+            {#each HOLDING_TARGET_KINDS as kind (kind)}
+              <option value={kind}>{label("deletion.kind", kind)}</option>
+            {/each}
+          </select>
+        </div>
+        <div class="field">
+          <label for={`decl-deletion-pattern-${index}`}>{t("editor.deletion.pattern")}</label>
+          <input
+            id={`decl-deletion-pattern-${index}`}
+            class="mono"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder={row.kind === "host" ? "*.analytics.example.com" : "legacy-*"}
+            aria-invalid={show && bad.has("deletion")}
+            bind:value={row.pattern}
+          />
+        </div>
+        <div class="field">
+          <label for={`decl-deletion-how-${index}`}>{t("editor.deletion.how")}</label>
+          <select id={`decl-deletion-how-${index}`} bind:value={row.how}>
+            {#each DELETION_METHODS as how (how)}
+              <option value={how}>{label("deletion.how", how)}</option>
+            {/each}
+          </select>
+        </div>
+        <div class="field">
+          <label for={`decl-deletion-text-${index}`}
+            >{row.how === "user" ? t("editor.deletion.guidance") : t("editor.deletion.instructions")}</label
+          >
+          <input
+            id={`decl-deletion-text-${index}`}
+            type="text"
+            autocomplete="off"
+            aria-invalid={show && bad.has("deletion")}
+            bind:value={row.text}
+          />
+        </div>
+        {#if row.how === "user"}
+          <div class="field">
+            <label for={`decl-deletion-link-${index}`}>{t("editor.deletion.link")}</label>
+            <input
+              id={`decl-deletion-link-${index}`}
+              type="url"
+              autocomplete="off"
+              placeholder="https://"
+              aria-invalid={show && bad.has("deletion")}
+              bind:value={row.link}
+            />
+          </div>
+        {/if}
+        <div class="field-action">
+          <button
+            type="button"
+            class="button small quiet"
+            aria-label={t("editor.deletion.remove", { target: row.pattern || String(index + 1) })}
+            onclick={() => draft.deletion.splice(index, 1)}>{t("action.remove")}</button
+          >
+        </div>
+      </div>
+    {/each}
+    <p>
+      <button
+        type="button"
+        class="button small"
+        onclick={() =>
+          draft.deletion.push({ kind: "host", pattern: "", how: "manual", text: "", link: "" })}
+        >{t("editor.deletion.add")}</button
       >
     </p>
   </fieldset>

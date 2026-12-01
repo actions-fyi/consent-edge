@@ -17,6 +17,9 @@ import type {
   AddedCategory,
   DataOwner,
   Declaration,
+  DeletionMethod,
+  DeletionRule,
+  HoldingTargetKind,
   Operation,
   Policy,
   PolicyComparison,
@@ -28,6 +31,19 @@ import type {
 export interface DataRow {
   item: string;
   operations: Operation[];
+}
+
+/**
+ * One deletion rule of a declaration as the form holds it (protocol §3, "Deletion"): for the
+ * hosts or stores the pattern matches, who deletes and what they are told.
+ */
+export interface DeletionRow {
+  kind: HoldingTargetKind;
+  pattern: string;
+  how: DeletionMethod;
+  text: string;
+  /** Where the user can do it. Only a rule for the user has a link; empty for none. */
+  link: string;
 }
 
 /** A declaration as the form holds it: lists as comma-separated text, numbers as typed. */
@@ -46,6 +62,9 @@ export interface DeclarationDraft {
   retention: string;
   cookies: string;
   storage: string;
+  /** The paths on which the declaration is active. Empty: the whole site. */
+  zones: string;
+  deletion: DeletionRow[];
   text: string;
 }
 
@@ -58,6 +77,7 @@ export const LIST_FIELDS = [
   "scripts",
   "cookies",
   "storage",
+  "zones",
 ] as const;
 
 /** The form of a declaration that does not exist yet: optional, about a person. */
@@ -77,6 +97,8 @@ export function emptyDraft(): DeclarationDraft {
     retention: "",
     cookies: "",
     storage: "",
+    zones: "",
+    deletion: [],
     text: "",
   };
 }
@@ -101,6 +123,14 @@ export function draftOf(declaration: Declaration): DeclarationDraft {
     retention: declaration.retention ?? "",
     cookies: declaration.cookies.join(", "),
     storage: declaration.storage.join(", "),
+    zones: declaration.zones.join(", "),
+    deletion: declaration.deletion.map((rule) => ({
+      kind: rule.kind,
+      pattern: rule.pattern,
+      how: rule.how,
+      text: rule.text,
+      link: rule.how === "user" ? (rule.link ?? "") : "",
+    })),
     text: declaration.text,
   };
 }
@@ -111,6 +141,26 @@ export function entries(text: string): string[] {
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry !== "");
+}
+
+/** A form row that was added and never filled in. */
+function isBlank(row: DeletionRow): boolean {
+  return row.pattern.trim() === "" && row.text.trim() === "" && row.link.trim() === "";
+}
+
+/**
+ * The deletion rule a row stands for, unchecked. A link on a rule for the privacy contact is
+ * written too, so that the parser names it instead of the form dropping it.
+ */
+function ruleOf(row: DeletionRow): DeletionRule {
+  const link = row.link.trim();
+  return {
+    kind: row.kind,
+    pattern: row.pattern.trim(),
+    how: row.how,
+    text: row.text.trim(),
+    ...(link === "" ? {} : { link }),
+  } as DeletionRule;
 }
 
 /**
@@ -141,6 +191,8 @@ export function declarationOf(draft: DeclarationDraft): Declaration {
     ...(draft.retention.trim() === "" ? {} : { retention: draft.retention.trim() }),
     cookies: entries(draft.cookies),
     storage: entries(draft.storage),
+    zones: entries(draft.zones),
+    deletion: draft.deletion.filter((row) => !isBlank(row)).map(ruleOf),
     text: draft.text,
   };
 }

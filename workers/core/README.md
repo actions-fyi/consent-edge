@@ -1,8 +1,8 @@
 # @consentedge/core
 
 The core Worker: it holds the policy versions, the event log with the proofs of consent beside
-it, the digests, the middleware's reports and the data-subject requests of a deployment, and
-answers the protocol's API. Hono for routing, Drizzle on D1 for storage, Valibot for validation.
+it, the digests, the middleware's reports, the data-subject requests and the deletion tasks of
+a deployment, and answers the protocol's API. Hono for routing, Drizzle on D1 for storage, Valibot for validation.
 Every protocol type, route, hash and digest comes from `@consentedge/schema`.
 
 An app owns its policy: a `PRIVACY.md` it serves. The middleware in front of the app reports
@@ -13,9 +13,11 @@ SDK has its policy written through the admin API, in the same format.
 Built: storage and runtime migration; authentication of app servers, middlewares, administrators
 and users; policy versions with their lifecycle; consents with receipt and proof verification;
 consent state; identity merge; findings, drift and Content-Security-Policy reports; event intake
-and sync; the admin API and the user API (JSON); data-subject requests; webhook delivery and
-notifications through the queue; a verified copy of old log entries in R2; plugin registration;
-the deploy step. The two dashboards in `dashboard/` are described in `dashboard/README.md`. See
+and sync; the admin API and the user API (JSON); data-subject requests; deletion tasks, and
+erasure that completes only when they are done; the two periods of a site (validity and
+ask-again lead); webhook delivery and notifications through the queue; a consumer of core's
+own dead-letter queue, with retry from the scheduled run; waiting reports of the middleware
+and the apps; a verified copy of old log entries in R2; plugin registration; the deploy step. The two dashboards in `dashboard/` are described in `dashboard/README.md`. See
 "Limits" at the end for what is missing.
 
 How core fits into the system is in [ARCHITECTURE.md](../../ARCHITECTURE.md); what it speaks is in
@@ -44,15 +46,15 @@ pnpm --filter @consentedge/core run deploy   # needs CONSENTEDGE_D1_DATABASE_ID;
 | `src/env.ts`, `src/config.ts`   | `CoreEnv` (bindings and per-request variables), `Deps` (injectable `fetch`, `send`, clock), `CoreConfig`                 |
 | `src/http/`                     | Protocol header, problem documents, error handlers, input parsing, `context()` and `withStore()`                         |
 | `src/auth/`                     | `requireCaller("app" \| "gate")`, `requireAdmin()`, `requireUser()`; OIDC verification; key-set cache; core's key        |
-| `src/routes/`                   | One module per group of endpoints: `events`, `sync`, `policy`, `consents`, `reports`, `admin`, `user`, `dashboards`      |
+| `src/routes/`                   | One module per group of endpoints: `events`, `sync`, `policy`, `consents`, `reports`, `deletion`, `admin`, `user`, …     |
 | `src/policy/`                   | `observe.ts` (new content, numbering, comparison), `lifecycle.ts` (approve, reject, in force), `serve.ts`, `settings.ts` |
 | `src/consents/`                 | `record.ts` (checks, receipt and proof, storing), `state.ts` (consent state), `merge.ts` (identity merge)                |
 | `src/reports/`                  | Intake of findings, drift and Content-Security-Policy reports, with deduplication                                        |
 | `src/events/`                   | `intake.ts` (`POST /v1/events`), `plan.ts` (planning an append), `core-events.ts` (events core records itself)           |
 | `src/user/`                     | The privacy portal's logic (`portal.ts`) and the shapes its API answers (`types.ts`)                                     |
 | `src/admin/`                    | The admin API by topic, and the shapes it answers (`types.ts`)                                                           |
-| `src/requests/`                 | Data-subject requests: filing, hand-over, status, deadline                                                               |
-| `src/webhooks/`, `src/queue.ts` | Queue messages, signed calls to apps, webhook delivery, the consumer                                                     |
+| `src/requests/`                 | Data-subject requests: filing, hand-over, status, deadline; `tasks.ts` (deletion tasks); when an erasure is complete     |
+| `src/webhooks/`, `src/queue.ts` | Queue messages, signed calls to apps, webhook delivery, the consumer of the queue and of its dead letters, the retry     |
 | `src/plugins/`                  | The registry of the build, the built-in plugins (`sdm`, `core.notify-webhook`), notification dispatch                    |
 | `src/log/`, `src/archive/`      | The hash chain, signed checkpoints, the archive in R2                                                                    |
 | `src/store/`                    | The only place that may use Drizzle or the D1 binding: schema, `Store` interface, D1 adapters, runtime migration         |
@@ -81,6 +83,10 @@ Every endpoint of `ROUTES` (protocol §11) is implemented. Request bodies are st
 | `POST /v1/apps/:app/merges`                               | middleware             | `routes/consents.ts`   |
 | `POST /v1/apps/:app/findings`, `…/drift`, `…/csp-reports` | middleware             | `routes/reports.ts`    |
 | `POST /v1/requests/:id/status`                            | app server             | `routes/reports.ts`    |
+| `POST /v1/apps/:app/deletion-tasks`                       | app server             | `routes/deletion.ts`   |
+| `GET /v1/apps/:app/deletion-tasks`                        | app server, admin      | `routes/deletion.ts`   |
+| `POST /v1/apps/:app/deletion-tasks/:id/done`              | the privacy contact    | `routes/deletion.ts`   |
+| `POST /v1/apps/:app/waiting`                              | middleware, app server | `routes/deletion.ts`   |
 | `GET /.well-known/jwks.json`                              | anyone                 | `routes/well-known.ts` |
 | `/admin/api/*`                                            | administrator          | `routes/admin.ts`      |
 | `/user/api/*`                                             | a user with a session  | `routes/user.ts`       |
@@ -107,9 +113,10 @@ Asymmetric throughout (protocol §10). There are no shared secrets.
 - Key sets are cached in the isolate and in KV. When a token names a key the cached set lacks,
   the set is loaded once more: the app, or the middleware, may have rotated its key.
 - **Administrator.** A Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`) or an OIDC ID token as
-  bearer token, verified against the configured issuer (`requireAdmin`). The four protocol
-  routes for administrators use the same check as `/admin/api`, so with `ADMIN_HOSTNAME` set they
-  too answer on that hostname only.
+  bearer token, verified against the configured issuer (`requireAdmin`). The protocol routes
+  for administrators use the same check as `/admin/api`, so with `ADMIN_HOSTNAME` set they too
+  answer on that hostname only. `GET /v1/apps/:app/deletion-tasks` is read by the app and by an
+  administrator: the `typ` of the bearer token says which check applies.
 - **Privacy contact.** The administrator whose identity the deployment names as privacy contact
   (`PUT /admin/api/setup`), or the one an app names for itself. Only they approve and reject
   versions of that app (403 `not_privacy_contact`). A contact is an email address, or
@@ -206,8 +213,11 @@ that names a variable without a deployment value is not saved (`missing_variable
 The answer is `{ id, status, state }`. The app is poked.
 
 **State.** `GET …/subjects/:subject/consent` answers `computeConsentState` over the party's
-events and the version in force, with the site's validity (`apps.validity`, default `P1Y`). A
-grant older than the validity reads `expired`. The skew window of grant state is the protocol's
+events and the version in force, with the site's two periods (`expiryOf`: `apps.validity`,
+default `P1Y`, and `apps.ask_again_lead`, default `P90D`). A grant older than the validity reads
+`expired`. A grant within the lead of its expiry reads `granted` with `askAgain: true`: it
+still counts, and the middleware asks again. The state also lists what the party was
+`presented` with for the version in force, required declarations of a zone included. The skew window of grant state is the protocol's
 default (0), so core, the middleware and the app compute the same state from the same records.
 `SKEW_WINDOW_SECONDS` only bounds how far ahead a record may be dated.
 
@@ -221,10 +231,13 @@ not stored again, so its proof does not come back. The events stay in the hash-c
 
 **Identity merge.** `POST …/merges` takes `{ anonymous, account, occurredAt, answer? }`
 (`mergeIdentities`). A pair merged before answers `merged` again with the stored records.
-Without conflicts core records one `merged` event (`mergeRecord`). With conflicts and no answer
+Without conflicts core records one `merged` event (`mergeRecord`). It carries the visitor's
+grants and the visitor's answer (`answered`): the policy version it answered last with its root
+hash, what was presented for it, and what the account takes over as declined. The account then
+counts as having answered that version. With conflicts and no answer
 it records nothing and lists them. With an answer, the answer must be a consent of the account
-for the version in force that offers exactly the conflicting declarations, not dated before the
-merge, with a receipt and a proof that verify; core then records the merge and the answer.
+for the version in force that offers and presents exactly the conflicting declarations, not
+dated before the merge, with a receipt and a proof that verify; core then records the merge and the answer.
 `409` (`no_policy_in_force`) while no version is in force.
 
 ## Reports from the middleware
@@ -274,7 +287,10 @@ Under `/admin/api`. Every route requires an administrator, answers JSON and is s
 | `GET /export`                                     | `?subject=&app=`. A party's records as a download: consent state, events, the IDs of the consents with a stored proof, requests                    |
 | `GET /apps/:app/consents/:id`                     | `ProofInspection`: the stored proof verified again, the receipt check, the decoded trace, button text and boundaries, landing point, proof of read |
 | `GET /requests`, `GET /requests/:id`              | `?app=&subject=&status=&open=1&overdue=1&limit=`                                                                                                   |
-| `POST /requests/:id/retry`, `…/complete`          | Hands a request over again; completes one by hand                                                                                                  |
+| `POST /requests/:id/retry`, `…/complete`          | Hands a request over again; completes one by hand. An erasure with open deletion tasks stays in progress                                           |
+| `GET /deletion-tasks`                             | `?app=&status=&subject=&request=&cursor=`. `AdminDeletionTasks`: the tasks oldest first, each with `doneBy` and `mayDecide`, `next`, and `counts`  |
+| `POST /apps/:app/deletion-tasks/:id/done`         | `{}`. Marks a task done. The privacy contact only. Same as the protocol route                                                                      |
+| `GET /waiting`                                    | `WaitingStatus`: how many messages core holds for retry and since when, and the latest report of each middleware and app                           |
 | `GET /log/verify`                                 | `?after=&limit=&archive=deep`. `LogStatus`: the chain, the head, the archive, the checkpoint                                                       |
 | `GET /ropa`                                       | `?app=`. The record of processing: one activity per declaration of the versions in force                                                           |
 | `GET /plugins`, `PUT /plugins/:id/config`         | The plugins of the build with the JSON Schema of their configuration; sets a configuration                                                         |
@@ -282,19 +298,23 @@ Under `/admin/api`. Every route requires an administrator, answers JSON and is s
 
 **A site** (`PUT /apps/:app`, `AppSchema` in `src/admin/apps.ts`):
 
-| Member           | Meaning                                                                                            | Default       |
-| ---------------- | -------------------------------------------------------------------------------------------------- | ------------- |
-| `jwksUrl`        | Where the app publishes its keys. Required                                                         |               |
-| `baseUrl`        | Base URL of the endpoints the app implements                                                       | none          |
-| `gateOrigin`     | The origin of the site the middleware stands on: an `https:` origin without a path                 | none          |
-| `validity`       | How long a consent lasts: an ISO 8601 duration of at least a day                                   | `P1Y`         |
-| `cspMode`        | `report-only` or `enforce`. The middleware reads it from `GET /v1/apps/{app}/settings`             | `report-only` |
-| `regionRules`    | IDs of the regional rules chosen for the site; `null` for all that consentedge ships               | `null`        |
-| `variables`      | Template variable values of this app; they override the deployment's when an approval is prefilled | `{}`          |
-| `privacyContact` | The contact who decides on this app's versions                                                     | deployment's  |
+| Member           | Meaning                                                                                                    | Default       |
+| ---------------- | ---------------------------------------------------------------------------------------------------------- | ------------- |
+| `jwksUrl`        | Where the app publishes its keys. Required                                                                 |               |
+| `baseUrl`        | Base URL of the endpoints the app implements                                                               | none          |
+| `gateOrigin`     | The origin of the site the middleware stands on: an `https:` origin without a path                         | none          |
+| `validity`       | How long a consent lasts: an ISO 8601 duration of at least a day (`MIN_VALIDITY_SECONDS`). The hard expiry | `P1Y`         |
+| `askAgainLead`   | How long before the expiry the party is asked again: an ISO 8601 duration shorter than `validity`          | `P90D`        |
+| `cspMode`        | `report-only` or `enforce`. The middleware reads it from `GET /v1/apps/{app}/settings`                     | `report-only` |
+| `regionRules`    | IDs of the regional rules chosen for the site; `null` for all that consentedge ships                       | `null`        |
+| `variables`      | Template variable values of this app; they override the deployment's when an approval is prefilled         | `{}`          |
+| `privacyContact` | The contact who decides on this app's versions                                                             | deployment's  |
 
-`validity`, `cspMode` and `regionRules` are served to the site's middleware, with the
-deployment's rights sections, on `GET /v1/apps/{app}/settings` (protocol §11, "Site settings").
+`validity`, `askAgainLead`, `cspMode` and `regionRules` are served to the site's middleware,
+with the deployment's rights sections, on `GET /v1/apps/{app}/settings` (protocol §11, "Site
+settings"). A lead that is not shorter than the validity is refused (400, `invalid_periods`). A
+site that names no lead gets `P90D`, or `PT0S` (asked again only after the expiry) when its
+validity is not longer than that.
 The middleware has no variables for them, so the form is the one place they are set.
 
 A `PUT` replaces the whole record: members left out go back to their defaults. Once a privacy
@@ -324,10 +344,10 @@ Under `/user/api`: what the privacy portal talks to. Shapes are in `src/user/typ
 | `GET /session`                                         | The session's claims                                                                                                                                     |
 | `GET /choices`                                         | `ChoicesView`: the party's consent state, and the declarations that apply here grouped by category, each with the Markdown of its block and its `choice` |
 | `POST /consents`                                       | `{ declarations, proof }`: an explicit grant. `201` with `{ id, status, state }`                                                                         |
-| `POST /withdrawals`                                    | `{ declarations }`: an active withdrawal. `201` with `{ id, state }`                                                                                     |
+| `POST /withdrawals`                                    | `{ declarations }`: an active withdrawal. `201` with `{ id, state, guidance }`                                                                           |
 | `GET /versions`                                        | `VersionsView`: the versions that are or were in force, and the one the party answered last                                                              |
 | `GET /versions/:number`                                | `VersionView`: one of them as served to this visitor, Markdown and structured view                                                                       |
-| `GET /requests`, `POST /requests`, `GET /requests/:id` | Export and erasure requests. `{ kind, declaration? }`; a `declaration` only for an erasure                                                               |
+| `GET /requests`, `POST /requests`, `GET /requests/:id` | Export and erasure requests. `{ kind, declaration? }`; a `declaration` only for an erasure. Each answers `tasks` and `guidance`                          |
 | `GET /records`                                         | The party's own events                                                                                                                                   |
 
 - **Where the visitor is.** The jurisdiction comes from Cloudflare's location data
@@ -345,6 +365,13 @@ Under `/user/api`: what the privacy portal talks to. Shapes are in `src/user/typ
   against the signal.
 - **A withdrawal takes effect at once**: the state core answers changes with the record, and
   the app is poked. A declaration the policy has dropped can still be withdrawn.
+- **What is presented.** A consent of the portal presents exactly what it offers
+  (`presented`). The choices view lists each declaration's `zones`; the portal asks for the
+  site as a whole, so a declaration with zones can be granted here.
+- **Deletion guidance** (protocol §12). After a withdrawal, and with every erasure request,
+  the answer carries `guidance`: the deletion rules of the method `user` of the declarations
+  concerned, from the version in force (`deletionGuidance`). A request also carries `tasks`
+  (`{ total, open }`): the manual deletion steps it waits for.
 - **Who may.** Granting and withdrawing need `consent.manage`, and a person acts for themselves
   only. A representative acts for an organisation, on the organisation's declarations. Other
   members read the organisation's choices (`mayConsent: false`). Requests need `data.request`.
@@ -386,11 +413,13 @@ front end.
      `GET /requests/{id}` to the app.
    - **Report.** The app calls `POST /v1/requests/:id/status` (`:id` is core's request ID) with
      its app token and the document it would answer a poll with:
-     `{ id, kind, status, completedAt?, download? }` (`ROUTES.requestStatus`,
-     `RequestStatusReportSchema`). Core keeps the report's `id` as the ID under which the app
+     `{ id, kind, status, completedAt?, download?, tasks? }` (`ROUTES.requestStatus`,
+     `RequestStatusReportSchema`). The answer says how many deletion tasks are open
+     (`openTasks`). Core keeps the report's `id` as the ID under which the app
      tracks the request if the hand-over has not stored one, so that it can still ask the app
      for the download link. The SDK reports every finished request this way.
 4. `completed` records `request_completed` (origin `core`, no actor) and is final. For an
+   erasure, `completed` says only that the app's part is done: see "Deletion tasks". For an
    erasure without `declaration` core then deletes the party's proofs of consent. `failed` shows
    in the admin API, where the request can be handed over again. `completedAt` from the app is
    used only if it lies between the request's creation and now.
@@ -399,10 +428,35 @@ A request is `overdue` while it is not completed and its deadline has passed. An
 base URL leaves its requests `pending`; the deployer fulfils them and calls
 `POST /admin/api/requests/:id/complete`.
 
+## Deletion tasks
+
+`src/requests/tasks.ts`, `src/routes/deletion.ts`. Protocol §7, "Holdings and deletion".
+
+1. The app sends the manual steps a withdrawal or an erasure leaves:
+   `POST /v1/apps/:app/deletion-tasks` with `{ tasks }`. Core computes each ID
+   (`deletionTaskId`), stores the task as `open` in `deletion_tasks`, and answers `stored`,
+   `duplicate` or `rejected` per task (`foreign_app`, `unknown_request`). New tasks are
+   announced to the notifiers (`deletion_tasks.created`, with their number and no party).
+2. The privacy contact reads them in the admin dashboard (`GET /admin/api/deletion-tasks`)
+   and marks each done (`POST …/deletion-tasks/:id/done`). Only the contact of the task's app
+   may; core keeps who did it and when.
+3. The first time a task is marked done core enqueues the webhook `deletion_task.done`, and
+   the app drops the holding. The app can also read `GET …/deletion-tasks?status=done`.
+4. **An erasure is complete only when its tasks are done.** Core keeps what the app last
+   reported (`requests.reported_status`) and how many tasks it said it made
+   (`requests.expected_tasks`). `settleErasure` asks `erasureProgress` whenever one of the
+   three may have changed (a report, tasks that arrived, a task marked done) and records
+   `request_completed` only then. Until then the request is `in_progress`, and the app is not
+   polled again. An erasure without tasks completes with the app's report, as before.
+
+A task names a party, a declaration, a target and a reference to find the data. It never holds
+the data. The `instructions` are the text of the policy's deletion rule.
+
 ## Webhooks and the queue
 
 Nothing in a request handler calls an app. Handlers enqueue; `handleQueue` (`src/queue.ts`)
-delivers. Four kinds of message: a webhook (`sync.poke`, `policy.in_force`, `request.created`),
+delivers. Four kinds of message: a webhook (`sync.poke`, `policy.in_force`, `request.created`,
+`deletion_task.done`),
 a poke for the middleware (`gate.poke`: the `sync.poke` body as a signed `POST` to
 `<gateOrigin>/.well-known/consentedge/poke`), the hand-over of a request, and a notification for
 the notifier plugins (`notify`). A webhook is a `POST` to `<baseUrl>/webhooks` with the envelope
@@ -412,8 +466,21 @@ the app); the app verifies it against `/.well-known/jwks.json`.
 
 Each message is settled on its own. Delivered, or nobody to deliver to (app removed, no base URL,
 unreadable message): acknowledged. Otherwise retried after 30 seconds, doubling up to an hour;
-after `max_retries` (8) the platform moves it to the dead-letter queue `consentedge-webhooks-dlq`,
-which has no consumer. A lost webhook loses nothing but time: apps also sync on a schedule.
+after `max_retries` (8) the platform moves it to the dead-letter queue `consentedge-webhooks-dlq`.
+
+**Nothing is lost in the dead-letter queue** (protocol §11, "Waiting records"). Core consumes it
+too (`wrangler.jsonc` has a second consumer; `isDeadLetterQueue` tells the queues apart by the
+`-dlq` suffix the deploy step gives). `holdDeadLetters` writes each message to
+`waiting_messages`, by the ID of the queue message, and acknowledges it once it is written.
+`retryWaiting`, in the scheduled run, offers up to 50 due messages again through the same
+delivery code. A message that is delivered, or has nobody to go to, is forgotten; another one
+waits longer before its next try (30 seconds, doubling up to an hour). `GET /admin/api/waiting`
+counts them and names since when the oldest waits.
+
+**Waiting reports.** `POST /v1/apps/:app/waiting` takes `{ waiting, since, reportedAt }` from a
+middleware or an app: how many records it holds for retry. Core keeps the latest report per app
+and source (`waiting_reports`); a report counted before the one it holds changes nothing. The
+admin dashboard shows them beside core's own count.
 
 The signature's issuer is core's origin. A request knows it; the scheduled run does not. Set
 `CORE_ORIGIN`, or the webhooks of versions that come into force on a schedule wait in the queue
@@ -425,7 +492,8 @@ and status polls are skipped. A notification is not signed and needs no origin. 
 policy versions whose date has come into force, and announce versions whose announcement failed
 earlier; poll the apps about requests in progress (50 per run) and hand over again the requests
 that never reached their app; archive; sign a checkpoint of the log head; forget expired token
-IDs and write budgets.
+IDs and write budgets; remove old reports; offer the waiting messages again
+(`ScheduledReport.waiting`).
 
 ## Log checkpoints
 
@@ -507,12 +575,12 @@ the admin sign-in variables.
 
 `src/store/schema.ts` defines the tables; `src/store/store.ts` the `Store` interface, split into
 `AppStore`, `PolicyStore`, `ProofStore`, `ReportStore`, `EventStore`, `SettingsStore`,
-`RequestStore`, `TokenStore` and `ArchiveStore`. The rest of core, tests included, seeds and
+`RequestStore`, `DeletionTaskStore`, `WaitingStore`, `TokenStore` and `ArchiveStore`. The rest of core, tests included, seeds and
 reads through it.
 
 | Table              | Content                                                                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `apps`             | Slug, JWKS URL, endpoint base URL, middleware origin, validity, CSP mode, regional rules, variables, privacy contact                 |
+| `apps`             | Slug, JWKS URL, endpoint base URL, middleware origin, validity, ask-again lead, CSP mode, regional rules, variables, privacy contact |
 | `policies`         | Every policy content per app: number, root, source, the `PRIVACY.md`, snapshots, approved values, state, tier, comparison, the times |
 | `events`           | The log: position, event ID, app, the event as canonical JSON, previous and own entry hash                                           |
 | `consent_proofs`   | The proof of consent and the receipt of a consent record, by app and event ID, with the subject                                      |
@@ -521,7 +589,10 @@ reads through it.
 | `csp_violations`   | One row per Content-Security-Policy violation: directive, host, path, keyword, page, enforced, count, first and last time            |
 | `digests`          | Subject digest per app and bucket                                                                                                    |
 | `digest_buckets`   | Bucket digest per app                                                                                                                |
-| `requests`         | Data-subject requests with deadline, status, declaration, the app's ID and the two event IDs                                         |
+| `requests`         | Data-subject requests with deadline, status, declaration, the app's ID, the two event IDs, the app's last report and its task count  |
+| `deletion_tasks`   | Deletion tasks by their hash: app, subject, declaration, request, the task as sent, `open` or `done`, when and by whom it was done   |
+| `waiting_messages` | Queue messages taken from the dead-letter queue: the message, since when it waits, attempts, when it is tried next                   |
+| `waiting_reports`  | The latest waiting report per app and source (`gate` or `app`): count, since when, when it was counted                               |
 | `settings`         | Deployment settings as key and JSON value: `privacy_contact`, `variables`, `rights_sections`, `plugin_config`                        |
 | `seen_tokens`      | IDs of identity tokens already used, until they expire                                                                               |
 | `write_budgets`    | Events recorded per subject and hour through the user API                                                                            |
@@ -600,6 +671,7 @@ ask whether a table or column was renamed; generate the additions first, then th
 | `ADMIN_JWT_ISSUER`, `ADMIN_JWT_AUDIENCE`, `ADMIN_JWKS_URL` | variables      | The admin sign-in. All three, or the admin API is closed. For Access: `https://<team>.cloudflareaccess.com`, the application's AUD tag, `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` |
 | `ADMIN_HOSTNAME`                                           | variable       | If set, the admin API answers on this hostname only                                                                                                                                                |
 | `ARCHIVE_AFTER_DAYS`                                       | variable       | Age from which log entries are copied to R2. Empty or 0: off                                                                                                                                       |
+| `MIN_VALIDITY_SECONDS`                                     | variable       | The shortest validity an administrator may set for a site, in seconds. Default 86400, a day. The end-to-end tests of the example app lower it                                                      |
 | `DB`                                                       | D1             | The store                                                                                                                                                                                          |
 | `MIGRATION_LOCK`                                           | Durable Object | Serialises schema migration                                                                                                                                                                        |
 | `CACHE`                                                    | KV             | Caches only (key sets, plugin caches)                                                                                                                                                              |
@@ -634,14 +706,16 @@ and the middleware's receipt (`consentOf`), and the short path to a policy in fo
 
 | File                                | What it covers                                                                                                                   |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `flow.test.ts`                      | Policy observed, pending, approved, in force, consent with proof, state; withdrawal; expiry; new versions                        |
+| `flow.test.ts`                      | Policy observed, pending, approved, in force, consent with proof, state; withdrawal; expiry and asking again; zones; versions    |
 | `policy.test.ts`                    | Numbering, known and invalid content, who decides, variables, schedule, revision rules, authoring, isolation                     |
 | `consents.test.ts`                  | Proof and receipt failures, the record against its version, organisations, authentication failures, isolation, erasure of proofs |
-| `merge.test.ts`                     | Merge with and without conflicts, the answer flow, refusals                                                                      |
+| `merge.test.ts`                     | Merge with and without conflicts, the answered version and what stays declined, the answer flow, refusals                        |
 | `reports.test.ts`                   | Findings, drift and CSP reports: deduplication, decisions, strictness, isolation                                                 |
 | `events.test.ts`, `sync.test.ts`    | Event intake and its reasons; digests and the sync procedure                                                                     |
 | `user.test.ts`, `admin.test.ts`     | The two JSON APIs                                                                                                                |
 | `requests.test.ts`, `queue.test.ts` | Data-subject requests; webhooks, notifications and retries                                                                       |
+| `deletion.test.ts`                  | Deletion tasks: intake, listing and paging, who marks done, the webhook, erasure that waits for them, guidance in the portal     |
+| `waiting.test.ts`                   | The dead-letter consumer, retry from the scheduled run with real time between tries, waiting reports, the admin view             |
 | `store.test.ts`, `migrate.test.ts`  | The store layer and runtime migration                                                                                            |
 | `chain.test.ts`, `archive.test.ts`  | The hash chain, checkpoints, the archive                                                                                         |
 | `auth.test.ts`, `privacy.test.ts`   | App tokens and core's keys; nothing about a client is stored                                                                     |
@@ -710,6 +784,8 @@ content security policy or an error in the page.
 | `06-portal`        | Choices by category, granting with proof, withdrawing, keyboard, versions, GPC, read-only  |
 | `07-requests`      | Export and erasure requests in the portal and in the admin dashboard                       |
 | `08-admin-records` | Record search, export, the processing record, log verification                             |
+| `09-deletion`      | Zones and deletion rules in the policy views and the editor form; guidance in the portal;  |
+|                    | deletion tasks, marking done, an erasure that waits for them; the waiting counts           |
 
 `SCREENSHOT_DIR=<dir>` saves a screenshot of each main view. `E2E_CORE_PORT` and `E2E_STUB_PORT`
 move the two ports (default 8795 and 8796). Chromium must be installed for the Playwright
@@ -736,6 +812,15 @@ sees are also in PROTOCOL.md.
 | A CSP violation is decided against the declarations in force when it is received, and both it and its finding are kept | `reports/intake.ts`   |
 | Completing an erasure of everything deletes the party's proofs; an erasure of one declaration deletes none             | `requests/erasure.ts` |
 | The privacy contact can be set per app; the app's contact then decides instead of the deployment's                     | `policy/settings.ts`  |
+| A site without a named ask-again lead gets `P90D`, or `PT0S` when its validity is not longer than that                 | `admin/apps.ts`       |
+| No validity shorter than a day is taken, unless the deployment lowers the limit (`MIN_VALIDITY_SECONDS`)               | `admin/apps.ts`       |
+| Only the privacy contact of the task's app marks a deletion task done; every administrator reads the list              | `routes/deletion.ts`  |
+| Completing an erasure by hand counts as the app's report: open deletion tasks still hold it                            | `requests/service.ts` |
+| A status report without `tasks` keeps the number an earlier report named                                               | `requests/service.ts` |
+| A deletion task for an erasure that is already completed is stored and does not open it again                          | `requests/tasks.ts`   |
+| An erasure whose app reported completion is not polled again; it waits for its tasks only                              | `requests/service.ts` |
+| A waiting message is retried by direct delivery from the scheduled run, not put back on the queue                      | `queue.ts`            |
+| A dead letter is kept under the ID of its queue message; a message core cannot read is acknowledged, not kept          | `queue.ts`            |
 
 ## Limits
 
@@ -770,6 +855,15 @@ These are core's.
   is announced by the next scheduled run. A hand-over that was not enqueued leaves the request
   `pending`, visible in the admin API.
 - **Consent sync, detection, storage adapter and dashboard panel plugins are not called.**
-- **The dead-letter queue has no consumer and no view** in the admin API.
+- **A dead letter that cannot be written to the database** is retried by the queue up to 100
+  times and is lost after that, or when the queue's retention ends. The dead-letter queue has
+  no dead-letter queue of its own.
+- **Waiting messages are counted, not listed.** The admin API has no list of the single
+  messages and no way to drop one. A waiting message names the parties it is about until it is
+  delivered, also after an erasure.
+- **Deletion tasks stay.** A task keeps the party's ID and the reference after it is done; an
+  erasure of everything does not remove it. There is no way to reopen a task.
+- **The periods of a row written through the store alone are not checked.** The admin API
+  refuses a lead that is not shorter than the validity; `putApp` does not.
 - **Core keeps no list of administrators.** Access or the identity provider decides who is one.
 - **No rate limits** beyond the write budget of the user API.

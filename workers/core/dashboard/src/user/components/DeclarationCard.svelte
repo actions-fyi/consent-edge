@@ -8,9 +8,11 @@
   import Confirm from "../../shared/components/Confirm.svelte";
   import Markdown from "../../shared/components/Markdown.svelte";
   import Toggle from "../../shared/components/Toggle.svelte";
+  import type { DeletionGuidance } from "@consentedge/schema";
   import { date, t } from "../../shared/i18n/locale.svelte.ts";
   import type { ChoiceDeclaration } from "../api.ts";
   import { blockText, choiceState, switchView } from "../choice-view.ts";
+  import Guidance from "./Guidance.svelte";
 
   /** What a press that allows is made of: the pressed button, its text, and the block's text. */
   export interface Press {
@@ -31,6 +33,8 @@
     needs?: readonly string[];
     /** Something to tell the person about their last press. */
     note?: string | undefined;
+    /** What is left for the person to delete themselves after a withdrawal or an erasure. */
+    guidance?: readonly DeletionGuidance[];
     onallow: (press: Press) => Promise<void>;
     onwithdraw: () => Promise<void>;
     /** Files an erasure request for the data of this declaration alone. */
@@ -42,6 +46,7 @@
     since,
     needs = [],
     note,
+    guidance = [],
     onallow,
     onwithdraw,
     onerase,
@@ -80,6 +85,13 @@
     {:else}
       <p class="muted">{t("user.choice.no_text")}</p>
     {/if}
+    {#if declaration.zones.length > 0}
+      <p class="small muted" data-testid="choice-zones">
+        {declaration.optional ? t("user.choice.zones") : t("user.choice.zones_required")}
+        {#each declaration.zones as zone, index (zone)}{index > 0 ? ", " : " "}<code>{zone}</code
+          >{/each}
+      </p>
+    {/if}
   </div>
   <div class="choice-control stack tight">
     {#if view}
@@ -116,6 +128,7 @@
         </p>
       {/if}
       {#if note}<p class="small notice" role="status">{note}</p>{/if}
+      <Guidance {guidance} />
       {#if onerase}
         <div>
           <button type="button" class="button small quiet" onclick={() => (erasing = true)}

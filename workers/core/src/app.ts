@@ -14,6 +14,7 @@ import { protocol } from "./http/protocol.ts";
 import { ADMIN_API, adminRoutes } from "./routes/admin.ts";
 import { dashboardRoutes } from "./routes/dashboards.ts";
 import { consentRoutes } from "./routes/consents.ts";
+import { deletionRoutes } from "./routes/deletion.ts";
 import { eventRoutes } from "./routes/events.ts";
 import { policyRoutes } from "./routes/policy.ts";
 import { reportRoutes } from "./routes/reports.ts";
@@ -41,6 +42,7 @@ export function createApp(overrides: Partial<Deps> = {}): Hono<CoreEnv> {
   app.route("/", policyRoutes());
   app.route("/", consentRoutes());
   app.route("/", reportRoutes());
+  app.route("/", deletionRoutes());
 
   // The two dashboards' APIs: separate trees, each with its own authentication.
   app.route(ADMIN_API, adminRoutes());

@@ -118,6 +118,7 @@ test("what an event is about", () => {
         analytics: { revision: 2, block: hash("3") },
       },
       granted: ["newsletter"],
+      presented: ["analytics", "newsletter"],
       proof: hash("4"),
     }),
   ).toBe("v3 · −analytics · +newsletter");
@@ -142,6 +143,23 @@ test("what an event is about", () => {
       },
     }),
   ).toBe("device:abc · +newsletter");
+  // A merge that carries the visitor's answer: the version answered, and what stays declined.
+  expect(
+    eventDetail({
+      ...base,
+      ...person,
+      type: "merged",
+      from: "device:abc",
+      carried: {},
+      answered: {
+        version: 3,
+        policy: hash("1"),
+        at: "2026-11-28T12:00:00.000Z",
+        presented: ["analytics", "newsletter"],
+        declined: ["analytics"],
+      },
+    }),
+  ).toBe("device:abc · v3 · −analytics");
   expect(
     eventDetail({
       ...base,

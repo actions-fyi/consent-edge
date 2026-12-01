@@ -3,8 +3,9 @@
  * contact approves it, it comes into force, a visitor consents with a proof, and the state
  * follows every later record.
  */
-import { hashPolicy, parsePrivacyMd, verifyProof } from "@consentedge/schema";
+import { hashPolicy, parsePrivacyMd, SiteSettingsSchema, verifyProof } from "@consentedge/schema";
 import { beforeEach, expect, test } from "vitest";
+import * as v from "valibot";
 import {
   approve,
   at,
@@ -231,4 +232,143 @@ test("a breaking change of a declaration makes its grants outdated", async () =>
 
   const pending = await callAdmin<Json>(`/apps/${APP}/policy/versions/2`);
   expect(pending.body["comparison"].askAgain).toEqual(["newsletter"]);
+});
+
+test("a site has two periods: from the ask-again lead on a consent is due, and it counts until it expires", async () => {
+  const version = await inForce(APP);
+  const day = 86_400_000;
+  // The default: asked again 90 days before the twelve months are over.
+  await consent(APP, version, { subject: "device:early", occurredAt: at(-274 * day) });
+  await consent(APP, version, { subject: "device:due", occurredAt: at(-276 * day) });
+  await consent(APP, version, { subject: "device:gone", occurredAt: at(-366 * day) });
+  const early = (await stateOf(APP, "device:early")).grants["newsletter"];
+  expect(early).toMatchObject({ state: "granted" });
+  expect(early).not.toHaveProperty("askAgain");
+  // Due: the old consent keeps counting, and the state says that the party is to be asked.
+  expect((await stateOf(APP, "device:due")).grants["newsletter"]).toMatchObject({
+    state: "granted",
+    askAgain: true,
+  });
+  // The hard expiry: the consent stops counting.
+  const gone = (await stateOf(APP, "device:gone")).grants["newsletter"];
+  expect(gone).toMatchObject({ state: "expired" });
+  expect(gone).not.toHaveProperty("askAgain");
+
+  // Both periods are site settings, and the middleware and the app read them from core.
+  const saved = await callAdmin<Json>(`/apps/${APP}`, {
+    method: "PUT",
+    body: {
+      jwksUrl: `https://${APP}.test/.well-known/jwks.json`,
+      baseUrl: `https://${APP}.test`,
+      gateOrigin: `https://${APP}.test`,
+      validity: "P6M",
+      askAgainLead: "P30D",
+    },
+  });
+  expect(saved.body["app"]).toMatchObject({ validity: "P6M", askAgainLead: "P30D" });
+  for (const caller of [{ gate: APP }, { as: APP }] as const) {
+    const settings = await callJson<Json>(`/v1/apps/${APP}/settings`, caller);
+    expect(settings.status).toBe(200);
+    expect(v.parse(SiteSettingsSchema, settings.body)).toMatchObject({
+      validity: "P6M",
+      askAgainLead: "P30D",
+    });
+  }
+  // Core computes with the same two periods: 180 days, due from day 150 on.
+  await consent(APP, version, { subject: "device:d149", occurredAt: at(-149 * day) });
+  await consent(APP, version, { subject: "device:d151", occurredAt: at(-151 * day) });
+  await consent(APP, version, { subject: "device:d181", occurredAt: at(-181 * day) });
+  expect((await stateOf(APP, "device:d149")).grants["newsletter"]).not.toHaveProperty("askAgain");
+  expect((await stateOf(APP, "device:d151")).grants["newsletter"]).toMatchObject({
+    state: "granted",
+    askAgain: true,
+  });
+  expect((await stateOf(APP, "device:d181")).grants["newsletter"]?.state).toBe("expired");
+
+  // The answer is a new consent record of the same party: it starts a new validity.
+  await consent(APP, version, { subject: "device:d151", occurredAt: at(-1000) });
+  const renewed = (await stateOf(APP, "device:d151")).grants["newsletter"];
+  expect(renewed).toMatchObject({ state: "granted" });
+  expect(renewed).not.toHaveProperty("askAgain");
+});
+
+test("zones: a required declaration of a zone counts once it was presented, and the state says what was presented", async () => {
+  const version = await inForce(
+    APP,
+    privacyMd(APP, {
+      accountLines: ["zones: /portal/*"],
+      analyticsLines: ["zones: /shop/*, /portal/*"],
+    }),
+  );
+  // The version core serves carries the zones of each declaration.
+  const zonesOf = (id: string) => version.declarations.find((entry) => entry.id === id)?.zones;
+  expect(zonesOf("account")).toEqual(["/portal/*"]);
+  expect(zonesOf("analytics")).toEqual(["/portal/*", "/shop/*"]);
+  expect(zonesOf("newsletter")).toEqual([]);
+
+  // The first visit, outside the zones: the page presents what is active there.
+  const subject = "device:zoned";
+  await consent(APP, version, {
+    subject,
+    offered: ["newsletter"],
+    granted: ["newsletter"],
+    occurredAt: at(-3000),
+  });
+  expect((await stateOf(APP, subject)).presented).toEqual(["newsletter"]);
+
+  // Entering the zone: the page presents the required declaration without a box, and the
+  // optional one of the zone with one. The record states both as presented.
+  const entry = await consentOf(APP, version, {
+    subject,
+    offered: ["analytics"],
+    granted: [],
+    presented: ["account", "analytics"],
+    occurredAt: at(-2000),
+  });
+  expect((await sendConsent(APP, entry)).status).toBe(201);
+  const state = await stateOf(APP, subject);
+  expect(state.presented).toEqual(["account", "analytics", "newsletter"]);
+  expect(state.grants).toMatchObject({
+    newsletter: { state: "granted" },
+    analytics: { state: "declined" },
+  });
+
+  // A page that presents only required declarations offers nothing; the record is valid.
+  const onlyRequired = await consentOf(APP, version, {
+    subject: "device:portal-only",
+    offered: [],
+    granted: [],
+    presented: ["account"],
+  });
+  expect((await sendConsent(APP, onlyRequired)).status).toBe(201);
+  expect((await stateOf(APP, "device:portal-only")).presented).toEqual(["account"]);
+
+  // An optional declaration is never presented without its box, and what is presented is in
+  // the version.
+  for (const [presented, code] of [
+    [["newsletter", "analytics"], "presented_not_offered"],
+    [["newsletter", "ghost"], "unknown_declaration"],
+  ] as const) {
+    const refused = await sendConsent(
+      APP,
+      await consentOf(APP, version, {
+        subject: "device:other",
+        offered: ["newsletter"],
+        presented: [...presented],
+      }),
+    );
+    expect([refused.status, refused.body["code"]], code).toEqual([422, code]);
+  }
+
+  // A new version: nothing was presented for it yet.
+  const next = await inForce(
+    APP,
+    privacyMd(APP, {
+      intro: "Questions go to {{contact.name}}. Write to us.",
+      accountLines: ["zones: /portal/*"],
+      analyticsLines: ["zones: /shop/*, /portal/*"],
+    }),
+  );
+  const after = await stateOf(APP, subject);
+  expect([after.policyVersion, after.presented]).toEqual([next.number, []]);
 });

@@ -12,7 +12,7 @@
   import { daysOverdue, daysUntil, deadlineTone } from "../../shared/lib/deadline.ts";
   import { resource } from "../../shared/lib/resource.svelte.ts";
   import type { RequestView } from "../api.ts";
-  import { api } from "../app.svelte.ts";
+  import { api, router } from "../app.svelte.ts";
   import { requestTone } from "../tones.ts";
 
   let show = $state<"open" | "overdue" | "all">("open");
@@ -115,6 +115,17 @@
                   <span class={["badge", requestTone(request.status, request.overdue)]}
                     >{label("request.status", request.status)}</span
                   >
+                  {#if request.tasks.total > 0}
+                    <br /><a
+                      class="small"
+                      data-testid="request-tasks"
+                      href={router.href("/tasks")}
+                      >{t("requests.tasks", {
+                        open: request.tasks.open,
+                        total: request.tasks.total,
+                      })}</a
+                    >
+                  {/if}
                 </td>
                 <td class="nowrap">{date(request.createdAt)}</td>
                 <td class="nowrap">

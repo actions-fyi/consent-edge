@@ -2,8 +2,11 @@
  * The admin API: sites with their settings, what waits for the privacy contact, records and
  * their proofs, requests, the log, and the record of processing.
  */
+import { createExecutionContext } from "cloudflare:test";
+import { env as bindings } from "cloudflare:workers";
 import { REGION_RULES } from "@consentedge/schema";
 import { beforeEach, expect, test } from "vitest";
+import { createApp } from "../src/app.ts";
 import type { PolicyVersionDetail, ProofInspection, SetupStatus } from "../src/admin/types.ts";
 import {
   approve,
@@ -27,6 +30,7 @@ import {
   callAdmin,
   callUser,
   clearRecords,
+  ORIGIN,
   OTHER_ADMIN,
   PRIVACY_CONTACT,
   registerApp,
@@ -124,11 +128,13 @@ test("a site is registered with its middleware origin, validity, CSP mode, regio
   await setUp();
   const created = await callAdmin<Json>(`/apps/${APP}`, { method: "PUT", body: SITE });
   expect(created.status).toBe(201);
-  // A site starts in report-only mode, with a validity of twelve months and every regional rule.
+  // A site starts in report-only mode, with a validity of twelve months, an ask-again lead of
+  // 90 days and every regional rule.
   expect(created.body["app"]).toMatchObject({
     id: APP,
     ...SITE,
     validity: "P1Y",
+    askAgainLead: "P90D",
     cspMode: "report-only",
     regionRules: null,
     variables: {},
@@ -150,6 +156,7 @@ test("a site is registered with its middleware origin, validity, CSP mode, regio
     body: {
       ...SITE,
       validity: "P6M",
+      askAgainLead: "P45D",
       cspMode: "enforce",
       regionRules: chosen,
       variables: { "contact.name": "The App Ltd" },
@@ -159,6 +166,7 @@ test("a site is registered with its middleware origin, validity, CSP mode, regio
   expect(updated.status).toBe(200);
   expect(updated.body["app"]).toMatchObject({
     validity: "P6M",
+    askAgainLead: "P45D",
     cspMode: "enforce",
     regionRules: chosen,
     variables: { "contact.name": "The App Ltd" },
@@ -176,6 +184,10 @@ test("a site is registered with its middleware origin, validity, CSP mode, regio
     { ...SITE, gateOrigin: "http://insecure.example" },
     { ...SITE, validity: "PT1H" },
     { ...SITE, validity: "a year" },
+    // The ask-again lead is shorter than the validity.
+    { ...SITE, validity: "P6M", askAgainLead: "P6M" },
+    { ...SITE, askAgainLead: "P2Y" },
+    { ...SITE, askAgainLead: "90 days" },
     { ...SITE, cspMode: "off" },
     { ...SITE, regionRules: ["no-such-rule"] },
     { ...SITE, jwksUrl: "http://insecure.example/jwks.json" },
@@ -572,4 +584,54 @@ test("the log verifies, and the record of processing follows the declarations in
   const evidence = await callAdmin<Json>("/evidence/sdm");
   expect(evidence.status).toBe(200);
   expect(JSON.stringify(evidence.body)).toContain("Apps with a policy in force");
+});
+
+test("a site with a short validity and no lead named is asked again only at expiry", async () => {
+  await setUp();
+  // The default lead of 90 days would not be shorter than a validity of 30 days.
+  const short = await callAdmin<Json>(`/apps/${APP}`, {
+    method: "PUT",
+    body: { ...SITE, validity: "P30D" },
+  });
+  expect(short.body["app"]).toMatchObject({ validity: "P30D", askAgainLead: "PT0S" });
+  // The deployer may name a lead that fits.
+  const named = await callAdmin<Json>(`/apps/${APP}`, {
+    method: "PUT",
+    body: { ...SITE, validity: "P30D", askAgainLead: "P7D" },
+  });
+  expect(named.body["app"]).toMatchObject({ validity: "P30D", askAgainLead: "P7D" });
+  const refused = await callAdmin<Json>(`/apps/${APP}`, {
+    method: "PUT",
+    body: { ...SITE, validity: "P30D", askAgainLead: "P30D" },
+  });
+  expect([refused.status, refused.body["code"]]).toEqual([400, "invalid_periods"]);
+});
+
+test("the shortest validity is a day, unless the deployment's variable names another", async () => {
+  await setUp();
+  const body = { ...SITE, validity: "PT90S", askAgainLead: "PT60S" };
+  const refused = await callAdmin<Json>(`/apps/${APP}`, { method: "PUT", body });
+  expect([refused.status, refused.body["code"]]).toEqual([400, "invalid_periods"]);
+
+  // A deployment that tries the two periods out lowers the limit. The lead is still checked.
+  const put = async (periods: { validity: string; askAgainLead: string }) => {
+    const response = await createApp().fetch(
+      new Request(`${ORIGIN}/admin/api/apps/${APP}`, {
+        method: "PUT",
+        headers: {
+          "content-type": "application/json",
+          "cf-access-jwt-assertion": await adminToken(),
+        },
+        body: JSON.stringify({ ...SITE, ...periods }),
+      }),
+      { ...bindings, MIN_VALIDITY_SECONDS: "60" },
+      createExecutionContext(),
+    );
+    return { status: response.status, body: (await response.json()) as Json };
+  };
+  const taken = await put({ validity: "PT90S", askAgainLead: "PT60S" });
+  expect(taken.status).toBe(201);
+  expect(taken.body["app"]).toMatchObject({ validity: "PT90S", askAgainLead: "PT60S" });
+  expect((await put({ validity: "PT30S", askAgainLead: "PT10S" })).status).toBe(400);
+  expect((await put({ validity: "PT90S", askAgainLead: "PT90S" })).status).toBe(400);
 });

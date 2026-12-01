@@ -3,12 +3,7 @@
  * `waiting_messages`, `waiting_reports`; protocol §7, "Holdings and deletion"; §11, "Waiting
  * records").
  */
-import type {
-  DeletionTask,
-  DeletionTaskStatus,
-  Hash,
-  WaitingSource,
-} from "@consentedge/schema";
+import type { DeletionTask, DeletionTaskStatus, Hash, WaitingSource } from "@consentedge/schema";
 import { and, asc, eq, gt, lte, or, sql } from "drizzle-orm";
 import { deletionTasks, waitingMessages, waitingReports } from "../schema.ts";
 import type { DeletionTaskStore, WaitingStore } from "../store.ts";
@@ -182,17 +177,15 @@ export function waitingStore(db: Db): WaitingStore {
         .orderBy(asc(waitingMessages.since), asc(waitingMessages.id))
         .limit(limit)
         .all();
-      return rows.map(
-        (row): WaitingMessage => ({
-          id: row.id,
-          kind: row.kind,
-          app: row.app,
-          body: JSON.parse(row.body) as unknown,
-          since: row.since,
-          attempts: row.attempts,
-          nextTryAt: row.nextTryAt,
-        }),
-      );
+      return rows.map((row): WaitingMessage => ({
+        id: row.id,
+        kind: row.kind,
+        app: row.app,
+        body: JSON.parse(row.body) as unknown,
+        since: row.since,
+        attempts: row.attempts,
+        nextTryAt: row.nextTryAt,
+      }));
     },
 
     async releaseMessage(id) {

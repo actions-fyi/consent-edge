@@ -12,6 +12,7 @@
   import { resource } from "../../shared/lib/resource.svelte.ts";
   import { describeSubject } from "../../shared/lib/subject.ts";
   import type { RequestView, SessionInfo, UserApi } from "../api.ts";
+  import Guidance from "../components/Guidance.svelte";
 
   let { api, session }: { api: UserApi; session: SessionInfo } = $props();
 
@@ -140,6 +141,12 @@
                   </dd>
                 {/if}
               </dl>
+              {#if request.tasks.open > 0}
+                <p class="small" data-testid="request-tasks">
+                  {t("user.requests.tasks_open", { open: request.tasks.open })}
+                </p>
+              {/if}
+              <Guidance guidance={request.guidance} />
               {#if request.download && isSafeHref(request.download.url)}
                 <p>
                   <a href={request.download.url} rel="noopener noreferrer"

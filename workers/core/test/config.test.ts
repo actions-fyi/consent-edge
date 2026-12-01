@@ -40,6 +40,17 @@ test("durations come from variables, within bounds, with defaults", () => {
   ).toBe(0);
 });
 
+test("the shortest validity is a day unless the deployment names another", () => {
+  expect(readConfig(base, "https://core.example/").minValiditySec).toBe(86_400);
+  const of = (value: string) =>
+    readConfig({ ...base, MIN_VALIDITY_SECONDS: value }, "https://core.example/").minValiditySec;
+  expect(of("")).toBe(86_400);
+  expect(of("60")).toBe(60);
+  // Never nothing: a consent that lasts no time is no consent.
+  expect(of("0")).toBe(1);
+  expect(of("soon")).toBe(86_400);
+});
+
 test("key sets are loaded over HTTPS, or HTTP on the local machine", () => {
   expect(isAcceptableJwksUrl("https://app.example/.well-known/jwks.json")).toBe(true);
   expect(isAcceptableJwksUrl("http://localhost:8787/.well-known/jwks.json")).toBe(true);

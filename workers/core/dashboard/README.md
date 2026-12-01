@@ -26,32 +26,33 @@ pnpm test:e2e       # Playwright, see ../README.md
 
 ## Layout
 
-| Path                     | What it is                                                                                                                            |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `admin/index.html`       | Entry page of the admin dashboard; `user/index.html` likewise                                                                         |
-| `src/shared/styles/`     | The whole visual style: `tokens.css` (colours, sizes; light and dark), `base.css`, `components.css`                                   |
-| `src/shared/i18n/`       | The message catalogue (`messages.en.ts`, `messages.de.ts`), `translate.ts` (pure), `locale.svelte.ts`                                 |
-| `src/shared/api/`        | The HTTP client: JSON, problem documents as `ApiError`                                                                                |
-| `src/shared/lib/`        | Logic without markup: diff, `policy-diff.ts`, `trace-recorder.ts`, `replay.ts`, Markdown reader, router, durations, deadlines         |
-| `src/shared/components/` | Components both dashboards use: `Markdown`, `DiffView`, `Toggle`, `Confirm`, `Loaded`, `Problem`, …                                   |
-| `src/admin/`             | `App.svelte` (frame, routes, setup banner), `api.ts`, logic (`*-form.ts`, `policy-editor.ts`, `findings.ts`), `components/`, `views/` |
-| `src/user/`              | `App.svelte`, `app.svelte.ts` (session), `api.ts`, `choice-view.ts`, `components/DeclarationCard.svelte`, `views/`                    |
-| `test/`                  | Unit tests of the logic, and component tests rendered on the server side                                                              |
+| Path                     | What it is                                                                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `admin/index.html`       | Entry page of the admin dashboard; `user/index.html` likewise                                                                        |
+| `src/shared/styles/`     | The whole visual style: `tokens.css` (colours, sizes; light and dark), `base.css`, `components.css`                                  |
+| `src/shared/i18n/`       | The message catalogue (`messages.en.ts`, `messages.de.ts`), `translate.ts` (pure), `locale.svelte.ts`                                |
+| `src/shared/api/`        | The HTTP client: JSON, problem documents as `ApiError`                                                                               |
+| `src/shared/lib/`        | Logic without markup: diff, `policy-diff.ts`, `trace-recorder.ts`, `replay.ts`, Markdown reader, router, durations, deadlines        |
+| `src/shared/components/` | Components both dashboards use: `Markdown`, `DiffView`, `Toggle`, `Confirm`, `Loaded`, `Problem`, …                                  |
+| `src/admin/`             | `App.svelte` (frame, routes, setup banner), `api.ts`, logic (`*-form.ts`, `policy-editor.ts`, `findings.ts`, `waiting.ts`), `views/` |
+| `src/user/`              | `App.svelte`, `app.svelte.ts` (session), `api.ts`, `choice-view.ts`, `components/` (`DeclarationCard`, `Guidance`), `views/`         |
+| `test/`                  | Unit tests of the logic, and component tests rendered on the server side                                                             |
 
 ## Admin views
 
 | Path                               | View                      | What it does                                                                                                                                       |
 | ---------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/`                                | `Overview`                | Pending versions, findings nothing declares, requests, the log, the setup checks                                                                   |
+| `/`                                | `Overview`                | Pending versions, findings nothing declares, requests, open deletion tasks, records that wait for delivery, the log, the setup checks              |
 | `/setup`                           | `Setup`                   | Four steps: privacy contact (required), template variable values, rights sections, review                                                          |
-| `/apps`, `/apps/new`, `/apps/:app` | `Apps`, `AppEdit`         | Sites: key set, endpoints, middleware origin, consent validity, CSP mode, regional rules with sources and review status, own variables and contact |
+| `/apps`, `/apps/new`, `/apps/:app` | `Apps`, `AppEdit`         | Sites: key set, endpoints, middleware origin, consent validity and ask-again lead, CSP mode, regional rules with review status, variables, contact |
 | `/policy`, `/policy/:app`          | `Policy`                  | What waits for a decision across sites; every version of one site                                                                                  |
-| `/policy/:app/:number`             | `PolicyDetail`            | Facts, tier and reasons, broken revision rules, notes, diff, the text as served, the `PRIVACY.md`; approve and reject                              |
+| `/policy/:app/:number`             | `PolicyDetail`            | Facts, tier and reasons, broken revision rules, notes, each declaration's zones and deletion rules, diff, the text as served; approve and reject   |
 | `/policy/:app/edit`                | `PolicyEditor`            | The policy of a site without the SDK: text with line numbers, declaration form, live validation, comparison                                        |
 | `/findings`                        | `Findings`                | Findings, drift, CSP violations; add a finding to a declaration of an authored policy                                                              |
 | `/records`                         | `Records`                 | Record search, export of one party                                                                                                                 |
 | `/records/:app/:id`                | `Proof`                   | Proof of consent: verification, replay, button, landing point, proof of read                                                                       |
-| `/requests`, `/processing`, `/log` | `Requests`, `Ropa`, `Log` | Requests with deadlines, the processing record, log verification                                                                                   |
+| `/requests`, `/processing`, `/log` | `Requests`, `Ropa`, `Log` | Requests with deadlines and their open deletion tasks, the processing record, log verification                                                     |
+| `/tasks`                           | `Tasks`                   | Deletion tasks: where the data is, the reference, the instructions; the privacy contact marks one done after a confirmation                        |
 
 How the parts work:
 
@@ -61,6 +62,16 @@ How the parts work:
   parser names (`issueField`). The form is available only while the text parses, and applying it
   rewrites the file in canonical form. Issue messages are the parser's and are in English in both
   languages.
+- **Zones and deletion rules** are fields of the declaration form like the other attributes:
+  zones as a list, deletion rules as rows (target, pattern, who deletes, text, and a link for a
+  rule for the user). A row that was never filled in is not written. `DeclarationFacts` lists
+  them for a version; the text and link of a rule are shown as plain text.
+- **The two periods.** The site form has the validity and the ask-again lead. `periodsIssue`
+  says with the schema package's `periodsProblem` when the lead is not shorter than the
+  validity; core decides.
+- **Waiting records.** `waitingRows` and `waitingTotal` turn `GET /admin/api/waiting` into the
+  overview's table: core's own count first, then what the middleware and the app of each site
+  last reported.
 - **Comparison while writing** uses `comparePolicies` in the browser against the version in force,
   without the history of earlier versions. Core's comparison decides at approval.
   `fixRevisions` sets the revisions the revision rules ask for. A revision raised by hand stays: the
@@ -77,12 +88,12 @@ How the parts work:
 
 ## Portal views
 
-| Path                             | View                      | What it does                                                           |
-| -------------------------------- | ------------------------- | ---------------------------------------------------------------------- |
-| `/`                              | `Choices`                 | Declarations grouped by category, each block's text next to its switch |
-| `/versions`, `/versions/:number` | `Versions`, `VersionView` | The versions that were in force, as served to this visitor             |
-| `/requests`                      | `Requests`                | Export and erasure requests                                            |
-| `/history`                       | `History`                 | The party's own records                                                |
+| Path                             | View                      | What it does                                                                                                                 |
+| -------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `/`                              | `Choices`                 | Declarations grouped by category, each block's text next to its switch, its zones, and what is left to do after a withdrawal |
+| `/versions`, `/versions/:number` | `Versions`, `VersionView` | The versions that were in force, as served to this visitor                                                                   |
+| `/requests`                      | `Requests`                | Export and erasure requests, with open manual deletion steps and guidance                                                    |
+| `/history`                       | `History`                 | The party's own records                                                                                                      |
 
 - **Proof of consent.** `Choices` starts `recordPage(window)` when it is shown. It records pointer
   movement, touch and scroll gestures and the class of each key press, in memory, and sends
@@ -97,6 +108,10 @@ How the parts work:
     the press.
 - **Withdrawal is as easy as granting**: the same switch, one press each, no dialog.
 - A declaration the Global Privacy Control signal refuses says so and can still be switched on.
+- **Deletion guidance** (`Guidance.svelte`). After a withdrawal, and with an erasure request,
+  the portal shows what the policy leaves for the user to delete themselves: the text of each
+  rule as plain text, and its link only when it is a web address. An erasure that waits for
+  manual deletion steps says how many are open.
 
 ## Rules
 
@@ -121,7 +136,9 @@ How the parts work:
 ## Not built
 
 - The redirect to an OpenID Connect provider for the admin sign-in (only the token hand-over).
-- Admin views for plugins, evidence exports and the dead-letter queue.
+- Admin views for plugins and evidence exports. Waiting records are shown as counts and ages
+  on the overview; there is no list of the single messages.
+- The deletion task list has no link from a request to its tasks: the router keeps no query.
 - Editing free text through a form: text outside declarations is edited in the text field.
 - A lookup of findings in a catalogue of declaration templates.
 - Granting several declarations in one act in the portal: each switch is one consent record.

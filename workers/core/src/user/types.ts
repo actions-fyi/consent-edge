@@ -5,6 +5,7 @@
 import type {
   CategoryView,
   ConsentState,
+  DeletionGuidance,
   DeclarationView,
   Jurisdiction,
   PolicyVersionState,
@@ -12,7 +13,26 @@ import type {
   Tier,
 } from "@consentedge/schema";
 
-export type { RequestView } from "../requests/types.ts";
+import type { RequestView } from "../requests/types.ts";
+
+export type { RequestView };
+
+/**
+ * A request as the privacy portal shows it. For an erasure it carries what is left for the user
+ * to do themselves (protocol §12, "Deletion guidance"); empty otherwise.
+ */
+export interface PortalRequestView extends RequestView {
+  guidance: DeletionGuidance[];
+}
+
+/** What `POST /user/api/withdrawals` answers. */
+export interface WithdrawalView {
+  /** The ID of the `withdrawn` record. */
+  id: string;
+  state: ConsentState;
+  /** What is left for the user to do themselves for the declarations withdrawn. */
+  guidance: DeletionGuidance[];
+}
 
 /** What `POST /user/api/session` and `GET /user/api/session` answer. */
 export interface SessionView {

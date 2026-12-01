@@ -19,6 +19,7 @@ export function declaration(more: Partial<ChoiceDeclaration> = {}): ChoiceDeclar
     owner: "person",
     category: "functionality",
     dependsOn: [],
+    zones: [],
     markdown: "## Newsletter\n\nOnce a month we send you **news**.",
     choice: "none",
     canChoose: true,

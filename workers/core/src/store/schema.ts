@@ -283,7 +283,7 @@ export const findings = sqliteTable(
     app: text("app").notNull(),
     /** `cookie`, `storage`, `script` or `host`. */
     kind: text("kind").notNull(),
-    /** `unknown` or `blocked`. */
+    /** `unknown`, `blocked` or `outside_zone`. */
     decision: text("decision").notNull(),
     name: text("name"),
     pattern: text("pattern"),

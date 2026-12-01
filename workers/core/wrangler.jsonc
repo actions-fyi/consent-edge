@@ -43,10 +43,13 @@
     "ADMIN_HOSTNAME": "",
     // Events older than this many days are written to the archive bucket. Empty or 0: off.
     "ARCHIVE_AFTER_DAYS": "",
+    // The shortest validity of a consent an administrator may set for a site, in seconds.
+    // Empty: 86400, a day. Lower it only to try the two periods out on a test deployment.
+    "MIN_VALIDITY_SECONDS": "",
   },
   "triggers": {
     // Brings due policy versions into force, polls open requests, archives, forgets expired
-    // token IDs.
+    // token IDs, and offers again the messages that wait for delivery.
     "crons": ["*/5 * * * *"],
   },
   "secrets": {
@@ -94,6 +97,15 @@
         "max_batch_timeout": 5,
         "max_retries": 8,
         "dead_letter_queue": "consentedge-webhooks-dlq",
+      },
+      // Core consumes its own dead-letter queue: a message that arrives there is kept in the
+      // database and offered again by the scheduled run. It has no dead-letter queue of its
+      // own, so the retries are set to the most the platform allows.
+      {
+        "queue": "consentedge-webhooks-dlq",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 100,
       },
     ],
   },

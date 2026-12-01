@@ -2,25 +2,29 @@
  * The user API as the privacy portal calls it. The shapes are core's own, imported as types.
  */
 import type { ConsentProof, ConsentState, StoredEvent } from "@consentedge/schema";
-import type { RequestView } from "../../../src/requests/types.ts";
 import type {
   ChoiceDeclaration,
   ChoicesView,
+  PortalRequestView,
   SessionView,
   VersionsView,
   VersionView,
+  WithdrawalView,
 } from "../../../src/user/types.ts";
 import { createClient, type Client } from "../shared/api/client.ts";
 
 export type {
   ChoiceDeclaration,
   ChoicesView,
-  RequestView,
   SessionView,
   StoredEvent,
   VersionsView,
   VersionView,
+  WithdrawalView,
 };
+
+/** A request as the portal shows it, with the guidance for what the user deletes themselves. */
+export type RequestView = PortalRequestView;
 
 /** Where the user API is mounted. */
 export const USER_API = "/user/api";
@@ -39,8 +43,11 @@ export interface UserApi {
     declarations: string[],
     proof: ConsentProof,
   ): Promise<{ id: string; status: string; state: ConsentState }>;
-  /** Records a withdrawal. It takes effect at once. */
-  withdraw(declarations: string[]): Promise<{ id: string; state: ConsentState }>;
+  /**
+   * Records a withdrawal. It takes effect at once. The answer says what is left for the user to
+   * delete themselves.
+   */
+  withdraw(declarations: string[]): Promise<WithdrawalView>;
   versions(): Promise<VersionsView>;
   version(number: number): Promise<VersionView>;
   requests(): Promise<RequestView[]>;

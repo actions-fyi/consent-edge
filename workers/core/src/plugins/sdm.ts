@@ -32,8 +32,13 @@ const GOALS: readonly {
       "Apps decide entitlements from local state and do not depend on core being reachable",
       "A subject's records can be exported",
       "Old stretches of the log are copied to the archive bucket",
+      "A record that cannot be delivered is kept and retried until it is taken; none is lost in a dead-letter queue",
     ],
-    evidence: (facts) => [{ label: "Archive segments", value: facts.archive.segments }],
+    evidence: (facts) => [
+      { label: "Archive segments", value: facts.archive.segments },
+      { label: "Records core holds for retry", value: facts.waiting.core },
+      { label: "Records middlewares and apps hold for retry", value: facts.waiting.reported },
+    ],
   },
   {
     id: "integritaet",
@@ -90,10 +95,12 @@ const GOALS: readonly {
     mechanisms: [
       "Withdrawal wherever granting is possible, effective at once",
       "Export and erasure requests are brokered to the app and tracked with a one-month deadline",
+      "Deletion the app cannot do itself is a task for the privacy contact; an erasure completes only when its tasks are done",
     ],
     evidence: (facts) => [
       { label: "Open requests", value: facts.requests.open },
       { label: "Overdue requests", value: facts.requests.overdue },
+      { label: "Open deletion tasks", value: facts.deletionTasks.open },
     ],
   },
 ];

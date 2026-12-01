@@ -264,3 +264,68 @@ test("the revisions a change needs are set, and no others", async () => {
   expect(await fixRevisions(null, content)).toBe(content);
   expect(await fixRevisions(POLICY, "broken")).toBe("broken");
 });
+
+test("zones and deletion rules are fields of the form, written and read by the schema package", () => {
+  const draft = draftOf(policy.declarations[2]!);
+  expect([draft.zones, draft.deletion]).toEqual(["", []]);
+  const candidate = candidateWith(policy, "analytics", {
+    ...draft,
+    zones: " /shop/*, /portal/* ",
+    deletion: [
+      {
+        kind: "host",
+        pattern: "*.analytics.example",
+        how: "user",
+        text: "Sign in there and delete your profile.",
+        link: "https://privacy.analytics.example/delete",
+      },
+      // A row that was added and never filled in is not written.
+      { kind: "store", pattern: " ", how: "manual", text: "", link: "" },
+    ],
+  });
+  // The file lists zones in canonical order.
+  expect(candidate.content).toContain("zones: /portal/*, /shop/*");
+  expect(candidate.content).toContain(
+    'deletion: host *.analytics.example = user "Sign in there and delete your profile." https://privacy.analytics.example/delete',
+  );
+  if (!candidate.result.ok) throw new Error(JSON.stringify(candidate.result.issues));
+  const written = candidate.result.policy.declarations.find((entry) => entry.id === "analytics");
+  expect(written?.zones).toEqual(["/portal/*", "/shop/*"]);
+  expect(written?.deletion).toEqual([
+    {
+      kind: "host",
+      pattern: "*.analytics.example",
+      how: "user",
+      text: "Sign in there and delete your profile.",
+      link: "https://privacy.analytics.example/delete",
+    },
+  ]);
+  // The form reads back what it wrote.
+  expect(written && declarationOf(draftOf(written))).toEqual(written);
+});
+
+test("a zone or a deletion rule the format does not allow is named by the parser, with its attribute", () => {
+  const draft = draftOf(policy.declarations[2]!);
+  const located = (candidate: ReturnType<typeof candidateWith>) =>
+    candidate.result.ok
+      ? []
+      : candidate.result.issues.map((issue) => [issue.code, issueField(candidate.content, issue)]);
+  expect(located(candidateWith(policy, "analytics", { ...draft, zones: "portal" }))).toEqual([
+    ["invalid_value", "zones"],
+  ]);
+  const rule = { kind: "host", pattern: "other.example", how: "manual", link: "" } as const;
+  // A quote in the text, and a host the declaration does not send to.
+  expect(
+    located(
+      candidateWith(policy, "analytics", {
+        ...draft,
+        deletion: [{ ...rule, pattern: "*.analytics.example", text: 'Say "delete".' }],
+      }),
+    ),
+  ).toEqual([["invalid_value", "deletion"]]);
+  expect(
+    located(
+      candidateWith(policy, "analytics", { ...draft, deletion: [{ ...rule, text: "Ask them." }] }),
+    ).map(([code]) => code),
+  ).toEqual(["deletion_host_not_declared"]);
+});

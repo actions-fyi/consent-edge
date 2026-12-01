@@ -5,11 +5,7 @@
  * complete only when all its tasks are done.
  */
 import { deletionTaskId, subjectApp, toTimestamp } from "@consentedge/schema";
-import type {
-  DeletionTask,
-  DeletionTaskResult,
-  StoredDeletionTask,
-} from "@consentedge/schema";
+import type { DeletionTask, DeletionTaskResult, StoredDeletionTask } from "@consentedge/schema";
 import type { RecordContext } from "../events/core-events.ts";
 import type { DeletionTaskRecord } from "../store/index.ts";
 import { enqueueNotification, enqueueWebhook } from "../webhooks/messages.ts";
@@ -63,7 +59,9 @@ export async function takeDeletionTasks(
     accepted.map(({ id, task }) => ({ id, task })),
     toTimestamp(context.now),
   );
-  const outcomeOf = new Map(accepted.map((entry, index) => [entry, outcomes[index] ?? "duplicate"]));
+  const outcomeOf = new Map(
+    accepted.map((entry, index) => [entry, outcomes[index] ?? "duplicate"]),
+  );
   const results = checked.map((entry): DeletionTaskResult => {
     if (entry.reason !== null) return { id: entry.id, status: "rejected", reason: entry.reason };
     return { id: entry.id, status: outcomeOf.get(entry) ?? "duplicate" };

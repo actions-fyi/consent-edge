@@ -76,12 +76,15 @@ export interface DetectionSource<Config = unknown> extends PluginBase<"detection
  *   waits for the privacy contact's decision (protocol §6).
  * - `policy.in_force`: an approved version came into force.
  * - `request.created`, `request.overdue`: a data-subject request.
+ * - `deletion_tasks.created`: an app sent deletion tasks, manual steps for the privacy contact
+ *   after a withdrawal or an erasure. `tasks` says how many are new. It names no party.
  */
 export type Notification =
   | { type: "policy.pending"; app: AppSlug; number: number; root: Hash; tier: Tier }
   | { type: "policy.in_force"; app: AppSlug; number: number; root: Hash; tier: Tier }
   | { type: "request.created"; app: AppSlug; request: string; deadline: Timestamp }
-  | { type: "request.overdue"; app: AppSlug; request: string; deadline: Timestamp };
+  | { type: "request.overdue"; app: AppSlug; request: string; deadline: Timestamp }
+  | { type: "deletion_tasks.created"; app: AppSlug; tasks: number };
 
 /** Notifier: tells people about something. Runs in core through the queue, never in a request. */
 export interface Notifier<Config = unknown> extends PluginBase<"notifier", Config> {

@@ -13,7 +13,14 @@ import type { ArchiveCheck } from "../archive/types.ts";
 import type { LogAnchor } from "../log/chain.ts";
 import type { CheckpointCheck } from "../log/checkpoint-types.ts";
 import type { Settings } from "../policy/settings-types.ts";
-import type { LogVerification, StoredComparison } from "../store/types.ts";
+import type {
+  DeletionTaskCount,
+  DeletionTaskRecord,
+  LogVerification,
+  StoredComparison,
+  WaitingCount,
+  WaitingReportRecord,
+} from "../store/types.ts";
 
 /** One line of the setup status. */
 export interface SetupCheck {
@@ -119,4 +126,28 @@ export interface LogStatus {
   archive: ArchiveCheck;
   /** The log compared with the head core last signed and kept outside the database. */
   checkpoint: CheckpointCheck;
+}
+
+/** A deletion task in the admin dashboard. */
+export interface AdminDeletionTask extends DeletionTaskRecord {
+  /** Whether the administrator asking is the privacy contact of the task's app. */
+  mayDecide: boolean;
+}
+
+/** What `GET /admin/api/deletion-tasks` answers. */
+export interface AdminDeletionTasks {
+  /** The tasks, oldest first. */
+  tasks: AdminDeletionTask[];
+  /** The cursor of the next page; null when there is none. */
+  next: string | null;
+  /** How many tasks there are for the app filter, whatever the other filters say. */
+  counts: DeletionTaskCount;
+}
+
+/** What `GET /admin/api/waiting` answers (protocol §11, "Waiting records"). */
+export interface WaitingStatus {
+  /** What core took from its own dead-letter queue and holds for retry. */
+  core: WaitingCount;
+  /** The latest report of the middleware and of the app of each site. */
+  reports: WaitingReportRecord[];
 }

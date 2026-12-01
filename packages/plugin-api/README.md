@@ -39,8 +39,12 @@ Schema for the dashboard's settings form. Secrets are not configuration.
 
 Plugins get scoped facades, never raw bindings (`src/facade.ts`): `PluginContext` has the parsed
 configuration, a clock, outbound `fetch` and a cache of the plugin's own; `FactsFacade` gives
-evidence exports and panels counts and checks about the deployment, no records. Notifications
-and grant changes carry identifiers only.
+evidence exports and panels counts and checks about the deployment, no records: apps, policy
+versions, the log and the archive, open and overdue requests, open deletion tasks, and the
+records that wait for delivery. Notifications and grant changes carry identifiers only. A
+notifier is told about policy versions (`policy.pending`, `policy.in_force`), requests
+(`request.created`, `request.overdue`) and new deletion tasks (`deletion_tasks.created`, with
+their number and no party).
 
 `StorageAdapter<Store, Bindings, Config>` takes the store interface as a type parameter. The
 contract is the `Store` interface that core exports from `workers/core/src/store/`; it is not

@@ -4,19 +4,28 @@
  * violations. A finding carries what a later lookup in a catalogue of declaration templates
  * needs: its kind, the name or pattern, the host, and where it was seen.
  */
-import { DRIFT_KINDS, FINDING_KINDS, FINDING_SOURCES, HashSchema } from "@consentedge/schema";
+import {
+  DRIFT_KINDS,
+  FINDING_KINDS,
+  FINDING_SOURCES,
+  FindingSchema,
+  HashSchema,
+} from "@consentedge/schema";
 import { Hono } from "hono";
 import * as v from "valibot";
 import type { CoreEnv } from "../env.ts";
 import { HttpProblem } from "../http/problem.ts";
 import { parseInput } from "../http/validate.ts";
 
+/** The decisions a finding can carry, as the protocol's schema lists them (protocol §12). */
+const decision = FindingSchema.entries.decision;
+
 const limit = v.pipe(v.string(), v.regex(/^\d{1,4}$/), v.transform(Number), v.maxValue(1000));
 
 const FindingQuerySchema = v.object({
   app: v.exactOptional(v.string()),
   kind: v.exactOptional(v.picklist(FINDING_KINDS)),
-  decision: v.exactOptional(v.picklist(["unknown", "blocked"])),
+  decision: v.exactOptional(decision),
   /** Where it was seen: `csp` is what browsers reported, which nobody verified. */
   source: v.exactOptional(v.picklist(FINDING_SOURCES)),
   limit: v.exactOptional(limit),
@@ -25,7 +34,7 @@ const FindingQuerySchema = v.object({
 const FindingDismissSchema = v.object({
   app: v.string(),
   source: v.exactOptional(v.picklist(FINDING_SOURCES)),
-  decision: v.exactOptional(v.picklist(["blocked", "unknown"])),
+  decision: v.exactOptional(decision),
 });
 
 const DriftQuerySchema = v.object({

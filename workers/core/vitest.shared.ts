@@ -45,6 +45,8 @@ const APPS = [
   "app-gate",
   "app-merge",
   "app-portal",
+  "app-tasks",
+  "app-waiting",
 ];
 
 const coreKey = await ed25519Jwk();
@@ -231,6 +233,7 @@ export function coreTestPlugin(
           maxRetries: 8,
           deadLetterQueue: "consentedge-webhooks-dlq",
         },
+        "consentedge-webhooks-dlq": { maxBatchSize: 10, maxBatchTimeout: 0, maxRetries: 100 },
       },
       bindings: {
         TEST_APP_KEYS: JSON.stringify(appKeys),

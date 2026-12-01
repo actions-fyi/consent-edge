@@ -3,6 +3,7 @@ import { render } from "svelte/server";
 import { expect, test } from "vitest";
 import { decodeTrace, parsePrivacyMd } from "@consentedge/schema";
 import Comparison from "../src/admin/components/Comparison.svelte";
+import DeclarationFacts from "../src/admin/components/DeclarationFacts.svelte";
 import DeclarationForm from "../src/admin/components/DeclarationForm.svelte";
 import ProofReplay from "../src/admin/components/ProofReplay.svelte";
 import SourceEditor from "../src/admin/components/SourceEditor.svelte";
@@ -12,6 +13,7 @@ import Toggle from "../src/shared/components/Toggle.svelte";
 import { diffSections } from "../src/shared/lib/diff.ts";
 import { policySections } from "../src/shared/lib/policy-diff.ts";
 import DeclarationCard from "../src/user/components/DeclarationCard.svelte";
+import Guidance from "../src/user/components/Guidance.svelte";
 import { declaration } from "./choice-view.test.ts";
 import { POLICY } from "./fixtures.ts";
 
@@ -383,4 +385,105 @@ test("the editor numbers its lines and marks the ones with an issue", () => {
   expect(body).toContain("<span>3</span>");
   expect(body).toContain('aria-invalid="true"');
   expect(body).toMatch(/<textarea id="src"[^>]*wrap="off"/);
+});
+
+const GUIDANCE = {
+  declaration: "analytics",
+  kind: "host",
+  pattern: "*.analytics.example",
+  text: "Sign in there and <b>delete</b> your profile.",
+  link: "https://privacy.analytics.example/delete",
+};
+
+test("deletion guidance is plain text, with a link only to a web address", () => {
+  expect(html(Guidance, { guidance: [] })).toBe("");
+  const body = html(Guidance, { guidance: [GUIDANCE] });
+  expect(body).toContain("Something is left for you to do");
+  // The text comes from a policy: it is never markup.
+  expect(body).toContain("Sign in there and &lt;b>delete&lt;/b> your profile.");
+  expect(body).toContain('href="https://privacy.analytics.example/delete"');
+  const unsafe = html(Guidance, { guidance: [{ ...GUIDANCE, link: "javascript:alert(1)" }] });
+  expect(unsafe).not.toContain("javascript:");
+  expect(unsafe).not.toContain("<a ");
+});
+
+test("a declaration with zones says where it is used, and shows what is left after a withdrawal", () => {
+  const zoned = html(DeclarationCard, {
+    declaration: declaration({ zones: ["/portal/*", "/shop/*"], choice: "withdrawn" }),
+    mayConsent: true,
+    guidance: [GUIDANCE],
+    onallow: async () => {},
+    onwithdraw: async () => {},
+  });
+  expect(zoned).toContain("Used only on these parts of the site:");
+  expect(zoned).toMatch(/<code>\/portal\/\*<\/code>, <code>\/shop\/\*<\/code>/);
+  expect(zoned).toContain('data-testid="deletion-guidance"');
+  // A required declaration of a zone is needed there, and has no switch.
+  const required = html(DeclarationCard, {
+    declaration: declaration({ optional: false, canChoose: false, zones: ["/portal/*"] }),
+    mayConsent: true,
+    onallow: async () => {},
+    onwithdraw: async () => {},
+  });
+  expect(required).toContain("Needed for using these parts of the site:");
+  expect(required).not.toContain('role="switch"');
+  // Without zones nothing is said: the whole site is the rule.
+  const everywhere = html(DeclarationCard, {
+    declaration: declaration(),
+    mayConsent: true,
+    onallow: async () => {},
+    onwithdraw: async () => {},
+  });
+  expect(everywhere).not.toContain('data-testid="choice-zones"');
+});
+
+test("a version's declarations are listed with their zones and deletion rules", () => {
+  const parsed = parsePrivacyMd(
+    POLICY.replace(
+      "cookies: _stats_*",
+      'cookies: _stats_*\nzones: /shop/*\ndeletion: host *.analytics.example = user "Delete your profile there." https://privacy.analytics.example/delete',
+    ).replace(
+      "cookies: session",
+      'cookies: session\nzones: /portal/*, /shop/*\ndeletion: store legacy-* = manual "Purge the row."',
+    ),
+  );
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+  const body = html(DeclarationFacts, { declarations: parsed.policy.declarations });
+  const row = (id: string): string =>
+    new RegExp(`<tr data-declaration="${id}">.*?</tr>`, "s").exec(body)?.[0] ?? "";
+  expect(row("analytics")).toContain("<code>/shop/*</code>");
+  expect(row("analytics")).toContain("By the user");
+  expect(row("analytics")).toContain("Delete your profile there.");
+  expect(row("analytics")).toContain('href="https://privacy.analytics.example/delete"');
+  // A required declaration with zones is required for those paths.
+  expect(row("account")).toContain("<code>/portal/*</code>, <code>/shop/*</code>");
+  expect(row("account")).toContain("Required for using these paths");
+  expect(row("account")).toContain("By the privacy contact");
+  expect(row("account")).toContain("Purge the row.");
+  expect(row("newsletter")).toContain("the whole site");
+  expect(row("newsletter")).toContain("no rule");
+});
+
+test("the declaration form has fields for zones and for deletion rules", () => {
+  const parsed = parsePrivacyMd(
+    POLICY.replace(
+      "cookies: _stats_*",
+      'cookies: _stats_*\nzones: /shop/*\ndeletion: host *.analytics.example = user "Delete your profile there." https://privacy.analytics.example/delete',
+    ),
+  );
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+  const body = html(DeclarationForm, {
+    policy: parsed.policy,
+    original: "analytics",
+    onapply: () => {},
+    oncancel: () => {},
+  });
+  expect(body).toMatch(/<input id="decl-zones"[^>]*value="\/shop\/\*"/);
+  expect(body).toContain('data-testid="deletion-row"');
+  expect(body).toMatch(/<input id="decl-deletion-pattern-0"[^>]*value="\*\.analytics\.example"/);
+  expect(body).toContain("Guidance for the user");
+  expect(body).toMatch(
+    /<input id="decl-deletion-link-0"[^>]*value="https:\/\/privacy\.analytics\.example\/delete"/,
+  );
+  expect(body).toContain("The policy is valid with this declaration.");
 });

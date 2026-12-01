@@ -65,16 +65,23 @@ export function factsFacade(
 ): FactsFacade {
   return {
     async facts(): Promise<DeploymentFacts> {
-      const [contact, apps, inForce, pending, log, archive, open, overdue] = await Promise.all([
-        store.getSetting("privacy_contact"),
-        store.listApps(),
-        store.findPolicies({ state: "in_force" }),
-        store.findPolicies({ state: "pending" }),
-        store.verifyLog({ limit: 5000 }),
-        checkArchive(store, bucket),
-        store.listRequests({ open: true, limit: 500 }),
-        store.listRequests({ overdueAt: toTimestamp(now), limit: 500 }),
-      ]);
+      const [contact, apps, inForce, pending, log, archive, open, overdue, tasks, held, reports] =
+        await Promise.all([
+          store.getSetting("privacy_contact"),
+          store.listApps(),
+          store.findPolicies({ state: "in_force" }),
+          store.findPolicies({ state: "pending" }),
+          store.verifyLog({ limit: 5000 }),
+          checkArchive(store, bucket),
+          store.listRequests({ open: true, limit: 500 }),
+          store.listRequests({ overdueAt: toTimestamp(now), limit: 500 }),
+          store.countDeletionTasks(),
+          store.countMessages(),
+          store.listWaitingReports(),
+        ]);
+      const waitingSince = [held.since, ...reports.map((report) => report.since)]
+        .filter((since) => since !== null)
+        .toSorted()[0];
       return {
         privacyContactNamed: contact !== null,
         adminSignInConfigured: config.admin !== null,
@@ -84,6 +91,12 @@ export function factsFacade(
         log: { ok: log.ok, checked: log.checked, complete: log.ok && log.complete },
         archive: { ok: archive.ok, segments: archive.segments },
         requests: { open: open.length, overdue: overdue.length },
+        deletionTasks: { open: tasks.open, oldestOpen: tasks.oldestOpen },
+        waiting: {
+          core: held.waiting,
+          reported: reports.reduce((sum, report) => sum + report.waiting, 0),
+          since: waitingSince ?? null,
+        },
       };
     },
   };

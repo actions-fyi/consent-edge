@@ -47,6 +47,17 @@ export interface DeploymentFacts {
   archive: { ok: boolean; segments: number };
   /** Data-subject requests that are not completed, and those past their deadline. */
   requests: { open: number; overdue: number };
+  /**
+   * Deletion tasks: the manual deletion steps the privacy contact has not marked done yet, and
+   * when the oldest of them was made (`null` when none is open).
+   */
+  deletionTasks: { open: number; oldestOpen: string | null };
+  /**
+   * Records that wait for delivery: what core holds for retry itself (`core`), what the
+   * middlewares and apps last reported to hold (`reported`), and since when the oldest of all
+   * of them waits (`null` when nothing waits).
+   */
+  waiting: { core: number; reported: number; since: string | null };
 }
 
 /** Read access for evidence exports and dashboard panels. */

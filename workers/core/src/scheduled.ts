@@ -10,6 +10,7 @@ import { writeCheckpoint } from "./log/checkpoint.ts";
 import type { Deps } from "./env.ts";
 import { enforceDuePolicies } from "./policy/lifecycle.ts";
 import { REPORT_RETENTION_DAYS } from "./reports/intake.ts";
+import { retryWaiting } from "./queue.ts";
 import { pollOpenRequests } from "./requests/service.ts";
 import { ensureSchema, openStore } from "./store/index.ts";
 
@@ -25,6 +26,8 @@ export interface ScheduledReport {
   tokensForgotten: number;
   /** Findings, drift reports and violations removed because they were not seen for long. */
   reportsPruned: number;
+  /** Waiting messages that were delivered in this run, and how many still wait. */
+  waiting: { delivered: number; waiting: number };
 }
 
 /** Runs a job; a job that throws yields `fallback`, and the next run tries again. */
@@ -47,6 +50,8 @@ async function quietly<T>(job: () => Promise<T>, fallback: T): Promise<T> {
  *    rewritten later is noticed.
  * 5. Forgets the IDs of identity tokens that have expired, and write budgets that have ended.
  * 6. Removes findings, drift reports and violations that were not seen for 90 days.
+ * 7. Offers again the messages core took from its dead-letter queue, until they are taken
+ *    (protocol §11, "Waiting records").
  */
 export async function runScheduled(
   env: Env,
@@ -103,5 +108,9 @@ export async function runScheduled(
     () => store.pruneReports(toTimestamp(now - REPORT_RETENTION_DAYS * 86_400_000)),
     0,
   );
-  return { inForce, requestsChanged, archived, tokensForgotten, reportsPruned };
+  const waiting = await quietly(() => retryWaiting(env, store, { ...deps, now: () => now }), {
+    delivered: 0,
+    waiting: 0,
+  });
+  return { inForce, requestsChanged, archived, tokensForgotten, reportsPruned, waiting };
 }

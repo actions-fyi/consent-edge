@@ -37,7 +37,9 @@ export type TestApp =
   | "app-user"
   | "app-gate"
   | "app-merge"
-  | "app-portal";
+  | "app-portal"
+  | "app-tasks"
+  | "app-waiting";
 
 const privateKeys = JSON.parse(env.TEST_APP_KEYS) as Record<string, JsonWebKey>;
 

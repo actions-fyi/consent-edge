@@ -34,6 +34,7 @@ const EXPECTED_TABLES = [
   "archive_segments",
   "consent_proofs",
   "csp_violations",
+  "deletion_tasks",
   "digest_buckets",
   "digests",
   "drift_reports",
@@ -43,6 +44,8 @@ const EXPECTED_TABLES = [
   "requests",
   "seen_tokens",
   "settings",
+  "waiting_messages",
+  "waiting_reports",
   "write_budgets",
 ];
 

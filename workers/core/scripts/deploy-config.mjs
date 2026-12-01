@@ -134,8 +134,13 @@ export function deploymentConfig(generic, variables) {
     producer.queue = producer.binding === "WEBHOOK_DLQ" ? deadLetters : queue;
   }
   for (const consumer of config.queues.consumers) {
-    consumer.queue = queue;
-    consumer.dead_letter_queue = deadLetters;
+    // The consumer of the webhook queue names the dead-letter queue; the other one consumes it.
+    if (consumer.dead_letter_queue === undefined) {
+      consumer.queue = deadLetters;
+    } else {
+      consumer.queue = queue;
+      consumer.dead_letter_queue = deadLetters;
+    }
   }
 
   const routes = (value(variables, "CONSENTEDGE_ROUTES") ?? "")

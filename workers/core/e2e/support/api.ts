@@ -236,6 +236,24 @@ export async function gate<T = unknown>(
   return json<T>(response);
 }
 
+/** Calls a protocol endpoint of core as the app's server, with an app token. */
+export async function asApp<T = unknown>(
+  path: string,
+  body?: unknown,
+  app: string = APP,
+): Promise<T> {
+  const response = await fetch(`${CORE_ORIGIN}${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      authorization: `Bearer ${await mint("app", { app })}`,
+      [PROTOCOL_HEADER]: "0",
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return json<T>(response);
+}
+
 /** The middleware reports the `PRIVACY.md` it read from the app. Returns the version. */
 export async function observePolicy(
   content: string = POLICY,
@@ -358,6 +376,7 @@ export async function recordConsent(
     version: version.number,
     policy: version.root,
     offered,
+    presented: Object.keys(offered).toSorted(),
     granted: granted.toSorted(),
     proof: await hashProof(proof),
   };

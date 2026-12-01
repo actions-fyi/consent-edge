@@ -45,6 +45,10 @@ export interface PolicyOptions {
   newsletterRevision?: number;
   /** Extra attribute lines of `newsletter`, e.g. `recipients: mailer`. */
   newsletterLines?: string[];
+  /** Extra attribute lines of `account`, e.g. `zones: /portal/*`. */
+  accountLines?: string[];
+  /** Extra attribute lines of `analytics`, e.g. a `deletion:` line. */
+  analyticsLines?: string[];
   /** Leave the `analytics` declaration out. */
   withoutAnalytics?: boolean;
   /** Add an optional declaration owned by an organisation. */
@@ -74,6 +78,7 @@ export function privacyMd(app: string, options: PolicyOptions = {}): string {
     "data: account.email = collect, store, use",
     "retention: P2Y",
     "cookies: session",
+    ...(options.accountLines ?? []),
     "-->",
     "",
     "## Your account",
@@ -110,6 +115,7 @@ export function privacyMd(app: string, options: PolicyOptions = {}): string {
       "hosts: *.analytics.example",
       "scripts: cdn.analytics.example/tag/*.js",
       "cookies: _perf_*",
+      ...(options.analyticsLines ?? []),
       "-->",
       "",
       "## Measurement",
@@ -246,6 +252,8 @@ export interface ConsentOptions {
   /** The declarations offered; default `newsletter` and `analytics`. */
   offered?: string[];
   granted?: string[];
+  /** The declarations presented; default the offered ones. */
+  presented?: string[];
   occurredAt?: string;
   proof?: ConsentProof;
   context?: ConsentEvent["context"];
@@ -286,6 +294,7 @@ export async function consentOf(app: string, version: PolicyVersion, options: Co
     policy: version.root,
     offered,
     granted: (options.granted ?? ["newsletter"]).toSorted(),
+    presented: (options.presented ?? offeredIds).toSorted(),
     proof: await hashProof(proof),
   };
   options.change?.(input);
@@ -363,7 +372,11 @@ export async function stateOf(app: TestApp, subject: string) {
     consentVersion: number;
     digest: string;
     answered: { version: number; at: string } | null;
-    grants: Record<string, { state: string; revision?: number; since?: string; gpc?: true }>;
+    presented: string[];
+    grants: Record<
+      string,
+      { state: string; revision?: number; since?: string; gpc?: true; askAgain?: true }
+    >;
   }>(`/v1/apps/${app}/subjects/${encodeURIComponent(subject)}/consent`, { gate: app });
   if (response.status !== 200) throw new Error(`No state: ${response.status}`);
   return response.body;

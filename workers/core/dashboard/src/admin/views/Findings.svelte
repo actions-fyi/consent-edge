@@ -95,6 +95,7 @@
         <option value="">{t("form.any")}</option>
         <option value="unknown">{label("finding.decision", "unknown")}</option>
         <option value="blocked">{label("finding.decision", "blocked")}</option>
+        <option value="outside_zone">{label("finding.decision", "outside_zone")}</option>
       </select>
     </div>
   {:else if tab === "drift"}

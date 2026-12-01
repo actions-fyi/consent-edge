@@ -17,7 +17,7 @@ export interface WranglerConfig {
   r2_buckets: { binding: string; bucket_name: string }[];
   queues: {
     producers: { binding: string; queue: string }[];
-    consumers: { queue: string; dead_letter_queue: string; max_retries?: number }[];
+    consumers: { queue: string; dead_letter_queue?: string; max_retries?: number }[];
   };
   // oxlint-disable-next-line typescript/no-explicit-any
   [key: string]: any;

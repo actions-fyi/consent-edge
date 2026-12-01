@@ -14,6 +14,7 @@
   import { resource } from "../../shared/lib/resource.svelte.ts";
   import { describeSubject } from "../../shared/lib/subject.ts";
   import { ProofError, recordPage } from "../../shared/lib/trace-recorder.ts";
+  import type { DeletionGuidance } from "@consentedge/schema";
   import type { ChoiceDeclaration, SessionInfo, UserApi } from "../api.ts";
   import { router } from "../app.svelte.ts";
   import DeclarationCard, { type Press } from "../components/DeclarationCard.svelte";
@@ -37,11 +38,14 @@
   let announced = $state("");
   /** What to tell the person next to a declaration's switch, by declaration. */
   let notes = $state<Record<string, string>>({});
+  /** What is left for the person to delete themselves after their last press, by declaration. */
+  let guidance = $state<Record<string, DeletionGuidance[]>>({});
 
   async function allow(declaration: ChoiceDeclaration, press: Press): Promise<void> {
     error = undefined;
     proofFailed = false;
     delete notes[declaration.id];
+    delete guidance[declaration.id];
     try {
       const proof = recorder.proof({ surface: "portal", id: "confirm", ...press });
       await api.grant([declaration.id], proof);
@@ -60,8 +64,10 @@
     error = undefined;
     proofFailed = false;
     delete notes[declaration.id];
+    delete guidance[declaration.id];
     try {
-      await api.withdraw([declaration.id]);
+      const withdrawn = await api.withdraw([declaration.id]);
+      guidance[declaration.id] = withdrawn.guidance;
       await choices.reload();
       announced = t("user.choice.saved_off");
       notes[declaration.id] = announced;
@@ -76,6 +82,7 @@
     delete notes[declaration.id];
     try {
       const request = await api.fileRequest("erasure", declaration.id);
+      guidance[declaration.id] = request.guidance;
       announced = t("user.choice.erase_filed", { deadline: date(request.deadline) });
     } catch (caught) {
       if (!(caught instanceof ApiError) || caught.code !== "request_open") throw caught;
@@ -138,6 +145,7 @@
             since={view.state.grants[declaration.id]?.since}
             needs={missingDependencies(declaration, all).map(blockTitle)}
             note={notes[declaration.id]}
+            guidance={guidance[declaration.id] ?? []}
             onallow={(press) => allow(declaration, press)}
             onwithdraw={() => withdraw(declaration)}
             onerase={mayRequest && declaration.optional ? () => erase(declaration) : undefined}
