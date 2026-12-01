@@ -19,6 +19,7 @@ import {
   compareDeclarations,
   detectDrift,
   diffGraph,
+  entryKey,
   LOCK_FILE_NAME,
   parseLock,
   parsePrivacyMd,
@@ -134,6 +135,32 @@ function modulePathOf(options: InspectOptions, analysis: Analysis): string {
 }
 
 /**
+ * The first node an entry reaches that is labelled with a declaration, for the place of a
+ * message: the entry's inputs and what it runs, then what they lead to, each in order.
+ */
+function firstLabelled(
+  analysis: Analysis,
+  entry: string | undefined,
+  declaration: DeclarationId,
+): string | undefined {
+  const { graph } = analysis;
+  const found = graph.entries.find((candidate) => entryKey(candidate) === entry);
+  const labels = new Map(graph.nodes.map((node) => [node.id, node.labels]));
+  const queue = [...(found?.inputs ?? []), ...(found?.runs ?? [])];
+  const seen = new Set(queue);
+  for (let index = 0; index < queue.length; index++) {
+    const id = queue[index] as string;
+    if (labels.get(id)?.includes(declaration)) return id;
+    for (const edge of graph.edges) {
+      if (edge.from !== id || seen.has(edge.to)) continue;
+      seen.add(edge.to);
+      queue.push(edge.to);
+    }
+  }
+  return undefined;
+}
+
+/**
  * Inspects the repository. `privacy` replaces the text of `PRIVACY.md` on disk, and `analysis`
  * the analysis of the code: `update` uses both to look again after raising revisions.
  */
@@ -175,9 +202,24 @@ export async function inspect(
     }
   }
 
-  const validity = validateGraph(analysis.graph, policy.declarations).map((issue): LocatedIssue =>
-    Object.assign(issue, issue.node === undefined ? {} : analysis.locations[issue.node]),
-  );
+  // The snapshots carry the zones: `validateGraph` checks every route against the zones of the
+  // declarations it can reach (protocol §13, "Zones").
+  const validity = validateGraph(analysis.graph, declarations).map((issue): LocatedIssue => {
+    if (issue.node !== undefined) return Object.assign(issue, analysis.locations[issue.node]);
+    if (issue.code !== "outside_zone" || issue.label === undefined) return issue;
+    const zones = declarations.find((entry) => entry.id === issue.label)?.zones ?? [];
+    const note = `Its zones are ${zones.join(", ")}. Move the code to a route inside them, or widen the zones in ${PRIVACY_FILE_NAME}`;
+    // The place is the first node of the route that carries the declaration; without one, the
+    // declaration in the policy.
+    const node = firstLabelled(analysis, issue.entry, issue.label);
+    const location = node === undefined ? undefined : analysis.locations[node];
+    const line = parsed.lines[issue.label];
+    return Object.assign(
+      issue,
+      location ?? (line === undefined ? {} : { file: PRIVACY_FILE_NAME, line }),
+      { note },
+    );
+  });
 
   const lockText = await read(path.join(options.root, LOCK_FILE_NAME));
   const lockParsed = lockText === undefined ? undefined : parseLock(lockText);

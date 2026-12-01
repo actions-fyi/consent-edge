@@ -34,6 +34,30 @@ test("the scaffolded PRIVACY.md is a valid policy with a commented example", () 
   expect(policyVariables(parsed.policy)).toEqual(["contact.name"]);
 });
 
+test("the scaffolded PRIVACY.md shows zones and deletion lines, and they are valid once used", () => {
+  const { content } = privacyTemplate("shop");
+  const examples = [
+    "# hosts: *.analytics.example",
+    "# zones: /shop/*, /blog/*",
+    '# deletion: host *.analytics.example = user "Sign in and delete your profile." https://privacy.analytics.example/delete',
+    '# deletion: store queue:EXPORTS = manual "Purge the exports of this person from the archive."',
+  ];
+  let used = content;
+  for (const line of examples) {
+    expect(content).toContain(`\n${line}\n`);
+    used = used.replace(`\n${line}\n`, `\n${line.slice(2)}\n`);
+  }
+  const parsed = parsePrivacyMd(used);
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+  const [account, tracking] = parsed.policy.declarations;
+  expect(account?.zones).toEqual([]);
+  expect(tracking?.zones).toEqual(["/blog/*", "/shop/*"]);
+  expect(tracking?.deletion).toMatchObject([
+    { kind: "host", pattern: "*.analytics.example", how: "user" },
+    { kind: "store", pattern: "queue:EXPORTS", how: "manual" },
+  ]);
+});
+
 test("the workflow runs the check and needs no token and no backend", () => {
   const { content } = workflowTemplate();
   expect(content).toContain("npx consentedge check --summary");

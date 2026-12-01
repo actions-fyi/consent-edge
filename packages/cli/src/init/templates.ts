@@ -74,6 +74,19 @@ data: usage.page_views = collect, use
 retention: P90D
 cookies: _perf_*
 # storage: perf.*
+# Zones: the paths of the site on which the declaration is active. Leave out for the whole
+# site. Visitors are asked when they enter a zone. A required declaration can have zones too:
+# it is then required for that part of the site only, and shown to a visitor who enters it.
+# Code tied to a declaration may only run on routes inside its zones ("consentedge check" fails
+# otherwise), and the zones must lie inside the zones of every declaration it depends on.
+# zones: /shop/*, /blog/*
+# Deletion: how the data is deleted where the SDK cannot delete it itself. One line per host
+# (it must be among "hosts") or per store the app writes to. "manual" is a step for the privacy
+# contact: the text is the instruction, and consentedge lists a task for each case. "user" is
+# for the user to do: the text guides them, and a link may follow. Stores the SDK controls are
+# deleted by the SDK and need no line. The text is one line in double quotes; no variables.
+# deletion: host *.analytics.example = user "Sign in and delete your profile." https://privacy.analytics.example/delete
+# deletion: store queue:EXPORTS = manual "Purge the exports of this person from the archive."
 -->
 
 ## Performance measurement

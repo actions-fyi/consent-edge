@@ -338,6 +338,53 @@ test("the codes of the validity failures are those of the protocol", async () =>
   expect(await codes("non-literal-id")).toEqual(["unlabelled"]);
   expect(await codes("dynamic-call")).toEqual(["label_dropped", "unlabelled"]);
   expect(await codes("console-log")).toEqual(["label_dropped", "unlabelled"]);
+  expect(await codes("untracked-write")).toEqual([
+    "label_dropped",
+    "unlabelled",
+    "untracked_write",
+  ]);
+  expect(await codes("outside-zone")).toEqual(["outside_zone"]);
+});
+
+test("code of a zoned declaration on a route outside its zones is invalid, and says what to do", async () => {
+  const root = await fixture("clean", "invalid/outside-zone");
+  const result = await cli(["check"], { cwd: root });
+  expect(result.code).toBe(EXIT.invalid);
+  // The place is where the route first touches the declaration.
+  const line = await lineOf(root, "src/routes.ts", 'app.get("/pricing"');
+  expect(result.stdout).toContain(
+    `\nsrc/routes.ts:${line + 1}:19: error: Entry GET /pricing can reach performance-tracking outside its zones. Its zones are /. Move the code to a route inside them, or widen the zones in PRIVACY.md [outside_zone]\n`,
+  );
+  // Widening the zones in the policy repairs it: the route is inside them then.
+  await edit(root, "PRIVACY.md", (text) => text.replace("zones: /\n", "zones: /, /pricing\n"));
+  const widened = await report(root);
+  expect(widened.invalid).toEqual([]);
+  expect(widened.declarations).toMatchObject([
+    {
+      declaration: "performance-tracking",
+      status: "changed",
+      tier: "breaking",
+      reasons: [{ code: "zone_widened" }],
+    },
+  ]);
+});
+
+test("a declaration without zones is active everywhere: no route is outside", async () => {
+  const root = await fixture("clean", "invalid/outside-zone");
+  await edit(root, "PRIVACY.md", (text) => text.replace("zones: /\n", ""));
+  expect((await report(root)).invalid).toEqual([]);
+});
+
+test("a deletion rule for a host the declaration does not list is an error of the policy", async () => {
+  const root = await fixture("clean");
+  await edit(root, "PRIVACY.md", (text) =>
+    text.replace("host mailer.example =", "host crm.example ="),
+  );
+  const result = await report(root);
+  expect(result.status).toBe("invalid");
+  expect(result.invalid.map((entry) => [entry.code, entry.file])).toEqual([
+    ["deletion_host_not_declared", "PRIVACY.md"],
+  ]);
 });
 
 test("syntax errors in PRIVACY.md are reported with their lines", async () => {

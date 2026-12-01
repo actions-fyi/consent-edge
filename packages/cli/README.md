@@ -61,8 +61,11 @@ content, not of the bytes, so a formatter may lay the files out its own way.
 The data-path graph is built by [`@consentedge/analyzer`](../analyzer/README.md). Everything
 that judges it comes from `@consentedge/schema` (protocol §13):
 
-1. **Validity**, on every run: `validateGraph`. Every path is labelled, every label names a
-   declaration, no label is dropped on the way, no input is read around the SDK.
+1. **Validity**, on every run: `validateGraph`, given the declarations with their zones. Every
+   path is labelled, every label names a declaration, no label is dropped on the way, no input
+   is read around the SDK, and no route can reach a declaration outside that declaration's
+   zones (`outside_zone`). The problems the analyzer reports itself are invalid too: among them
+   code no entry reaches, and an assignment it cannot follow (`untracked_write`).
 2. **Change detection** is one mechanism, in `src/inspect.ts`:
    - `diffGraph(lock.graph, current graph)`: the structural difference;
    - `compareDeclarations(lock.declarations, current declarations)`: the difference of the
@@ -78,6 +81,7 @@ What to do about each outcome:
 | Outcome           | Meaning                                                               | Remedy                                                             |
 | ----------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | Invalid           | The graph, `PRIVACY.md` or the lock file breaks a rule                | Repair the code or the file. The messages name file and line       |
+| Outside a zone    | Code of a declaration with `zones` runs on a route outside them       | Move the code to a route inside the zones, or widen the zones      |
 | Drift             | The code's data paths changed and the declarations it touches did not | Change those declarations in `PRIVACY.md`, or take the change back |
 | Revision to raise | The change is breaking and the revision stayed                        | `consentedge update` raises it                                     |
 | Stale file        | A generated file does not hold the current state                      | `consentedge update` writes it                                     |
@@ -95,7 +99,10 @@ Writes `PRIVACY.md` and `.github/workflows/consentedge.yml`. Existing files are 
 
 - The `PRIVACY.md` is a valid policy with a required and an optional declaration. Every
   attribute is explained in a `#` line inside the comments, which the format ignores, so the
-  explanations are not part of the policy's text.
+  explanations are not part of the policy's text. Attributes an app may not need are shown as
+  `#` lines to take the `#` off: among them `zones` (the paths on which a declaration is
+  active) and `deletion` (how data is deleted at a host or a store the SDK cannot delete at:
+  a step for the privacy contact, or guidance for the user).
 - The workflow runs `consentedge check --summary` on pull requests and on `main`. It has
   `contents: read` and nothing else: no token, no secret.
 
@@ -109,6 +116,10 @@ Reads `PRIVACY.md` (errors are reported with their lines), analyzes the code, va
 graph, compares with `consentedge.lock.json`, and reports. It writes nothing to the repository.
 
 - Without options the report is text. A place is written `file:line:column`, as compilers do.
+- A route outside the zones of a declaration is reported at the first place where the route
+  touches the declaration, with the zones and what to do. A change of `zones` or `deletion`
+  shows among the changed declarations with its reason (`zone_widened`, `deletion_changed`,
+  `deletion_text_changed`) and tier, as `compareDeclarations` gives them.
 - `--json` prints the report as one JSON object (`CheckReport` in `src/report/report.ts`):
   `status`, `exit`, `app`, `invalid`, `graph`, `locked`, `declarations`, `differences`, `drift`,
   `raise`, `warnings`, `stale`.
@@ -145,14 +156,16 @@ Invalid wins over not in line: a run with both exits with 3.
 
 Where the protocol is silent, the simplest thing was chosen.
 
-| Choice                                                                                                                                                  |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PRIVACY.md`, the lock file and `routes.json` are at the project root. Only the build module can be placed elsewhere                                    |
-| `update` refuses to write while there is drift. There is no flag to accept drift: the declaration has to change, if only its text                       |
-| A revision is raised to one above the lock file's                                                                                                       |
-| `check` also fails on stale files, so that CI needs one command                                                                                         |
-| A revision that went down against the lock file is invalid. A revision raised by hand is allowed: it is a new revision of the declaration (protocol §5) |
-| Staleness compares content, so generated files survive a formatter                                                                                      |
+| Choice                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PRIVACY.md`, the lock file and `routes.json` are at the project root. Only the build module can be placed elsewhere                                       |
+| `update` refuses to write while there is drift. There is no flag to accept drift: the declaration has to change, if only its text                          |
+| A revision is raised to one above the lock file's                                                                                                          |
+| `check` also fails on stale files, so that CI needs one command                                                                                            |
+| A revision that went down against the lock file is invalid. A revision raised by hand is allowed: it is a new revision of the declaration (protocol §5)    |
+| Staleness compares content, so generated files survive a formatter                                                                                         |
+| A zone failure is placed in the code, at the first node of the route that carries the declaration; without such a node, at the declaration in `PRIVACY.md` |
+| A lock file of an earlier shape of the protocol is invalid (`invalid_lock`). Version 0 promises no compatibility: remove the file and run `update`         |
 
 ## Layout
 
@@ -175,5 +188,6 @@ pnpm --filter @consentedge/cli test
 
 Vitest in Node. The commands run in process against private copies of the analyzer's fixture
 projects (`packages/analyzer/fixtures`): the clean project, every kind of structural difference
-with and without a matching change of the declarations, every validity failure, a stale lock
-file, raised revisions, and the three files `update` writes.
+with and without a matching change of the declarations, every validity failure (a route outside
+a zone and an assignment that cannot be followed among them), a stale lock file, raised
+revisions, and the three files `update` writes.
